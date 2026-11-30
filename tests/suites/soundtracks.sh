@@ -1,0 +1,183 @@
+#!/bin/sh
+# Audio codecs and channel layouts: copied bit for bit, decoded in sync, every channel in place.
+. "$(dirname "$0")/../lib.sh"
+
+WORKDIR=$(test_workdir)
+
+VIDEO='encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n'
+OPUS='[audio]\nmode = "encode"\ncodec = "libopus"\nbitrate = "192k"\n[audio.lossless]\ncodec = "flac"\n'
+
+run() { # NAME FIXTURE AUDIO_LINES
+    I="$WORKDIR/$1/in"
+    O="$WORKDIR/$1/out"
+    mkdir -p "$I/p" "$O"
+    SRC="$FIXTURES_DIR/$2"
+    cp "$SRC" "$I/p/test.${2##*.}"
+    printf '%b%b' "$VIDEO" "${3:-}" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 300 || fail "$1: no output"
+}
+
+# copy: every codec Matroska holds, the same samples at the same time
+run copy audio_codecs.mkv
+assert_tracks_match "$O/test.mkv" "$SRC" a
+i=0
+for codec in ac3 eac3 dts truehd mp2 mp3 aac alac flac wavpack tta vorbis opus pcm_f32le; do
+    assert_audio_codec "$O/test.mkv" "$i" "$codec"
+    # mkvmerge drops the padding FFmpeg marks for discarding on the last AC-3, E-AC-3 or DTS frame.
+    extra=0
+    case $codec in ac3 | eac3) extra=1536 ;; dts) extra=512 ;; esac
+    assert_audio_samples_identical "$O/test.mkv" "$SRC" "$i" "$i" "$extra"
+    assert_av_sync "$O/test.mkv" "$SRC" "$i"
+    i=$((i + 1))
+done
+
+# decoded: Opus, or FLAC from a lossless source
+run encode audio_codecs.mkv "$OPUS"
+i=0
+for codec in opus opus opus flac opus opus opus flac flac flac flac opus opus flac; do
+    assert_audio_codec "$O/test.mkv" "$i" "$codec"
+    [ "$codec" = flac ] && [ "$i" != 13 ] && assert_audio_samples_identical "$O/test.mkv" "$SRC" "$i"
+    assert_av_sync "$O/test.mkv" "$SRC" "$i"
+    i=$((i + 1))
+done
+run rate tone_32k.mkv "$OPUS"
+assert_audio_codec "$O/test.mkv" 0 opus
+assert_channel_frequencies "$O/test.mkv" 0 13000
+
+# Blu-ray and broadcast: LPCM and SMPTE 302M as PCM, a stream announced but never sent
+run m2ts audio_codecs.m2ts
+assert_log_contains "[test] audio track 2 (ac3) has no sample rate or channel count - skipped"
+assert_log_contains "[test] audio track 3: eng dts "
+assert_audio_track_count "$O/test.mkv" 6
+set -- "0 0 pcm_s24le" "1 1 truehd" "2 3 dts" "3 4 ac3" "4 5 pcm_s24le" "5 6 aac_latm"
+for track; do
+    set -- $track
+    assert_audio_codec "$O/test.mkv" "$1" "$3"
+    assert_audio_samples_identical "$O/test.mkv" "$SRC" "$1" "$2"
+    assert_av_sync "$O/test.mkv" "$SRC" "$1" "$2"
+done
+
+# DVB-T2's LATM AAC as plain AAC, in its place before the AC-3, with the video encoded and copied
+for mode in encode copy; do
+    run "latm_$mode" audio_latm.ts "[avet]\nvideo = \"$mode\"\n"
+    assert_log_contains "copy as AAC"
+    assert_track_flags_match "$O/test.mkv" "$SRC" a
+    set -- "0 aac ger" "1 ac3 eng"
+    for track; do
+        set -- $track
+        assert_audio_codec "$O/test.mkv" "$1" "$2"
+        assert_audio_language "$O/test.mkv" "$1" "$3"
+        assert_audio_samples_identical "$O/test.mkv" "$SRC" "$1"
+        assert_av_sync "$O/test.mkv" "$SRC" "$1"
+    done
+done
+
+# a broadcast track that starts after the part ffmpeg probes is kept
+for mode in encode copy; do
+    run "late_$mode" audio_late.ts "[avet]\nvideo = \"$mode\"\n"
+    assert_log_not_contains "has no sample rate or channel count"
+    assert_audio_track_count "$O/test.mkv" 2
+    assert_packets_identical "$O/test.mkv" a:0 "$SRC" a:0
+    # Without a larger probe, ffmpeg cannot copy the late track out of the source.
+    assert_packets_identical "$O/test.mkv" a:1 "$FIXTURES_DIR/audio_late.ac3" a:0
+    for i in 0 1; do
+        assert_stream_times_match "$O/test.mkv" "a:$i" "$SRC" "a:$i"
+    done
+done
+for mode in encode copy; do
+    run "late_first_$mode" audio_late_first.ts "[avet]\nvideo = \"$mode\"\n"
+    assert_audio_track_count "$O/test.mkv" 2
+    for i in 0 1; do
+        assert_stream_times_match "$O/test.mkv" "a:$i" "$SRC" "a:$i"
+    done
+done
+# a track that starts four minutes into a recording is kept
+run late4 audio_late4.ts '[avet]\nvideo = "copy"\n'
+assert_audio_track_count "$O/test.mkv" 2
+assert_packets_identical "$O/test.mkv" a:1 "$FIXTURES_DIR/audio_late.ac3" a:0
+assert_stream_times_match "$O/test.mkv" a:1 "$SRC" a:1
+# LATM AAC that starts late, ahead of the AC-3 in PID order
+for mode in encode copy; do
+    run "late_latm_$mode" audio_late_latm.ts "[avet]\nvideo = \"$mode\"\n"
+    assert_log_contains "[test] audio track 0: eng aac_latm stereo (lossy) -> copy as AAC"
+    assert_audio_track_count "$O/test.mkv" 2
+    set -- "0 aac eng" "1 ac3 ger"
+    for track; do
+        set -- $track
+        assert_audio_codec "$O/test.mkv" "$1" "$2"
+        assert_audio_language "$O/test.mkv" "$1" "$3"
+    done
+    assert_stream_value "$O/test.mkv" a stream_disposition=default,visual_impaired "0 0 0 1"
+    assert_audio_samples_identical "$O/test.mkv" "$FIXTURES_DIR/audio_late_latm.only.ts" 0 0
+    assert_packets_identical "$O/test.mkv" a:1 "$SRC" a:0
+    # Untyped, the LATM stream lists its PES packets rather than its frames.
+    start=$(stream_times "$O/test.mkv" a:0 | head -n 1)
+    src_start=$(stream_times "$SRC" 1 | head -n 1)
+    awk -v a="$start" -v b="$src_start" 'BEGIN { exit !(a != "" && (a - b) ^ 2 <= 4) }' ||
+        fail "late_latm_$mode: the AAC starts $start ms after the first frame, the source's LATM $src_start ms"
+    assert_stream_times_match "$O/test.mkv" a:1 "$SRC" a:0
+done
+# LATM AAC that starts 4 minutes in, and one that starts after 5 minutes
+run late_latm4 audio_late_latm4.ts '[avet]\nvideo = "copy"\n'
+assert_log_contains "[test] audio track 0: eng aac_latm stereo (lossy) -> copy as AAC"
+assert_log_contains "no type found in the first 5 minutes - skipped"
+assert_audio_track_count "$O/test.mkv" 2
+assert_audio_codec "$O/test.mkv" 0 aac
+assert_audio_codec "$O/test.mkv" 1 ac3
+assert_audio_samples_identical "$O/test.mkv" "$FIXTURES_DIR/audio_late_latm.only.ts" 0 0
+run late_opus audio_late.ts "$OPUS"
+assert_audio_codec "$O/test.mkv" 1 opus
+assert_audio_language "$O/test.mkv" 1 eng
+
+# MP4: AAC and MP3 lose their priming, which Matroska cannot mark, and stay in sync
+run mp4 audio_codecs.mp4
+i=0
+for codec in aac aac alac mp3 ac3; do
+    assert_audio_codec "$O/test.mkv" "$i" "$codec"
+    assert_av_sync "$O/test.mkv" "$SRC" "$i"
+    i=$((i + 1))
+done
+# AC-3's 256 priming samples are less than half a frame, which stays in.
+assert_audio_samples_identical "$O/test.mkv" "$SRC" 2
+
+run mp4_encode audio_codecs.mp4 "$OPUS"
+for i in 0 1 2 3 4; do
+    assert_av_sync "$O/test.mkv" "$SRC" "$i"
+done
+
+# Opus: each channel on its own speaker, with silence where the layout has more
+run layouts tones_layouts.mov '[audio]\nmode = "encode"\ncodec = "libopus"\nbitrate = "256k"\n'
+set -- "0 300 500 0 90 0 0" \
+    "1 300 500 700" \
+    "2 300 500 700 0 1100 0 0" \
+    "3 300 500 1300 1500" \
+    "4 300 500 700 1100 1300" \
+    "5 300 500 700 1300 1500" \
+    "6 300 500 700 0 1100 1300 1500" \
+    "7 300 500 700 90 1100 1300 1500" \
+    "8 300 500 700 90 1500 1100 1300" \
+    "9 300 500 700 0 1100 1300 1500 1700" \
+    "10 300 500 700 0 1500 1100 1300" \
+    "13 300 500 0 90 700 0 0"
+for track; do
+    assert_channel_frequencies "$O/test.mkv" "${track%% *}" "${track#* }"
+done
+# No Opus layout has front center pairs or a back center next to back left and right.
+assert_audio_channels "$O/test.mkv" 11 8
+assert_audio_channels "$O/test.mkv" 12 8
+for fixture in tones_714.mov tones_714_bed.mov; do
+    run "layouts_${fixture%.mov}" "$fixture" '[audio]\nmode = "encode"\ncodec = "libopus"\nbitrate = "256k"\n'
+    assert_channel_frequencies "$O/test.mkv" 0 "300 500 700 90 1100 1900 1300 1500"
+done
+
+run layouts_flac tones_layouts.mov '[audio]\nmode = "encode"\ncodec = "flac"\n'
+i=0
+while [ $i -lt 14 ]; do
+    assert_audio_samples_identical "$O/test.mkv" "$SRC" "$i"
+    layout=$(stream_value "$SRC" "a:$i" stream=channel_layout)
+    [ "$layout" != - ] || fail "layouts: the source reports no layout for track $i"
+    assert_stream_value "$O/test.mkv" "a:$i" stream=channel_layout "$layout"
+    i=$((i + 1))
+done
+
+test_done

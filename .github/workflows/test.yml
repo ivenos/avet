@@ -1,0 +1,216 @@
+name: Test
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The tag or commit to test, empty for the commit of the run
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: The image and the AppImage pin the same versions
+        run: |
+          ok=1
+          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF FFMS2_VERSION FFMPEG_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
+            image=$(sed -n "s/^ARG $pin=//p" Dockerfile)
+            appimage=$(sed -n "s/^  $pin: *\"\{0,1\}\([^\" ]*\)\"\{0,1\}\$/\1/p" .github/workflows/appimage.yml)
+            [ -n "$image" ] && [ "$image" = "$appimage" ] \
+              || { echo "::error::$pin is '$image' in the Dockerfile and '$appimage' in appimage.yml"; ok=0; }
+          done
+          image=$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile)
+          [ "$image" = "$RUST_VERSION" ] \
+            || { echo "::error::RUST_VERSION is '$image' in the Dockerfile and '$RUST_VERSION' in this workflow"; ok=0; }
+          [ "$ok" = 1 ]
+
+      # The version the image builds with, not `stable`, which accepts newer APIs.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libffms2-dev nasm
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Read rust-version
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libffms2-dev nasm
+
+      - name: Check
+        run: cargo check --locked --all-targets
+
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.suites.outputs.list }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: List suites
+        id: suites
+        run: |
+          list=$(find tests/suites -name '*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort | jq -Rsc 'split("\n")[:-1]')
+          # An empty matrix skips the job, and a skipped job counts as passed below.
+          [ "$list" != "[]" ] || { echo "::error::no test suites found"; exit 1; }
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      # The build job's layer cache keys on this value.
+      - name: Resolve version
+        env:
+          TAG: ${{ inputs.ref }}
+        run: |
+          VERSION="${TAG:-dev-${GITHUB_SHA:0:7}}"
+          case "$VERSION" in
+            *[!A-Za-z0-9._-]*) echo "::error::refusing unusual version name"; exit 1 ;;
+          esac
+          echo "AVET_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # Not tests/run.sh's own build, which has no layer cache.
+      - name: Build test image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: AVET_VERSION=${{ env.AVET_VERSION }}
+          tags: avet:test
+          outputs: type=docker,dest=${{ runner.temp }}/avet-test.tar
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Build fixture tools image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: tests/tools.Dockerfile
+          tags: avet:fixture-tools
+          outputs: type=docker,dest=${{ runner.temp }}/avet-fixture-tools.tar
+
+      - name: Every bundled tool starts
+        run: |
+          docker load -i "$RUNNER_TEMP/avet-test.tar"
+          docker run --rm -e AVET_VERSION --entrypoint sh avet:test -c '
+            set -e
+            ffmpeg   -hide_banner -version >/dev/null
+            ffprobe  -hide_banner -version >/dev/null
+            mkvmerge --version             >/dev/null
+            SvtAv1EncApp     --version     >/dev/null
+            SvtAv1EncApp-hdr --version     >/dev/null
+            vmaf             --version     >/dev/null
+            ffmsindex 2>&1 | grep -qi usage
+            FFVship --list-gpu             >/dev/null
+            [ "$(avet --version)" = "avet $AVET_VERSION" ]
+          '
+
+      - name: Upload test images
+        uses: actions/upload-artifact@v7
+        with:
+          name: avet-test-image-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/avet-test.tar
+            ${{ runner.temp }}/avet-fixture-tools.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  integration:
+    name: integration (${{ matrix.suite }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [suites, image]
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.suites.outputs.list) }}
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Download test images
+        uses: actions/download-artifact@v8
+        with:
+          name: avet-test-image-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}
+
+      - name: Load test images
+        run: |
+          docker load -i "$RUNNER_TEMP/avet-test.tar"
+          docker load -i "$RUNNER_TEMP/avet-fixture-tools.tar"
+
+      - name: Run integration tests
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: ./tests/run.sh --no-build --verbose "$SUITE"

@@ -1,0 +1,135 @@
+# Configuration
+
+Every profile folder in `input/` holds an `encode.toml`. Only `encoder` is required. Unknown keys are rejected.
+
+## `encoder`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `encoder` | - | `"svt-av1"`, `"svt-av1-hdr"` | The video encoder. Not needed with `avet.video = "copy"` |
+
+## `[encoder_params]`
+
+Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `crf` | - | a number | Also the first probe of `[target_quality]` |
+| color keys | - | numeric code, e.g. `9` for BT.2020 | Replace the color description avet reads from the source |
+
+- The color keys are `color-primaries`, `transfer-characteristics`, `matrix-coefficients`, `color-range` and `chroma-sample-position`.
+- avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows.
+- `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, or the color keys except `chroma-sample-position`.
+
+## `[avet]`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `video` | `"encode"` | `"encode"`, `"copy"` | `"copy"` keeps the video and processes only audio and subtitles |
+| `crop` | `false` | `true`, `false` | Remove black bars |
+| `scale` | - | `64` and up | Maximum output height |
+| `bit_depth` | - | `8`, `10` | Encoder input bit depth. Unset keeps the source depth, at most 10 |
+| `keyint` | `false` | `true`, `false` | Keyframe about every 5 s |
+| `dv` | `false` | `true`, `false` | Carry Dolby Vision as AV1 profile 10 |
+| `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
+
+- `scale` counts the height before rotation. Taller sources are scaled down with Lanczos.
+- `keyint` in `[encoder_params]` wins over `keyint`.
+- `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
+- Without `dv`, and for other profiles, only the Dolby Vision base layer is kept.
+- Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
+- Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.
+- With `video = "copy"`, a file fails if mkvmerge cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
+
+## `[audio]`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `mode` | `"copy"` | `"copy"`, `"encode"` | Copy or re-encode each track |
+| `codec` | - | ffmpeg encoder, e.g. `"libopus"` | Required for `"encode"` |
+| `bitrate` | - | `"192k"`, or a table per layout | Required for lossy codecs |
+| `options` | `{}` | table, e.g. `{ compression_level = 12 }` | Extra per-track encoder options |
+| `language_whitelist` | `[]` | ISO 639-2 codes, e.g. `["eng"]` | Keep only these languages. Empty keeps all |
+
+- A `bitrate` table takes `mono`, `stereo`, `3.0`, `quad`, `5.0`, `5.1`, `6.1`, `7.1` and `default`. A layout missing without `default` gets the encoder's own bitrate.
+- The whitelist matches both spellings (`deu` and `ger`). Tracks without a language or tagged `und` are always kept. The log names each track it leaves out.
+- A whitelist that matches no audio track keeps all of them, with a warning.
+- Language tags keep their region and script, such as `pt-BR` or `zh-Hant`.
+- Re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
+- Copied Blu-ray LPCM is stored as PCM, copied LATM AAC from DVB-T2 as plain AAC.
+- A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
+- A track that changes its channel layout midway is encoded in its widest layout.
+- A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.
+- Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) or 7.1.4 are mixed down, at most to 7.1.
+
+## `[audio.lossless]` and `[audio.codec_rules]`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `mode`, `codec`, `bitrate`, `options` | from `[audio]` | as in `[audio]` | Override `[audio]` for these tracks |
+
+- `[audio.lossless]` applies to tracks with a lossless source, `dts` only as DTS-HD MA.
+- `[audio.codec_rules]` applies by source codec as ffprobe names it, and wins over `[audio.lossless]`.
+- A non-empty `options` replaces the one from `[audio]`.
+- FLAC stores floating-point PCM as 24-bit integers.
+
+```toml
+[audio.codec_rules]
+opus = { mode = "copy" }
+eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
+```
+
+## `[subtitles]`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `mode` | `"copy"` | `"copy"`, `"strip"` | Keep or drop subtitle tracks |
+| `language_whitelist` | `[]` | as in `[audio]` | Keep only these languages. Empty keeps all |
+
+- A whitelist that matches no subtitle track leaves the output without subtitles, with a warning.
+- Chapters are always kept.
+- MP4 text subtitles become SRT. Tracks Matroska cannot hold, such as TTML, are skipped.
+
+## `[scene_detection]`
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `min_scene_len` | `24` | `1` and up | Minimum distance between scene cuts in frames |
+| `extra_split_sec` | `10` | `0` and up | Maximum chunk length in seconds, `0` disables |
+| `extra_split` | `0` | `0`, or `24` and up | Maximum chunk length in frames, `0` disables |
+| `speed` | `"standard"` | `"standard"`, `"fast"` | `"fast"` trades accuracy for speed |
+| `downscale_height` | - | `64` and up | Detect scenes on a copy scaled to this height |
+
+- avet splits the video into chunks at the scene cuts that [av-scenechange](https://github.com/rust-av/av-scenechange) finds.
+- `extra_split_sec` counts as at least 24 frames, and is off when it comes to less than half a frame.
+- `extra_split` overrides `extra_split_sec`.
+
+## `[target_quality]`
+
+Replaces the fixed `crf`: avet probes each chunk at a few CRF values and encodes at the highest one that still holds `jod`. CVVDP scores in JOD from 0 to 10, where 10 means no visible difference from the source.
+
+```toml
+[target_quality]
+jod = 9.5
+```
+
+| Key | Default | Values | Description |
+|---|---|---|---|
+| `jod` | - | above `0`, below `10` | Minimum CVVDP score per chunk (required) |
+| `min_crf` | `1` | `1` and up, below `max_crf` | Lowest CRF to try |
+| `max_crf` | `70` | above `min_crf`, up to `70` | Highest CRF to try |
+| `min_probes` | `2` | `2` and up | Probes before `tolerance` may stop the search |
+| `max_probes` | `7` | `min_probes` and up | Maximum probes per chunk |
+| `tolerance` | `0.05` | `0` and up | Stop once a probe is at most this far above `jod` |
+| `probe_preset` | `13` | `0` to `13` | Encoder preset for probes |
+| `max_encoded_percent` | `90` | above `0` | Maximum chunk size, in percent of the source's bytes for that chunk |
+| `max_cambi` | - | `0` and up | Maximum CAMBI of the encode |
+| `max_cambi_diff` | - | `0` and up | Maximum CAMBI the encode may add to its input |
+
+- Needs a GPU and `avet.video = "encode"`. Scored against the picture after `avet.scale`.
+- `max_encoded_percent` wins over `jod`: a chunk that would grow past it gets a higher CRF and a warning.
+- The size limit uses the probes' sizes. A finished chunk that still comes out larger is logged too. Without readable packet sizes in the source, the limit is off.
+- CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
+- `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames, measured without film grain.
+- A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
+- If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

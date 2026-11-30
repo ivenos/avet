@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The new version, such as 1.5.0
+        description: The new version, such as 1.5.0 or 2.0.0-rc.1
         required: true
         type: string
   push:
@@ -13,49 +13,57 @@ on:
 permissions:
   contents: read
 
-env:
-  VERSION: ${{ inputs.version || github.ref_name }}
+concurrency:
+  group: release
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   tag:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     outputs:
-      name: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+      name: ${{ steps.stamp.outputs.name }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Stamp the changelog
-        if: github.event_name == 'workflow_dispatch'
+      - name: Stamp the changelog and tag the commit
+        id: stamp
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            sh .github/scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
+            echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::A release is started from main"
             exit 1
           fi
           sh .github/scripts/crate-changelog.sh
           sh .github/scripts/changelog.sh release "$VERSION"
-
-      - name: Check the changelog section
-        run: sh .github/scripts/changelog.sh notes "${VERSION#v}" > /dev/null
-
-      - name: Tag the commit
-        if: github.event_name == 'workflow_dispatch'
-        run: |
+          sh .github/scripts/changelog.sh notes "$VERSION" > /dev/null
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: release $VERSION" CHANGELOG.md
+          git diff --quiet CHANGELOG.md || git commit -m "chore: release $VERSION" CHANGELOG.md
           git tag -a "v$VERSION" -m "v$VERSION"
           git push --atomic origin HEAD:main "v$VERSION"
+          echo "name=v$VERSION" >> "$GITHUB_OUTPUT"
 
   image:
     needs: tag
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/build-publish.yml
     with:
       tag: ${{ needs.tag.outputs.name }}
@@ -73,13 +81,17 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.tag.outputs.name }}
 
       - name: Write the release notes
-        run: sh .github/scripts/changelog.sh notes "${VERSION#v}" > "$RUNNER_TEMP/notes.md"
+        env:
+          NAME: ${{ needs.tag.outputs.name }}
+        run: sh .github/scripts/changelog.sh notes "${NAME#v}" > "$RUNNER_TEMP/notes.md"
 
       - uses: actions/download-artifact@v8
         with:
@@ -89,6 +101,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: encode.schema.json
+
+      - name: Attest the build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            avet-*.AppImage
+            encode.schema.json
 
       - name: Publish release
         uses: softprops/action-gh-release@v3
@@ -100,3 +119,4 @@ jobs:
             encode.schema.json
           fail_on_unmatched_files: true
           draft: true
+          prerelease: ${{ contains(needs.tag.outputs.name, '-') }}

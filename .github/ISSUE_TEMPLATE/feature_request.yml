@@ -2,6 +2,13 @@ name: Feature Request
 description: Suggest a new feature or improvement
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [decisions](https://github.com/ivenos/avet/blob/main/docs/decisions/README.md) first. Reopening one needs a case it gets wrong.
+
+        Wait for the maintainer's go-ahead here before you open a pull request.
+
   - type: textarea
     id: problem
     attributes:

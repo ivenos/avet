@@ -22,10 +22,17 @@ pub fn detect(
 
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     // FFMS2 decodes in storage orientation and without a container's crop: the crop filter's frame.
-    cmd.args(["-hide_banner", "-loglevel", "error", "-noautorotate", "-apply_cropping", "codec"])
-        .arg("-i")
-        .arg(source_file)
-        .args(["-map", "0:v:0"]);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-noautorotate",
+        "-apply_cropping",
+        "codec",
+    ])
+    .arg("-i")
+    .arg(source_file)
+    .args(["-map", "0:v:0"]);
 
     if let Some(ref vf) = actual_vf {
         cmd.args(["-vf", vf]);
@@ -45,17 +52,23 @@ pub fn detect(
     let reader: Box<dyn Read> = Box::new(BufReader::new(stdout));
 
     // ffmpeg's message is the only useful part of an "init y4m decoder" failure.
-    let abort = |mut ffmpeg: std::process::Child, handle: std::thread::JoinHandle<String>, e: anyhow::Error| {
+    let abort = |mut ffmpeg: std::process::Child,
+                 handle: std::thread::JoinHandle<String>,
+                 e: anyhow::Error| {
         let exited = crate::ext::exit_within(&mut ffmpeg, std::time::Duration::from_secs(2));
         let _ = ffmpeg.kill();
         let _ = ffmpeg.wait();
         let stderr = handle.join().unwrap_or_default();
         if let Some(status) = exited.filter(|s| crate::ext::stopped_from_outside("ffmpeg", *s)) {
-            return Err(crate::ext::tool_error("ffmpeg for scene detection", status, &stderr));
+            return Err(crate::ext::tool_error(
+                "ffmpeg for scene detection",
+                status,
+                &stderr,
+            ));
         }
         match stderr.trim() {
             "" => Err(e),
-            s  => Err(e.context(format!("ffmpeg: {s}"))),
+            s => Err(e.context(format!("ffmpeg: {s}"))),
         }
     };
 
@@ -63,14 +76,17 @@ pub fn detect(
         Ok(d) => d,
         Err(e) => return abort(ffmpeg, stderr_handle, e),
     };
-    tracing::info!("[{stem}] scene detection on {}x{}", y4m_dec.get_width(), y4m_dec.get_height());
+    tracing::info!(
+        "[{stem}] scene detection on {}x{}",
+        y4m_dec.get_width(),
+        y4m_dec.get_height()
+    );
     let decoder_impl = av_decoders::DecoderImpl::Y4m(y4m_dec);
-    let mut decoder = match av_decoders::Decoder::from_decoder_impl(decoder_impl)
-        .context("create decoder")
-    {
-        Ok(d) => d,
-        Err(e) => return abort(ffmpeg, stderr_handle, e),
-    };
+    let mut decoder =
+        match av_decoders::Decoder::from_decoder_impl(decoder_impl).context("create decoder") {
+            Ok(d) => d,
+            Err(e) => return abort(ffmpeg, stderr_handle, e),
+        };
 
     let opts = DetectionOptions {
         analysis_speed: detection_speed(cfg.speed),
@@ -98,32 +114,39 @@ pub fn detect(
 
     // A truncated Y4M stream reaches the detector as a clean end of input.
     if !status.success() {
-        return Err(crate::ext::tool_error("ffmpeg during scene detection", status, &ffmpeg_stderr));
+        return Err(crate::ext::tool_error(
+            "ffmpeg during scene detection",
+            status,
+            &ffmpeg_stderr,
+        ));
     }
     if !ffmpeg_stderr.is_empty() {
-        tracing::warn!("[{stem}] ffmpeg scene detection: {}", crate::ext::tail(&ffmpeg_stderr, 20));
+        tracing::warn!(
+            "[{stem}] ffmpeg scene detection: {}",
+            crate::ext::tail(&ffmpeg_stderr, 20)
+        );
     }
 
     let scenes = build_scene_entries(&results.scene_changes, results.frame_count.max(1));
 
     Ok(match cfg.effective_extra_split_frames(fps) {
         Some(max) => apply_extra_split(scenes, max),
-        None      => scenes,
+        None => scenes,
     })
 }
 
 fn detection_speed(speed: SceneDetectionSpeedConfig) -> SceneDetectionSpeed {
     match speed {
         SceneDetectionSpeedConfig::Standard => SceneDetectionSpeed::Standard,
-        SceneDetectionSpeedConfig::Fast     => SceneDetectionSpeed::Fast,
+        SceneDetectionSpeedConfig::Fast => SceneDetectionSpeed::Fast,
     }
 }
 
 fn build_detection_vf(base_vf: Option<&str>, downscale_height: Option<u32>) -> Option<String> {
     match (base_vf, downscale_height) {
-        (None,    None)    => None,
-        (Some(v), None)    => Some(v.to_owned()),
-        (None,    Some(h)) => Some(format!("scale=-2:min(ih\\,{h})")),
+        (None, None) => None,
+        (Some(v), None) => Some(v.to_owned()),
+        (None, Some(h)) => Some(format!("scale=-2:min(ih\\,{h})")),
         (Some(v), Some(h)) => Some(format!("{v},scale=-2:min(ih\\,{h})")),
     }
 }
@@ -143,7 +166,11 @@ fn apply_extra_split(scenes: Vec<SceneEntry>, max_frames: usize) -> Vec<SceneEnt
     for scene in scenes {
         let len = (scene.end_frame - scene.start_frame + 1) as usize;
         if len <= max_frames {
-            result.push(SceneEntry { index, start_frame: scene.start_frame, end_frame: scene.end_frame });
+            result.push(SceneEntry {
+                index,
+                start_frame: scene.start_frame,
+                end_frame: scene.end_frame,
+            });
             index += 1;
         } else {
             let n_parts = len.div_ceil(max_frames);
@@ -152,7 +179,11 @@ fn apply_extra_split(scenes: Vec<SceneEntry>, max_frames: usize) -> Vec<SceneEnt
             let mut start = scene.start_frame;
             for i in 0..n_parts {
                 let end = start + (part_size + usize::from(i < long_parts)) as u64 - 1;
-                result.push(SceneEntry { index, start_frame: start, end_frame: end });
+                result.push(SceneEntry {
+                    index,
+                    start_frame: start,
+                    end_frame: end,
+                });
                 index += 1;
                 start = end + 1;
             }
@@ -199,7 +230,10 @@ mod tests {
     #[test]
     fn a_single_frame_is_one_chunk() {
         let entries = build_scene_entries(&[], 1);
-        assert_eq!((entries.len(), entries[0].start_frame, entries[0].end_frame), (1, 0, 0));
+        assert_eq!(
+            (entries.len(), entries[0].start_frame, entries[0].end_frame),
+            (1, 0, 0)
+        );
     }
 
     #[test]
@@ -222,8 +256,14 @@ mod tests {
 
     #[test]
     fn each_speed_setting_selects_its_own_detector() {
-        assert_eq!(detection_speed(SceneDetectionSpeedConfig::Standard), SceneDetectionSpeed::Standard);
-        assert_eq!(detection_speed(SceneDetectionSpeedConfig::Fast), SceneDetectionSpeed::Fast);
+        assert_eq!(
+            detection_speed(SceneDetectionSpeedConfig::Standard),
+            SceneDetectionSpeed::Standard
+        );
+        assert_eq!(
+            detection_speed(SceneDetectionSpeedConfig::Fast),
+            SceneDetectionSpeed::Fast
+        );
     }
 
     #[test]
@@ -297,15 +337,26 @@ mod tests {
         let result = apply_extra_split(scenes, 240);
         assert_eq!(result.len(), 3);
         assert_eq!(result[2].end_frame, 719);
-        for e in &result { assert!(e.frame_count() <= 240); }
+        for e in &result {
+            assert!(e.frame_count() <= 240);
+        }
     }
 
     #[test]
     fn no_part_exceeds_the_maximum_when_the_scene_does_not_divide_evenly() {
-        for (len, max) in [(239usize, 24usize), (1439, 240), (14399, 240), (172799, 240)] {
+        for (len, max) in [
+            (239usize, 24usize),
+            (1439, 240),
+            (14399, 240),
+            (172799, 240),
+        ] {
             let result = apply_extra_split(build_scene_entries(&[0], len), max);
             for e in &result {
-                assert!(e.frame_count() <= max as u64, "len {len} max {max}: {}", e.frame_count());
+                assert!(
+                    e.frame_count() <= max as u64,
+                    "len {len} max {max}: {}",
+                    e.frame_count()
+                );
             }
             assert_eq!(result[0].start_frame, 0);
             assert_eq!(result.last().unwrap().end_frame, len as u64 - 1);

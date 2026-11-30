@@ -1,0 +1,39 @@
+name: Docker Hub
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The tag whose README the description shows
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  description:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: release
+      deployment: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Write the Docker Hub description
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: sh .github/scripts/dockerhub-description.sh "$GITHUB_REPOSITORY" "$REF" > "$RUNNER_TEMP/dockerhub.md"
+
+      - name: Update the Docker Hub description
+        uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ivenos/avet
+          readme-filepath: ${{ runner.temp }}/dockerhub.md

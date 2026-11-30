@@ -46,6 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag }}
 
       - name: Install Rust ${{ env.RUST_VERSION }}

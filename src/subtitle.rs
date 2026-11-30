@@ -6,8 +6,15 @@ use crate::audio::Languages;
 use crate::config::{SubtitleConfig, SubtitleMode};
 
 const MATROSKA_SUBTITLES: &[&str] = &[
-    "subrip", "text", "ass", "webvtt", "dvd_subtitle", "dvb_subtitle", "hdmv_pgs_subtitle",
-    "hdmv_text_subtitle", "arib_caption",
+    "subrip",
+    "text",
+    "ass",
+    "webvtt",
+    "dvd_subtitle",
+    "dvb_subtitle",
+    "hdmv_pgs_subtitle",
+    "hdmv_text_subtitle",
+    "arib_caption",
 ];
 
 #[derive(Default)]
@@ -17,13 +24,20 @@ pub struct SubtitlePlan {
     pub from_source: Vec<(usize, u64)>,
 }
 
-pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str) -> Result<SubtitlePlan> {
+pub fn plan(
+    source: &Path,
+    config: &SubtitleConfig,
+    options: &[&str],
+    stem: &str,
+) -> Result<SubtitlePlan> {
     if config.mode == SubtitleMode::Strip {
         return Ok(SubtitlePlan::default());
     }
 
     #[derive(Deserialize)]
-    struct Probe { streams: Vec<Stream> }
+    struct Probe {
+        streams: Vec<Stream>,
+    }
     #[derive(Deserialize)]
     struct Stream {
         index: usize,
@@ -33,11 +47,26 @@ pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str
         tags: Tags,
     }
     #[derive(Deserialize, Default)]
-    struct Tags { language: Option<String> }
+    struct Tags {
+        language: Option<String>,
+    }
 
     let probe: Probe = crate::ext::ffprobe_json(
-        &[options, crate::audio::STREAMS_ONLY, &["-v", "error", "-select_streams", "s",
-          "-show_entries", "stream=index,id,codec_name:stream_tags=language", "-of", "json"]].concat(),
+        &[
+            options,
+            crate::audio::STREAMS_ONLY,
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                "s",
+                "-show_entries",
+                "stream=index,id,codec_name:stream_tags=language",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
         source,
     )
     .context("probe subtitle streams")?;
@@ -48,7 +77,10 @@ pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str
         crate::config::language_selected(&config.language_whitelist, language)
     };
     let left_out = |index: usize, language: Option<&str>| {
-        tracing::info!("[{stem}] subtitle track {index} ({}) left out by the language whitelist", language.unwrap_or("und"));
+        tracing::info!(
+            "[{stem}] subtitle track {index} ({}) left out by the language whitelist",
+            language.unwrap_or("und")
+        );
     };
     let mut plan = SubtitlePlan::default();
     let mut unsupported = Vec::new();
@@ -62,10 +94,16 @@ pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
         match route(&codec) {
             Route::ExtractWithFfmpeg(convert) => {
-                let legacy = || Ok(Languages::cached(&mut read, source, options)?.legacy_subtitle(index));
-                if crate::audio::language_selected(&config.language_whitelist, stream.tags.language.as_deref(), legacy)
-                    .with_context(|| format!("match subtitle stream {index} against the language whitelist"))?
-                {
+                let legacy =
+                    || Ok(Languages::cached(&mut read, source, options)?.legacy_subtitle(index));
+                if crate::audio::language_selected(
+                    &config.language_whitelist,
+                    stream.tags.language.as_deref(),
+                    legacy,
+                )
+                .with_context(|| {
+                    format!("match subtitle stream {index} against the language whitelist")
+                })? {
                     plan.extract.push((index, convert));
                 } else {
                     left_out(index, stream.tags.language.as_deref());
@@ -86,18 +124,24 @@ pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str
                 }
             }
             if matched.is_empty() {
-                tracing::warn!("[{stem}] subtitle stream {} ({codec}) cannot be stored in Matroska - skipped",
-                    id.as_deref().unwrap_or("?"));
+                tracing::warn!(
+                    "[{stem}] subtitle stream {} ({codec}) cannot be stored in Matroska - skipped",
+                    id.as_deref().unwrap_or("?")
+                );
             }
         }
     }
 
-    if !config.language_whitelist.is_empty() && !languages.is_empty() && plan.extract.is_empty() && plan.from_source.is_empty()
+    if !config.language_whitelist.is_empty()
+        && !languages.is_empty()
+        && plan.extract.is_empty()
+        && plan.from_source.is_empty()
         && !languages.iter().any(|l| selected(Some(l)))
     {
         tracing::warn!(
             "[{stem}] the language whitelist {:?} matched none of the subtitle tracks ({}) - the output has none",
-            config.language_whitelist, languages.join(", ")
+            config.language_whitelist,
+            languages.join(", ")
         );
     }
     Ok(plan)
@@ -105,10 +149,20 @@ pub fn plan(source: &Path, config: &SubtitleConfig, options: &[&str], stem: &str
 
 /// By mkvmerge's track number where ffprobe reports a stream id. The matroska demuxer does not,
 /// so there the Nth of `streams` streams is the Nth track, if mkvmerge lists as many.
-pub fn same_track<'a, T>(tracks: &'a [T], number: impl Fn(&T) -> Option<u64>, index: usize, id: Option<&str>, streams: usize) -> Vec<&'a T> {
+pub fn same_track<'a, T>(
+    tracks: &'a [T],
+    number: impl Fn(&T) -> Option<u64>,
+    index: usize,
+    id: Option<&str>,
+    streams: usize,
+) -> Vec<&'a T> {
     match id.and_then(|id| u64::from_str_radix(id.trim_start_matches("0x"), 16).ok()) {
         Some(n) => tracks.iter().filter(|t| number(t) == Some(n)).collect(),
-        None => tracks.get(index).filter(|_| tracks.len() == streams).into_iter().collect(),
+        None => tracks
+            .get(index)
+            .filter(|_| tracks.len() == streams)
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -138,11 +192,15 @@ pub struct Identified {
 
 pub fn identify(source: &Path, track_type: &str, options: &[&str]) -> Result<Vec<Identified>> {
     let mut cmd = crate::ext::mkvmerge();
-    cmd.args(crate::audio::mkvmerge_probe_range(source, options)).args(["--identify", "--identification-format", "json"]).arg(source);
+    cmd.args(crate::audio::mkvmerge_probe_range(source, options))
+        .args(["--identify", "--identification-format", "json"])
+        .arg(source);
     let out = crate::ext::mkvmerge_output(&mut cmd, 300, "mkvmerge identify")?;
 
     #[derive(Deserialize)]
-    struct Identify { tracks: Vec<Track> }
+    struct Identify {
+        tracks: Vec<Track>,
+    }
     #[derive(Deserialize)]
     struct Track {
         id: u64,
@@ -152,14 +210,23 @@ pub fn identify(source: &Path, track_type: &str, options: &[&str]) -> Result<Vec
         properties: Properties,
     }
     #[derive(Deserialize, Default)]
-    struct Properties { number: Option<u64>, language: Option<String> }
+    struct Properties {
+        number: Option<u64>,
+        language: Option<String>,
+    }
 
-    let identified: Identify = serde_json::from_slice(&out.stdout)
-        .context("parse mkvmerge identify output")?;
+    let identified: Identify =
+        serde_json::from_slice(&out.stdout).context("parse mkvmerge identify output")?;
 
-    Ok(identified.tracks.into_iter()
+    Ok(identified
+        .tracks
+        .into_iter()
         .filter(|t| t.track_type == track_type)
-        .map(|t| Identified { id: t.id, number: t.properties.number, language: t.properties.language })
+        .map(|t| Identified {
+            id: t.id,
+            number: t.properties.number,
+            language: t.properties.language,
+        })
         .collect())
 }
 
@@ -169,9 +236,18 @@ mod tests {
 
     #[test]
     fn a_matroska_track_is_matched_by_position_because_ffprobe_reports_no_id() {
-        let track = |id, number| Identified { id, number: Some(number), language: None };
+        let track = |id, number| Identified {
+            id,
+            number: Some(number),
+            language: None,
+        };
         let tracks = vec![track(2, 3), track(3, 4)];
-        let matched = |index, id, streams| same_track(&tracks, |t| t.number, index, id, streams).iter().map(|t| t.id).collect::<Vec<_>>();
+        let matched = |index, id, streams| {
+            same_track(&tracks, |t| t.number, index, id, streams)
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
 
         // MP4 and MPEG-TS: ffprobe prints the id, and the number decides.
         assert_eq!(matched(0, Some("0x4"), 2), [3]);
@@ -189,20 +265,46 @@ mod tests {
 
     #[test]
     fn no_track_is_matched_by_position_when_the_tools_list_a_different_number() {
-        let tracks = [Identified { id: 2, number: Some(3), language: None }, Identified { id: 3, number: Some(4), language: None }];
+        let tracks = [
+            Identified {
+                id: 2,
+                number: Some(3),
+                language: None,
+            },
+            Identified {
+                id: 3,
+                number: Some(4),
+                language: None,
+            },
+        ];
         assert!(same_track(&tracks, |t| t.number, 0, None, 3).is_empty());
         assert!(same_track(&tracks, |t| t.number, 1, None, 1).is_empty());
     }
 
     #[test]
     fn only_what_ffmpeg_can_write_into_matroska_is_extracted() {
-        for codec in ["subrip", "ass", "webvtt", "dvd_subtitle", "hdmv_pgs_subtitle", "dvb_subtitle"] {
-            assert_eq!(route(codec), Route::ExtractWithFfmpeg(None), "{codec} should be extracted as it is");
+        for codec in [
+            "subrip",
+            "ass",
+            "webvtt",
+            "dvd_subtitle",
+            "hdmv_pgs_subtitle",
+            "dvb_subtitle",
+        ] {
+            assert_eq!(
+                route(codec),
+                Route::ExtractWithFfmpeg(None),
+                "{codec} should be extracted as it is"
+            );
         }
         assert_eq!(route("mov_text"), Route::ExtractWithFfmpeg(Some("srt")));
 
         for codec in ["ttml", "dvb_teletext", "eia_608", "unknown"] {
-            assert_eq!(route(codec), Route::FromSourceWithMkvmerge, "{codec} should go through mkvmerge");
+            assert_eq!(
+                route(codec),
+                Route::FromSourceWithMkvmerge,
+                "{codec} should go through mkvmerge"
+            );
         }
     }
 }

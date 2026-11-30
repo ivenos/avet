@@ -29,13 +29,21 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_file(&tmp);
     // create_new does not follow a symlink at the name.
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
         .with_context(|| format!("create {}", tmp.display()))
         .and_then(|mut f| {
-            f.write_all(data).with_context(|| format!("write {}", tmp.display()))?;
-            f.sync_all().with_context(|| format!("flush {} to disk", tmp.display()))
+            f.write_all(data)
+                .with_context(|| format!("write {}", tmp.display()))?;
+            f.sync_all()
+                .with_context(|| format!("flush {} to disk", tmp.display()))
         })
-        .and_then(|()| std::fs::rename(&tmp, path).with_context(|| format!("rename {} to {}", tmp.display(), path.display())));
+        .and_then(|()| {
+            std::fs::rename(&tmp, path)
+                .with_context(|| format!("rename {} to {}", tmp.display(), path.display()))
+        });
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -66,8 +74,7 @@ impl SceneEntry {
 pub fn read_scenes(path: &Path) -> Result<Vec<SceneEntry>> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("read scenes.json: {}", path.display()))?;
-    serde_json::from_str(&raw)
-        .with_context(|| format!("parse scenes.json: {}", path.display()))
+    serde_json::from_str(&raw).with_context(|| format!("parse scenes.json: {}", path.display()))
 }
 
 pub fn write_scenes(path: &Path, scenes: &[SceneEntry]) -> Result<()> {
@@ -93,7 +100,10 @@ pub struct DoneFile {
 impl DoneFile {
     pub fn load_or_create(path: &Path) -> Result<Self> {
         let state = load_json_or_default(path, "done.json")?;
-        Ok(Self { path: path.to_owned(), state: Mutex::new(state) })
+        Ok(Self {
+            path: path.to_owned(),
+            state: Mutex::new(state),
+        })
     }
 
     /// `frames` too: scenes.json can be re-detected with other boundaries while done.json
@@ -108,7 +118,9 @@ impl DoneFile {
 
     pub fn mark_done(&self, chunk_key: &str, frames: u64, size_bytes: u64) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.chunks.insert(chunk_key.to_owned(), ChunkInfo { frames, size_bytes });
+        state
+            .chunks
+            .insert(chunk_key.to_owned(), ChunkInfo { frames, size_bytes });
         write_json_atomic(&self.path, &*state)
     }
 }
@@ -135,7 +147,10 @@ pub struct CrfCache {
 impl CrfCache {
     pub fn load_or_create(path: &Path) -> Result<Self> {
         let state = load_json_or_default(path, "tq.json")?;
-        Ok(Self { path: path.to_owned(), state: Mutex::new(state) })
+        Ok(Self {
+            path: path.to_owned(),
+            state: Mutex::new(state),
+        })
     }
 
     pub fn get(&self, chunk_key: &str) -> Option<f64> {
@@ -160,11 +175,22 @@ impl CrfCache {
     }
 
     pub fn unmeasured(&self, chunk_key: &str) -> bool {
-        matches!(self.state.lock().unwrap().get(chunk_key), Some(Solved::Scored { measured: None, .. }))
+        matches!(
+            self.state.lock().unwrap().get(chunk_key),
+            Some(Solved::Scored { measured: None, .. })
+        )
     }
 
     pub fn insert(&self, chunk_key: &str, crf: f64, jod: f64) -> Result<()> {
-        let solved = if jod.is_finite() { Solved::Scored { crf, jod, measured: None } } else { Solved::Crf(crf) };
+        let solved = if jod.is_finite() {
+            Solved::Scored {
+                crf,
+                jod,
+                measured: None,
+            }
+        } else {
+            Solved::Crf(crf)
+        };
         let mut state = self.state.lock().unwrap();
         state.insert(chunk_key.to_owned(), solved);
         write_json_atomic(&self.path, &*state)
@@ -230,35 +256,55 @@ impl TempDir {
     pub fn for_video(output_dir: &Path, video_stem: &str) -> Self {
         let path = output_dir.join(temp_dir_name(video_stem));
         remove_symlink(&path);
-        let index_path       = path.join("frame-index.ffindex");
-        let scenes_path      = path.join("scenes.json");
-        let done_path        = path.join("done.json");
-        let tq_path          = path.join("tq.json");
+        let index_path = path.join("frame-index.ffindex");
+        let scenes_path = path.join("scenes.json");
+        let done_path = path.join("done.json");
+        let tq_path = path.join("tq.json");
         let fingerprint_path = path.join("profile.fingerprint");
-        let source_id_path   = path.join("source.path");
-        let failed_path      = path.join(".failed");
+        let source_id_path = path.join("source.path");
+        let failed_path = path.join(".failed");
         let failed_profile_path = path.join("failed.profile");
-        let delivered_path   = path.join("delivered");
-        let attempts_path    = path.join("attempts");
-        let chunks_dir       = path.join("chunks");
-        let crop_cache       = path.join("crop.cache");
-        let interlace_cache  = path.join("interlace.cache");
-        let tracks_path      = path.join("tracks.mkv");
-        let remux_path       = path.join("source.mkv");
-        let video_path       = path.join("video.ivf");
-        let mux_path         = path.join("muxed.mkv");
-        let timestamps_path  = path.join("timestamps.txt");
-        let hdr10plus_path   = path.join("hdr10plus.json");
+        let delivered_path = path.join("delivered");
+        let attempts_path = path.join("attempts");
+        let chunks_dir = path.join("chunks");
+        let crop_cache = path.join("crop.cache");
+        let interlace_cache = path.join("interlace.cache");
+        let tracks_path = path.join("tracks.mkv");
+        let remux_path = path.join("source.mkv");
+        let video_path = path.join("video.ivf");
+        let mux_path = path.join("muxed.mkv");
+        let timestamps_path = path.join("timestamps.txt");
+        let hdr10plus_path = path.join("hdr10plus.json");
         Self {
-            path, index_path, scenes_path, done_path, tq_path,
-            fingerprint_path, source_id_path, failed_path, failed_profile_path, delivered_path, attempts_path,
-            chunks_dir, crop_cache, interlace_cache,
-            tracks_path, remux_path, video_path, mux_path, timestamps_path, hdr10plus_path,
+            path,
+            index_path,
+            scenes_path,
+            done_path,
+            tq_path,
+            fingerprint_path,
+            source_id_path,
+            failed_path,
+            failed_profile_path,
+            delivered_path,
+            attempts_path,
+            chunks_dir,
+            crop_cache,
+            interlace_cache,
+            tracks_path,
+            remux_path,
+            video_path,
+            mux_path,
+            timestamps_path,
+            hdr10plus_path,
         }
     }
 
     fn refuse_symlink(&self) -> Result<()> {
-        anyhow::ensure!(!self.path.is_symlink(), "{} is a symbolic link", self.path.display());
+        anyhow::ensure!(
+            !self.path.is_symlink(),
+            "{} is a symbolic link",
+            self.path.display()
+        );
         Ok(())
     }
 
@@ -310,15 +356,19 @@ impl TempDir {
     }
 
     pub fn source_unchanged(&self, source: &Path) -> bool {
-        let Some(recorded) = self.record() else { return false };
+        let Some(recorded) = self.record() else {
+            return false;
+        };
         match source_id(source) {
             Ok(now) => same_source(&recorded, &now),
             Err(_) => path_and_size(source).is_ok_and(|(now, _)| now == without_hash(&recorded)),
         }
     }
 
-        pub fn source_replaced(&self, source: &Path) -> bool {
-        let Some(recorded) = self.record() else { return false };
+    pub fn source_replaced(&self, source: &Path) -> bool {
+        let Some(recorded) = self.record() else {
+            return false;
+        };
         scanned_id(source).is_some_and(|id| !same_source(&recorded, &id))
     }
 
@@ -341,7 +391,9 @@ impl TempDir {
         if self.path.is_symlink() || !self.delivered_path.exists() {
             return false;
         }
-        let (Some(recorded), Ok(now)) = (self.record(), source_id(source)) else { return false };
+        let (Some(recorded), Ok(now)) = (self.record(), source_id(source)) else {
+            return false;
+        };
         if !same_source(&recorded, &now) {
             return false;
         }
@@ -358,7 +410,9 @@ impl TempDir {
     /// From here on the temp dir only says that the source still has to be archived.
     pub fn clear_work(&self) -> Result<()> {
         self.refuse_symlink()?;
-        for entry in std::fs::read_dir(&self.path).with_context(|| format!("read {}", self.path.display()))? {
+        for entry in std::fs::read_dir(&self.path)
+            .with_context(|| format!("read {}", self.path.display()))?
+        {
             let entry = entry.with_context(|| format!("read {}", self.path.display()))?;
             let path = entry.path();
             if path == self.delivered_path || path == self.source_id_path {
@@ -380,20 +434,26 @@ impl TempDir {
             return std::fs::remove_file(&self.delivered_path)
                 .with_context(|| format!("remove {}", self.delivered_path.display()));
         }
-        std::fs::remove_dir_all(&self.path).with_context(|| format!("remove {}", self.path.display()))
+        std::fs::remove_dir_all(&self.path)
+            .with_context(|| format!("remove {}", self.path.display()))
     }
 }
 
 pub fn profile_id(encode_toml: &Path) -> Option<String> {
     let raw = std::fs::read(encode_toml).ok()?;
-    Some(format!("{:016x}", stable_hash(&String::from_utf8_lossy(&raw))))
+    Some(format!(
+        "{:016x}",
+        stable_hash(&String::from_utf8_lossy(&raw))
+    ))
 }
 
 const ID_SAMPLE: u64 = 1 << 20;
 const HASH_PREFIX: &str = "fnv1a:";
 
 fn path_and_size(source: &Path) -> Result<(String, u64)> {
-    let size = std::fs::metadata(source).with_context(|| format!("read the size of {}", source.display()))?.len();
+    let size = std::fs::metadata(source)
+        .with_context(|| format!("read the size of {}", source.display()))?
+        .len();
     Ok((format!("{}\n{size}", source.display()), size))
 }
 
@@ -437,7 +497,9 @@ fn scanned_id(source: &Path) -> Option<String> {
 }
 
 fn without_hash(id: &str) -> &str {
-    id.rsplit_once('\n').filter(|(_, last)| last.starts_with(HASH_PREFIX)).map_or(id, |(rest, _)| rest)
+    id.rsplit_once('\n')
+        .filter(|(_, last)| last.starts_with(HASH_PREFIX))
+        .map_or(id, |(rest, _)| rest)
 }
 
 /// A record from before the hash, or an id of a source that cannot be read, holds only path and size.
@@ -450,7 +512,9 @@ fn upgraded_id(recorded: &str) -> Option<String> {
     if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    source_id(Path::new(path)).ok().filter(|now| same_source(recorded, now))
+    source_id(Path::new(path))
+        .ok()
+        .filter(|now| same_source(recorded, now))
 }
 
 fn remove_symlink(path: &Path) {
@@ -458,14 +522,22 @@ fn remove_symlink(path: &Path) {
         return;
     }
     match std::fs::remove_file(path) {
-        Ok(()) => tracing::warn!("{} was a symbolic link - removed the link, its target is untouched", path.display()),
-        Err(e) => crate::scanner::report(format!("could not remove the symbolic link {}: {e}", path.display())),
+        Ok(()) => tracing::warn!(
+            "{} was a symbolic link - removed the link, its target is untouched",
+            path.display()
+        ),
+        Err(e) => crate::scanner::report(format!(
+            "could not remove the symbolic link {}: {e}",
+            path.display()
+        )),
     }
 }
 
 fn remove_symlinks_in(dir: &Path) -> Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-        let path = entry.with_context(|| format!("read {}", dir.display()))?.path();
+        let path = entry
+            .with_context(|| format!("read {}", dir.display()))?
+            .path();
         remove_symlink(&path);
         anyhow::ensure!(!path.is_symlink(), "{} is a symbolic link", path.display());
     }
@@ -514,7 +586,10 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].end_frame, 9);
 
-        assert!(!path.with_extension("json.tmp").exists(), "scratch file left behind");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "scratch file left behind"
+        );
     }
 
     #[test]
@@ -533,7 +608,10 @@ mod tests {
 
         std::fs::write(&source, b"a different video of another length").unwrap();
         temp.claim_source(&source, "Film").unwrap();
-        assert!(!chunk.exists(), "chunks of the old video survived the replacement");
+        assert!(
+            !chunk.exists(),
+            "chunks of the old video survived the replacement"
+        );
         assert_eq!(temp.recorded_id(), Some(source_id(&source).unwrap()));
     }
 
@@ -587,7 +665,10 @@ mod tests {
         temp.mark_delivered(false).unwrap();
         assert!(temp.chunk_path("00001").exists() && temp.awaits_archiving(&source));
         temp.clear_work().unwrap();
-        let mut left: Vec<_> = std::fs::read_dir(&temp.path).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let mut left: Vec<_> = std::fs::read_dir(&temp.path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         left.sort();
         assert_eq!(left, ["delivered", "source.path"]);
         assert!(temp.awaits_archiving(&source));
@@ -623,8 +704,14 @@ mod tests {
             let first = vec![7u8; size];
             let (source, temp, chunk) = claimed_with_chunk(dir.path(), &first);
 
-            let touched = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-            std::fs::File::options().write(true).open(&source).unwrap().set_modified(touched).unwrap();
+            let touched =
+                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            std::fs::File::options()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_modified(touched)
+                .unwrap();
             temp.claim_source(&source, "Film").unwrap();
             assert!(chunk.exists(), "a touch discarded the chunks");
 
@@ -632,14 +719,20 @@ mod tests {
             std::fs::write(&copy, &first).unwrap();
             std::fs::rename(&copy, &source).unwrap();
             temp.claim_source(&source, "Film").unwrap();
-            assert!(chunk.exists() && temp.source_unchanged(&source), "an identical copy discarded the chunks");
+            assert!(
+                chunk.exists() && temp.source_unchanged(&source),
+                "an identical copy discarded the chunks"
+            );
 
             let mut other = first;
             other[at] = 8;
             std::fs::write(&source, &other).unwrap();
             assert!(!temp.source_unchanged(&source), "byte {at} went unnoticed");
             temp.claim_source(&source, "Film").unwrap();
-            assert!(!chunk.exists(), "chunks of the old video survived a change at byte {at}");
+            assert!(
+                !chunk.exists(),
+                "chunks of the old video survived a change at byte {at}"
+            );
         }
     }
 
@@ -652,7 +745,10 @@ mod tests {
             let mut other = first;
             other[size - 1] = 8;
             std::fs::write(&source, &other).unwrap();
-            assert!(!temp.source_unchanged(&source), "a change in a file of {size} bytes went unnoticed");
+            assert!(
+                !temp.source_unchanged(&source),
+                "a change in a file of {size} bytes went unnoticed"
+            );
         }
     }
 
@@ -664,11 +760,24 @@ mod tests {
         assert!(!temp.source_replaced(&source));
 
         std::fs::write(&source, b"other").unwrap();
-        std::fs::File::options().write(true).open(&source).unwrap().set_modified(then).unwrap();
-        assert!(!temp.source_replaced(&source), "the unchanged size and mtime were read again");
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        assert!(
+            !temp.source_replaced(&source),
+            "the unchanged size and mtime were read again"
+        );
 
         let later = then + std::time::Duration::from_secs(5);
-        std::fs::File::options().write(true).open(&source).unwrap().set_modified(later).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         assert!(temp.source_replaced(&source));
     }
 
@@ -690,7 +799,10 @@ mod tests {
         std::fs::write(&temp.source_id_path, &two_lines).unwrap();
         temp.mark_delivered(false).unwrap();
         assert!(temp.awaits_archiving(&source));
-        assert_eq!(std::fs::read_to_string(&temp.source_id_path).unwrap(), source_id(&source).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&temp.source_id_path).unwrap(),
+            source_id(&source).unwrap()
+        );
         std::fs::remove_file(&temp.delivered_path).unwrap();
 
         std::fs::write(&temp.source_id_path, &two_lines).unwrap();
@@ -714,13 +826,20 @@ mod tests {
         temp.create_dirs().unwrap();
         std::fs::write(&temp.failed_path, b"boom").unwrap();
         std::fs::write(&temp.source_id_path, format!("{}\n5", source.display())).unwrap();
-        assert_ne!(source_id(&source).unwrap(), format!("{}\n5", source.display()));
+        assert_ne!(
+            source_id(&source).unwrap(),
+            format!("{}\n5", source.display())
+        );
         assert_eq!(crate::scanner::scan(&input, &output).unwrap().len(), 0);
 
         std::fs::write(&source, b"other").unwrap();
         std::fs::write(&temp.source_id_path, source_id(&source).unwrap()).unwrap();
         std::fs::write(&source, b"third").unwrap();
-        assert_eq!(crate::scanner::scan(&input, &output).unwrap().len(), 1, "a marker outlived its file");
+        assert_eq!(
+            crate::scanner::scan(&input, &output).unwrap().len(),
+            1,
+            "a marker outlived its file"
+        );
     }
 
     #[test]
@@ -740,7 +859,11 @@ mod tests {
         assert!(!temp.awaits_archiving(&source));
         temp.claim_source(&source, "Film").unwrap();
         assert!(chunk.exists());
-        assert_eq!(temp.record(), hashed, "a failed read cost the record its hash");
+        assert_eq!(
+            temp.record(),
+            hashed,
+            "a failed read cost the record its hash"
+        );
     }
 
     #[test]
@@ -767,7 +890,11 @@ mod tests {
 
         std::fs::remove_file(&source).unwrap();
         std::fs::write(&source, b"another video").unwrap();
-        assert_eq!(crate::scanner::scan(&input, &output).unwrap().len(), 1, "the new file stayed locked out");
+        assert_eq!(
+            crate::scanner::scan(&input, &output).unwrap().len(),
+            1,
+            "the new file stayed locked out"
+        );
     }
 
     #[test]
@@ -840,7 +967,10 @@ mod tests {
 
         assert!(!chunk.exists(), "a link naming another video kept its work");
         assert_eq!(temp.record(), Some(source_id(&source).unwrap()));
-        assert_eq!(std::fs::read_to_string(&record).unwrap(), "/input/Other.mkv\n7");
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            "/input/Other.mkv\n7"
+        );
     }
 
     #[test]
@@ -863,8 +993,14 @@ mod tests {
         temp.clear_work().unwrap();
         temp.finish_delivery().unwrap();
 
-        assert_eq!(std::fs::read(finished.join("movie.mkv")).unwrap(), b"finished");
-        assert_eq!(std::fs::read(finished.join("Season 1/episode.mkv")).unwrap(), b"finished");
+        assert_eq!(
+            std::fs::read(finished.join("movie.mkv")).unwrap(),
+            b"finished"
+        );
+        assert_eq!(
+            std::fs::read(finished.join("Season 1/episode.mkv")).unwrap(),
+            b"finished"
+        );
         assert_eq!(std::fs::read_dir(&finished).unwrap().count(), 2);
     }
 
@@ -900,7 +1036,10 @@ mod tests {
 
         assert!(refused);
         assert!(!finished.join("chunks").exists());
-        assert_eq!(std::fs::read(finished.join("movie.mkv")).unwrap(), b"finished");
+        assert_eq!(
+            std::fs::read(finished.join("movie.mkv")).unwrap(),
+            b"finished"
+        );
         assert_eq!(std::fs::read(finished.join("delivered")).unwrap(), b"keep");
     }
 
@@ -910,7 +1049,12 @@ mod tests {
         let long = "ü".repeat(125) + "x";
         let a = temp_dir_name(&long);
         let b = temp_dir_name(&("ü".repeat(125) + "y"));
-        assert!(a.len() <= 255 && b.len() <= 255, "{} and {} bytes", a.len(), b.len());
+        assert!(
+            a.len() <= 255 && b.len() <= 255,
+            "{} and {} bytes",
+            a.len(),
+            b.len()
+        );
         assert_ne!(a, b);
         assert_eq!(a, temp_dir_name(&long));
 
@@ -932,7 +1076,10 @@ mod tests {
         let reloaded = CrfCache::load_or_create(&path).unwrap();
         assert_eq!(reloaded.get("00001"), Some(28.25));
         assert_eq!(reloaded.jod("00001"), Some(9.512));
-        assert_eq!((reloaded.get("00002"), reloaded.jod("00002")), (Some(31.0), None));
+        assert_eq!(
+            (reloaded.get("00002"), reloaded.jod("00002")),
+            (Some(31.0), None)
+        );
         assert_eq!(reloaded.get("00003"), None);
 
         assert!(reloaded.unmeasured("00001"));
@@ -941,7 +1088,14 @@ mod tests {
         reloaded.set_measured("00002", 9.5).unwrap();
         let again = CrfCache::load_or_create(&path).unwrap();
         assert!(!again.unmeasured("00001"));
-        assert_eq!((again.get("00001"), again.jod("00001"), again.probed("00001")), (Some(28.25), Some(9.47), Some(9.512)));
+        assert_eq!(
+            (
+                again.get("00001"),
+                again.jod("00001"),
+                again.probed("00001")
+            ),
+            (Some(28.25), Some(9.47), Some(9.512))
+        );
         assert_eq!((again.get("00002"), again.jod("00002")), (Some(31.0), None));
     }
 
@@ -952,10 +1106,20 @@ mod tests {
         std::fs::write(&path, r#"{"00001": 28.25, "00002": 31.0}"#).unwrap();
 
         let cache = CrfCache::load_or_create(&path).unwrap();
-        assert_eq!((cache.get("00001"), cache.jod("00001")), (Some(28.25), None));
+        assert_eq!(
+            (cache.get("00001"), cache.jod("00001")),
+            (Some(28.25), None)
+        );
         cache.insert("00003", 33.5, 9.6).unwrap();
         let reloaded = CrfCache::load_or_create(&path).unwrap();
-        assert_eq!((reloaded.get("00002"), reloaded.get("00003"), reloaded.jod("00003")), (Some(31.0), Some(33.5), Some(9.6)));
+        assert_eq!(
+            (
+                reloaded.get("00002"),
+                reloaded.get("00003"),
+                reloaded.jod("00003")
+            ),
+            (Some(31.0), Some(33.5), Some(9.6))
+        );
     }
 
     #[test]

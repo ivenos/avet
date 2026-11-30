@@ -1,0 +1,22 @@
+name: Question
+description: Ask how something works or whether it fits your setup
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: What you tried
+      description: Your setup and where you already looked.
+
+  - type: input
+    id: version
+    attributes:
+      label: avet version
+      placeholder: "from the avet started log line or avet --version, e.g. dev-1a2b3c4"

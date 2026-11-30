@@ -7,7 +7,9 @@ use crate::resume::TempDir;
 
 pub const NAME_MAX: usize = 255;
 
-const EXTENSIONS: &[&str] = &["mkv", "mp4", "mov", "avi", "ts", "m2ts", "flv", "webm", "m4v"];
+const EXTENSIONS: &[&str] = &[
+    "mkv", "mp4", "mov", "avi", "ts", "m2ts", "flv", "webm", "m4v",
+];
 
 pub fn fit_name(name: &str, suffix: &str) -> String {
     let mut end = name.len().min(NAME_MAX.saturating_sub(suffix.len()));
@@ -51,30 +53,49 @@ pub fn scan(input_dir: &Path, output_dir: &Path) -> Result<Vec<Job>> {
 
     for profile_dir in profile_dirs {
         if profile_dir.is_file() && is_video(&profile_dir) {
-            report(format!("skipping {}: a video goes into a folder with an encode.toml", profile_dir.display()));
+            report(format!(
+                "skipping {}: a video goes into a folder with an encode.toml",
+                profile_dir.display()
+            ));
         }
         if !profile_dir.is_dir() || profile_dir.file_name() == Some(OsStr::new("processed")) {
             continue;
         }
         if profile_dir.file_name().and_then(OsStr::to_str).is_none() {
-            report(format!("skipping profile folder with non-UTF8 name: {}", profile_dir.display()));
+            report(format!(
+                "skipping profile folder with non-UTF8 name: {}",
+                profile_dir.display()
+            ));
             continue;
         }
 
         let encode_toml = profile_dir.join("encode.toml");
         if !encode_toml.exists() {
             if holds_video(&profile_dir) {
-                report(format!("skipping {}: it holds videos but no encode.toml", profile_dir.display()));
+                report(format!(
+                    "skipping {}: it holds videos but no encode.toml",
+                    profile_dir.display()
+                ));
             }
             continue;
         }
 
         for (source_file, rel_dir) in find_video_files(&profile_dir) {
-            let mut job = Job { encode_toml: encode_toml.clone(), source_file, rel_dir, delivered: false };
+            let mut job = Job {
+                encode_toml: encode_toml.clone(),
+                source_file,
+                rel_dir,
+                delivered: false,
+            };
             if output_exists(&job.output_dir(output_dir), job.stem()) {
-                job.delivered = TempDir::for_video(&job.output_dir(output_dir), job.stem()).awaits_archiving(&job.source_file);
+                job.delivered = TempDir::for_video(&job.output_dir(output_dir), job.stem())
+                    .awaits_archiving(&job.source_file);
                 if !job.delivered {
-                    report(format!("[{}] skip: output exists for {}", job.stem(), job.source_file.display()));
+                    report(format!(
+                        "[{}] skip: output exists for {}",
+                        job.stem(),
+                        job.source_file.display()
+                    ));
                     continue;
                 }
             }
@@ -86,15 +107,19 @@ pub fn scan(input_dir: &Path, output_dir: &Path) -> Result<Vec<Job>> {
     // side run, and its `claim_source` wipes the temp dir the marker lives in.
     let jobs = drop_name_collisions(jobs)
         .into_iter()
-        .filter(|job| match failed_marker(&job.output_dir(output_dir), job) {
-            Some(marker) => {
-                report(format!(
-                    "[{}] permanently failed - delete {} or change encode.toml to retry", job.stem(), marker.display()
-                ));
-                false
-            }
-            None => true,
-        })
+        .filter(
+            |job| match failed_marker(&job.output_dir(output_dir), job) {
+                Some(marker) => {
+                    report(format!(
+                        "[{}] permanently failed - delete {} or change encode.toml to retry",
+                        job.stem(),
+                        marker.display()
+                    ));
+                    false
+                }
+                None => true,
+            },
+        )
         .collect();
 
     Ok(jobs)
@@ -136,7 +161,10 @@ fn drop_name_collisions(jobs: Vec<Job>) -> Vec<Job> {
 
 pub fn report(message: String) {
     static SEEN: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
-    if SEEN.lock().map_or(true, |mut seen| seen.insert(message.clone())) {
+    if SEEN
+        .lock()
+        .map_or(true, |mut seen| seen.insert(message.clone()))
+    {
         tracing::warn!("{message}");
     } else {
         tracing::debug!("{message}");
@@ -151,21 +179,38 @@ fn find_video_files(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 }
 
 fn is_video(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str()))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str()))
 }
 
 fn holds_video(dir: &Path) -> bool {
-    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
-        let path = entry.path();
-        let hidden = entry.file_name().to_str().is_none_or(|n| n.starts_with('.'));
-        !hidden && if entry.file_type().is_ok_and(|t| t.is_dir()) { holds_video(&path) } else { is_video(&path) }
-    })
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            let hidden = entry
+                .file_name()
+                .to_str()
+                .is_none_or(|n| n.starts_with('.'));
+            !hidden
+                && if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    holds_video(&path)
+                } else {
+                    is_video(&path)
+                }
+        })
 }
 
 fn collect_video_files(dir: &Path, rel: &Path, files: &mut Vec<(PathBuf, PathBuf)>) {
     let nested = dir.join("encode.toml");
     if !rel.as_os_str().is_empty() && nested.is_file() {
-        report(format!("ignoring {}: only the encode.toml of the profile folder applies", nested.display()));
+        report(format!(
+            "ignoring {}: only the encode.toml of the profile folder applies",
+            nested.display()
+        ));
     }
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -184,7 +229,10 @@ fn collect_video_files(dir: &Path, rel: &Path, files: &mut Vec<(PathBuf, PathBuf
         // DirEntry's type does not follow symlinks, so a link back up cannot loop.
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             match path.file_name().and_then(|n| n.to_str()) {
-                None => report(format!("skipping folder with non-UTF8 name: {}", path.display())),
+                None => report(format!(
+                    "skipping folder with non-UTF8 name: {}",
+                    path.display()
+                )),
                 Some(name) if name.starts_with('.') => {}
                 Some(name) => collect_video_files(&path, &rel.join(name), files),
             }
@@ -194,17 +242,27 @@ fn collect_video_files(dir: &Path, rel: &Path, files: &mut Vec<(PathBuf, PathBuf
             continue;
         }
         // macOS writes ._Name.mkv beside Name.mkv; it is metadata, not a video.
-        if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'))
+        {
             continue;
         }
         if is_video(&path) {
             // Skip non-UTF8 stems: they'd collide on the fallback name and break temp-dir layout.
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                report(format!("skipping file with non-UTF8 name: {}", path.display()));
+                report(format!(
+                    "skipping file with non-UTF8 name: {}",
+                    path.display()
+                ));
                 continue;
             };
             if stem.len() + ".mkv".len() > NAME_MAX {
-                report(format!("skipping {}: its output name would be longer than {NAME_MAX} bytes", path.display()));
+                report(format!(
+                    "skipping {}: its output name would be longer than {NAME_MAX} bytes",
+                    path.display()
+                ));
                 continue;
             }
             if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
@@ -222,7 +280,10 @@ fn output_exists(output_dir: &Path, stem: &str) -> bool {
     match std::fs::metadata(&path) {
         Ok(m) if m.len() > 0 => true,
         Ok(_) => {
-            report(format!("[{stem}] ignoring empty output file {}", path.display()));
+            report(format!(
+                "[{stem}] ignoring empty output file {}",
+                path.display()
+            ));
             false
         }
         Err(_) => false,
@@ -292,7 +353,11 @@ mod tests {
         let (_tmp, input, output) = make_dirs();
         let folder = input.join("p").join("Show\nPart 2");
         fs::create_dir_all(&folder).unwrap();
-        fs::write(input.join("p").join("encode.toml"), b"encoder = \"svt-av1\"\n").unwrap();
+        fs::write(
+            input.join("p").join("encode.toml"),
+            b"encoder = \"svt-av1\"\n",
+        )
+        .unwrap();
         fs::write(folder.join("film\r\n.mkv"), b"fake").unwrap();
 
         let jobs = scan(&input, &output).unwrap();
@@ -455,14 +520,21 @@ mod tests {
 
         let jobs = scan(&input, &output).unwrap();
         let rel: Vec<_> = jobs.iter().map(|j| j.rel_dir.join(j.stem())).collect();
-        assert_eq!(rel, vec![
-            PathBuf::from("film"),
-            PathBuf::from("Show/Season 1/Episode 01"),
-            PathBuf::from("Show/Season 2/Episode 01"),
-        ]);
+        assert_eq!(
+            rel,
+            vec![
+                PathBuf::from("film"),
+                PathBuf::from("Show/Season 1/Episode 01"),
+                PathBuf::from("Show/Season 2/Episode 01"),
+            ]
+        );
 
         fs::create_dir_all(output.join("Show").join("Season 1")).unwrap();
-        fs::write(output.join("Show").join("Season 1").join("Episode 01.mkv"), b"done").unwrap();
+        fs::write(
+            output.join("Show").join("Season 1").join("Episode 01.mkv"),
+            b"done",
+        )
+        .unwrap();
         assert_eq!(scan(&input, &output).unwrap().len(), 2);
     }
 
@@ -541,7 +613,11 @@ mod tests {
         let temp = crate::resume::TempDir::for_video(&output, "film");
         temp.create_dirs().unwrap();
         fs::write(&temp.failed_path, b"boom").unwrap();
-        fs::write(&temp.source_id_path, crate::resume::source_id(&input.join("a").join("film.mkv")).unwrap()).unwrap();
+        fs::write(
+            &temp.source_id_path,
+            crate::resume::source_id(&input.join("a").join("film.mkv")).unwrap(),
+        )
+        .unwrap();
 
         // Running b would discard the temp dir the marker of a lives in.
         assert_eq!(scan(&input, &output).unwrap().len(), 0);
@@ -560,7 +636,11 @@ mod tests {
         fs::write(&temp.failed_path, b"boom").unwrap();
 
         // Marker written for this exact file: blocked.
-        fs::write(&temp.source_id_path, crate::resume::source_id(&profile.join("film.mkv")).unwrap()).unwrap();
+        fs::write(
+            &temp.source_id_path,
+            crate::resume::source_id(&profile.join("film.mkv")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(scan(&input, &output).unwrap().len(), 0);
 
         // Marker left over from a different file that had the same name: not blocked.
@@ -574,17 +654,33 @@ mod tests {
         let profile = input.join("p");
         fs::create_dir_all(&profile).unwrap();
         let toml = profile.join("encode.toml");
-        fs::write(&toml, b"encoder = \"svt-av1\"\n[encoder_params]\nprest = 6\n").unwrap();
+        fs::write(
+            &toml,
+            b"encoder = \"svt-av1\"\n[encoder_params]\nprest = 6\n",
+        )
+        .unwrap();
         fs::write(profile.join("film.mkv"), b"fake").unwrap();
 
         let temp = crate::resume::TempDir::for_video(&output, "film");
         temp.create_dirs().unwrap();
         fs::write(&temp.failed_path, b"Unprocessed tokens: --prest").unwrap();
-        fs::write(&temp.source_id_path, crate::resume::source_id(&profile.join("film.mkv")).unwrap()).unwrap();
-        fs::write(&temp.failed_profile_path, crate::resume::profile_id(&toml).unwrap()).unwrap();
+        fs::write(
+            &temp.source_id_path,
+            crate::resume::source_id(&profile.join("film.mkv")).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            &temp.failed_profile_path,
+            crate::resume::profile_id(&toml).unwrap(),
+        )
+        .unwrap();
         assert_eq!(scan(&input, &output).unwrap().len(), 0);
 
-        fs::write(&toml, b"encoder = \"svt-av1\"\n[encoder_params]\npreset = 6\n").unwrap();
+        fs::write(
+            &toml,
+            b"encoder = \"svt-av1\"\n[encoder_params]\npreset = 6\n",
+        )
+        .unwrap();
         assert_eq!(scan(&input, &output).unwrap().len(), 1);
     }
 }

@@ -1,0 +1,2 @@
+# dash and busybox ash support local, and the suites and lib.sh set variables for each other.
+disable=SC3043,SC2034

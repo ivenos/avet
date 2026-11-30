@@ -74,11 +74,16 @@ fn main() -> Result<()> {
     };
 
     let shutdown = shutdown_signal();
-    let Some(_lock) = lock_output(&output_dir, &shutdown)? else { return Ok(()) };
+    let Some(_lock) = lock_output(&output_dir, &shutdown)? else {
+        return Ok(());
+    };
 
     loop {
-        let scanned = scanner::scan(&input_dir, &output_dir)
-            .map(|jobs| jobs.into_iter().filter(|j| job::RETRIES.due(j)).collect::<Vec<_>>());
+        let scanned = scanner::scan(&input_dir, &output_dir).map(|jobs| {
+            jobs.into_iter()
+                .filter(|j| job::RETRIES.due(j))
+                .collect::<Vec<_>>()
+        });
         match scanned {
             Err(e) => tracing::error!("scanner error: {e:#}"),
             Ok(jobs) if jobs.is_empty() => {
@@ -93,17 +98,30 @@ fn main() -> Result<()> {
                     let stem = j.stem();
                     if j.delivered {
                         if let Err(e) = job::finish_delivery(j, &ctx) {
-                            scanner::report(format!("[{stem}] output is in place, but archiving the source failed: {e:#}"));
+                            scanner::report(format!(
+                                "[{stem}] output is in place, but archiving the source failed: {e:#}"
+                            ));
                         }
                         continue;
                     }
                     let profile = resume::profile_id(&j.encode_toml);
 
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job::run(j, &ctx)))
-                        .unwrap_or_else(|panic| Err(anyhow::anyhow!("avet panicked: {}", panic_message(&*panic))));
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job::run(j, &ctx)
+                    }))
+                    .unwrap_or_else(|panic| {
+                        Err(anyhow::anyhow!("avet panicked: {}", panic_message(&*panic)))
+                    });
                     match result {
                         Ok(()) => job::RETRIES.clear(j),
-                        Err(e) => job::handle_failure(j, &ctx, stem, &e, shutdown.load(Ordering::Relaxed), profile.as_deref()),
+                        Err(e) => job::handle_failure(
+                            j,
+                            &ctx,
+                            stem,
+                            &e,
+                            shutdown.load(Ordering::Relaxed),
+                            profile.as_deref(),
+                        ),
                     }
                     if shutdown.load(Ordering::Relaxed) {
                         tracing::info!("stopping after {stem}");
@@ -129,7 +147,10 @@ fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
         [a] if a == "--help" || a == "-h" => Ok(Some(USAGE.into())),
         _ => {
             let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
-            anyhow::bail!("avet takes no argument other than --version or --help, got: {}\n{USAGE}", args.join(" "));
+            anyhow::bail!(
+                "avet takes no argument other than --version or --help, got: {}\n{USAGE}",
+                args.join(" ")
+            );
         }
     }
 }
@@ -139,11 +160,17 @@ fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
 fn shutdown_signal() -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
 
-    let watched: &[i32] = if hangup_ignored() { &[SIGTERM, SIGINT] } else { &[SIGTERM, SIGINT, SIGHUP] };
+    let watched: &[i32] = if hangup_ignored() {
+        &[SIGTERM, SIGINT]
+    } else {
+        &[SIGTERM, SIGINT, SIGHUP]
+    };
     let mut signals = match Signals::new(watched) {
         Ok(s) => s,
         Err(e) => {
-            tracing::error!("could not install signal handlers ({e}) - avet will keep running on SIGTERM until it is killed");
+            tracing::error!(
+                "could not install signal handlers ({e}) - avet will keep running on SIGTERM until it is killed"
+            );
             return flag;
         }
     };
@@ -165,21 +192,34 @@ fn shutdown_signal() -> Arc<AtomicBool> {
 }
 
 /// A second instance would encode the same files into the same chunks, so it waits.
-fn lock_output(output_dir: &std::path::Path, shutdown: &AtomicBool) -> Result<Option<std::fs::File>> {
+fn lock_output(
+    output_dir: &std::path::Path,
+    shutdown: &AtomicBool,
+) -> Result<Option<std::fs::File>> {
     let path = output_dir.join(".avet.lock");
-    let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path)
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
     let mut announced = false;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) if !announced => {
-                tracing::warn!("another avet works on {} - waiting until it stops", output_dir.display());
+                tracing::warn!(
+                    "another avet works on {} - waiting until it stops",
+                    output_dir.display()
+                );
                 announced = true;
             }
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => {
-                tracing::warn!("cannot lock {} ({e}) - a second avet on this folder would go unnoticed", path.display());
+                tracing::warn!(
+                    "cannot lock {} ({e}) - a second avet on this folder would go unnoticed",
+                    path.display()
+                );
                 return Ok(Some(file));
             }
         }
@@ -203,11 +243,13 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 fn init_logging() {
     use std::io::IsTerminal;
 
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 
     let name_length = std::env::var("LOG_NAME_LENGTH").ok();
-    let max = name_length.as_deref().and_then(|v| v.parse::<usize>().ok()).filter(|&n| n > 0);
+    let max = name_length
+        .as_deref()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0);
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
@@ -223,7 +265,10 @@ struct ShortNames(Option<usize>);
 
 impl<'w> FormatFields<'w> for ShortNames {
     fn format_fields<R: RecordFields>(&self, writer: Writer<'w>, fields: R) -> std::fmt::Result {
-        let mut visitor = ShortNameVisitor { inner: DefaultVisitor::new(writer, true), max: self.0 };
+        let mut visitor = ShortNameVisitor {
+            inner: DefaultVisitor::new(writer, true),
+            max: self.0,
+        };
         fields.record(&mut visitor);
         visitor.inner.finish()
     }
@@ -279,16 +324,22 @@ fn one_line_name(message: &str) -> String {
 
 fn name_in_brackets(message: &str) -> Option<&str> {
     let rest = message.strip_prefix('[')?;
-    let end = rest.match_indices(']').map(|(i, _)| i)
+    let end = rest
+        .match_indices(']')
+        .map(|(i, _)| i)
         .find(|&i| rest[i + 1..].is_empty() || rest[i + 1..].starts_with(' '))?;
     Some(&rest[..end])
 }
 
 fn starts_like_a_record(line: &str) -> bool {
-    let b = line.trim_start_matches(|c: char| !c.is_ascii_graphic()).as_bytes();
+    let b = line
+        .trim_start_matches(|c: char| !c.is_ascii_graphic())
+        .as_bytes();
     b.len() > 10
         && (b[4], b[7], b[10]) == (b'-', b'-', b'T')
-        && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| b[i].is_ascii_digit())
+        && [0, 1, 2, 3, 5, 6, 8, 9]
+            .iter()
+            .all(|&i| b[i].is_ascii_digit())
 }
 
 fn short_name(message: &str, max: usize) -> Option<String> {
@@ -304,7 +355,13 @@ fn short_name(message: &str, max: usize) -> Option<String> {
         depth == 0
     })?;
     let name = &rest[..end];
-    (name.chars().count() > max).then(|| format!("[{}…]{}", name.chars().take(max).collect::<String>(), &rest[end + 1..]))
+    (name.chars().count() > max).then(|| {
+        format!(
+            "[{}…]{}",
+            name.chars().take(max).collect::<String>(),
+            &rest[end + 1..]
+        )
+    })
 }
 
 fn env_path(var: &str, default: &str) -> PathBuf {
@@ -325,24 +382,38 @@ fn env_u64(var: &str, default: u64) -> u64 {
 }
 
 fn ensure_dirs(input_dir: &std::path::Path, output_dir: &std::path::Path) -> Result<()> {
-    let create = |dir: &std::path::Path| std::fs::create_dir_all(dir).with_context(|| format!("create directory: {}", dir.display()));
+    let create = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir).with_context(|| format!("create directory: {}", dir.display()))
+    };
     create(input_dir)?;
     if resolved(output_dir)?.starts_with(resolved(input_dir)?) {
         anyhow::bail!(
             "OUTPUT_DIR {} is inside INPUT_DIR {}",
-            output_dir.display(), input_dir.display()
+            output_dir.display(),
+            input_dir.display()
         );
     }
     create(output_dir)
 }
 
 fn resolved(path: &std::path::Path) -> Result<PathBuf> {
-    let existing = path.ancestors().find(|a| a.as_os_str().is_empty() || a.exists()).unwrap_or(path);
-    let start = if existing.as_os_str().is_empty() { std::path::Path::new(".") } else { existing };
-    let mut real = start.canonicalize().with_context(|| format!("resolve {}", start.display()))?;
+    let existing = path
+        .ancestors()
+        .find(|a| a.as_os_str().is_empty() || a.exists())
+        .unwrap_or(path);
+    let start = if existing.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        existing
+    };
+    let mut real = start
+        .canonicalize()
+        .with_context(|| format!("resolve {}", start.display()))?;
     for part in path.strip_prefix(existing).unwrap_or(path).components() {
         match part {
-            std::path::Component::ParentDir => { real.pop(); }
+            std::path::Component::ParentDir => {
+                real.pop();
+            }
             std::path::Component::Normal(name) => real.push(name),
             _ => {}
         }
@@ -352,8 +423,13 @@ fn resolved(path: &std::path::Path) -> Result<PathBuf> {
 
 /// `nohup` starts a program with SIGHUP ignored, as the SigIgn mask in /proc shows.
 fn hangup_ignored() -> bool {
-    std::fs::read_to_string("/proc/self/status").ok()
-        .and_then(|status| status.lines().find_map(|l| l.strip_prefix("SigIgn:").map(|m| m.trim().to_owned())))
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|l| l.strip_prefix("SigIgn:").map(|m| m.trim().to_owned()))
+        })
         .and_then(|mask| u64::from_str_radix(&mask, 16).ok())
         .is_some_and(|mask| mask & (1 << (SIGHUP - 1)) != 0)
 }
@@ -387,29 +463,62 @@ mod tests {
 
     #[test]
     fn log_name_length_cuts_only_the_name_in_front_of_a_job_line() {
-        assert_eq!(short_name("[Dune.Part.Two.2024.2160p.UHD.BluRay] encoding: 4 chunks", 10).as_deref(), Some("[Dune.Part.…] encoding: 4 chunks"));
-        assert_eq!(short_name("[Amélie.2001.1080p] done", 6).as_deref(), Some("[Amélie…] done"));
-        assert_eq!(short_name("[[SubsPlease] Show - 01 [A1B2]] done", 12).as_deref(), Some("[[SubsPlease]…] done"));
+        assert_eq!(
+            short_name(
+                "[Dune.Part.Two.2024.2160p.UHD.BluRay] encoding: 4 chunks",
+                10
+            )
+            .as_deref(),
+            Some("[Dune.Part.…] encoding: 4 chunks")
+        );
+        assert_eq!(
+            short_name("[Amélie.2001.1080p] done", 6).as_deref(),
+            Some("[Amélie…] done")
+        );
+        assert_eq!(
+            short_name("[[SubsPlease] Show - 01 [A1B2]] done", 12).as_deref(),
+            Some("[[SubsPlease]…] done")
+        );
         assert_eq!(short_name("[Short] done", 10), None);
         assert_eq!(short_name("avet started", 3), None);
         assert_eq!(short_name("[never closed", 3), None);
-        assert_eq!(short_name("[Show [1080p] job failed\nparse encode.toml\n  |  ]", 4), None);
+        assert_eq!(
+            short_name("[Show [1080p] job failed\nparse encode.toml\n  |  ]", 4),
+            None
+        );
     }
 
     #[test]
     fn a_line_break_in_a_file_name_stays_on_its_log_line() {
         let forged = "2026-01-01T00:00:00.000000Z ERROR forged";
         assert_eq!(
-            one_line_name(&format!("[film\n{forged}] starting /input/p/film\n{forged}.mkv")),
+            one_line_name(&format!(
+                "[film\n{forged}] starting /input/p/film\n{forged}.mkv"
+            )),
             format!("[film\\n{forged}] starting /input/p/film\\n{forged}.mkv")
         );
         assert_eq!(one_line_name("[a\r\nb] done"), "[a\\r\\nb] done");
         assert_eq!(one_line_name("[a]\nb] done"), "[a]\\nb] done");
-        assert_eq!(one_line_name(&format!("[a] b\n{forged}] done")), format!("[a] b\\n{forged}] done"));
-        assert_eq!(one_line_name(&format!("[a] b\n  {forged}] done")), format!("[a] b\\n  {forged}] done"));
-        assert_eq!(one_line_name(&format!("[a] b\r{forged}] done")), format!("[a] b\\r{forged}] done"));
-        assert_eq!(one_line_name(&format!("[a] b\r\n{forged}] done")), format!("[a] b\\r\\n{forged}] done"));
-        assert_eq!(one_line_name(&format!("[a] b\n\u{200b}{forged}] done")), format!("[a] b\\n\u{200b}{forged}] done"));
+        assert_eq!(
+            one_line_name(&format!("[a] b\n{forged}] done")),
+            format!("[a] b\\n{forged}] done")
+        );
+        assert_eq!(
+            one_line_name(&format!("[a] b\n  {forged}] done")),
+            format!("[a] b\\n  {forged}] done")
+        );
+        assert_eq!(
+            one_line_name(&format!("[a] b\r{forged}] done")),
+            format!("[a] b\\r{forged}] done")
+        );
+        assert_eq!(
+            one_line_name(&format!("[a] b\r\n{forged}] done")),
+            format!("[a] b\\r\\n{forged}] done")
+        );
+        assert_eq!(
+            one_line_name(&format!("[a] b\n\u{200b}{forged}] done")),
+            format!("[a] b\\n\u{200b}{forged}] done")
+        );
     }
 
     #[test]
@@ -434,7 +543,10 @@ mod tests {
         assert!(reply(&[bad, "--bogus".into()]).is_err());
         assert!(reply(&["--bogus".into()]).is_err());
         assert!(reply(&["--version".into(), "--version".into()]).is_err());
-        assert_eq!(reply(&["-V".into()]).unwrap(), Some(format!("avet {VERSION}")));
+        assert_eq!(
+            reply(&["-V".into()]).unwrap(),
+            Some(format!("avet {VERSION}"))
+        );
         assert_eq!(reply(&["--help".into()]).unwrap().as_deref(), Some(USAGE));
         assert_eq!(reply(&[]).unwrap(), None);
     }
@@ -444,8 +556,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let first = lock_output(dir.path(), &AtomicBool::new(false)).unwrap();
         assert!(first.is_some());
-        assert!(lock_output(dir.path(), &AtomicBool::new(true)).unwrap().is_none());
+        assert!(
+            lock_output(dir.path(), &AtomicBool::new(true))
+                .unwrap()
+                .is_none()
+        );
         drop(first);
-        assert!(lock_output(dir.path(), &AtomicBool::new(true)).unwrap().is_some());
+        assert!(
+            lock_output(dir.path(), &AtomicBool::new(true))
+                .unwrap()
+                .is_some()
+        );
     }
 }

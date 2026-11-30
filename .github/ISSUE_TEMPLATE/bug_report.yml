@@ -5,13 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please fill in as much detail as possible. Enable `RUST_LOG=avet=debug` and attach the logs.
+        Enable `RUST_LOG=avet=debug` and attach the logs.
+
+        Check anything an AI tool wrote against your own setup before you post it.
 
   - type: textarea
     id: description
     attributes:
       label: What happened?
-      description: A clear description of the bug.
     validations:
       required: true
 
@@ -35,13 +36,13 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: The output of `docker logs` or of the AppImage in its terminal.
+      description: The output of `docker logs`.
       render: text
 
   - type: input
     id: version
     attributes:
       label: avet version
-      placeholder: "from the avet started log line or avet --version, e.g. v2.0.0 or dev-1a2b3c4"
+      placeholder: "from the avet started log line or avet --version, e.g. dev-1a2b3c4"
     validations:
       required: true

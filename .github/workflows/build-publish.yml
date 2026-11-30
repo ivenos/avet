@@ -16,211 +16,30 @@ on:
 env:
   GITHUB_IMAGE: ghcr.io/ivenos/avet
   DOCKERHUB_IMAGE: ivenos/avet
-  RUST_VERSION: "1.100.0"
-
-permissions:
-  contents: read
 
 # Under workflow_call, github.workflow holds the calling workflow's name.
 concurrency:
   group: ${{ github.workflow }}-image-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: The image and the AppImage pin the same versions
-        run: |
-          ok=1
-          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF FFMS2_VERSION FFMPEG_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
-            image=$(sed -n "s/^ARG $pin=//p" Dockerfile)
-            appimage=$(sed -n "s/^  $pin: *\"\{0,1\}\([^\" ]*\)\"\{0,1\}\$/\1/p" .github/workflows/appimage.yml)
-            [ -n "$image" ] && [ "$image" = "$appimage" ] \
-              || { echo "::error::$pin is '$image' in the Dockerfile and '$appimage' in appimage.yml"; ok=0; }
-          done
-          image=$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile)
-          [ "$image" = "$RUST_VERSION" ] \
-            || { echo "::error::RUST_VERSION is '$image' in the Dockerfile and '$RUST_VERSION' in this workflow"; ok=0; }
-          [ "$ok" = 1 ]
-
-      # The version the image builds with, not `stable`, which accepts newer APIs.
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libffms2-dev nasm
-
-      - name: Run unit tests
-        run: cargo test --locked
-
-  msrv:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Read rust-version
-        id: msrv
-        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust ${{ steps.msrv.outputs.version }}
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ steps.msrv.outputs.version }}
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libffms2-dev nasm
-
-      - name: Check
-        run: cargo check --locked --all-targets
-
-  suites:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      list: ${{ steps.suites.outputs.list }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: List suites
-        id: suites
-        run: |
-          list=$(find test/suites -name '*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort | jq -Rsc 'split("\n")[:-1]')
-          # An empty matrix skips the job, and a skipped job counts as passed below.
-          [ "$list" != "[]" ] || { echo "::error::no test suites found"; exit 1; }
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-
-  image:
-    name: image (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      # The build job's layer cache keys on this value.
-      - name: Resolve version
-        env:
-          TAG: ${{ inputs.tag }}
-        run: |
-          VERSION="${TAG:-dev-${GITHUB_SHA:0:7}}"
-          case "$VERSION" in
-            *[!A-Za-z0-9._-]*) echo "::error::refusing unusual version name"; exit 1 ;;
-          esac
-          echo "AVET_VERSION=$VERSION" >> "$GITHUB_ENV"
-
-      # Not test/run.sh's own build, which has no layer cache.
-      - name: Build test image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          build-args: AVET_VERSION=${{ env.AVET_VERSION }}
-          tags: avet:test
-          outputs: type=docker,dest=${{ runner.temp }}/avet-test.tar
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
-
-      - name: Build fixture tools image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: test/tools.Dockerfile
-          tags: avet:fixture-tools
-          outputs: type=docker,dest=${{ runner.temp }}/avet-fixture-tools.tar
-
-      - name: Every bundled tool starts
-        run: |
-          docker load -i "$RUNNER_TEMP/avet-test.tar"
-          docker run --rm -e AVET_VERSION --entrypoint sh avet:test -c '
-            set -e
-            ffmpeg   -hide_banner -version >/dev/null
-            ffprobe  -hide_banner -version >/dev/null
-            mkvmerge --version             >/dev/null
-            SvtAv1EncApp     --version     >/dev/null
-            SvtAv1EncApp-hdr --version     >/dev/null
-            vmaf             --version     >/dev/null
-            ffmsindex 2>&1 | grep -qi usage
-            FFVship --list-gpu             >/dev/null
-            [ "$(avet --version)" = "avet $AVET_VERSION" ]
-          '
-
-      - name: Upload test images
-        uses: actions/upload-artifact@v7
-        with:
-          name: avet-test-image-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/avet-test.tar
-            ${{ runner.temp }}/avet-fixture-tools.tar
-          if-no-files-found: error
-          retention-days: 1
-
-  integration:
-    name: integration (${{ matrix.suite }}, ${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    needs: [suites, image]
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: ${{ fromJSON(needs.suites.outputs.list) }}
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
-      - name: Download test images
-        uses: actions/download-artifact@v8
-        with:
-          name: avet-test-image-${{ matrix.arch }}
-          path: ${{ runner.temp }}
-
-      - name: Load test images
-        run: |
-          docker load -i "$RUNNER_TEMP/avet-test.tar"
-          docker load -i "$RUNNER_TEMP/avet-fixture-tools.tar"
-
-      - name: Run integration tests
-        env:
-          SUITE: ${{ matrix.suite }}
-        run: ./test/run.sh --no-build --verbose "$SUITE"
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ inputs.tag }}
 
   build:
-    needs: [test, msrv, integration]
-    if: github.ref == 'refs/heads/main' || inputs.tag != ''
+    needs: test
+    if: >-
+      github.repository == 'ivenos/avet' &&
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || inputs.tag != '')
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
       packages: write
@@ -240,23 +59,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.tag }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Resolve version
         env:
@@ -274,13 +78,49 @@ jobs:
 
       - name: Docker meta
         id: meta
+        # Only the labels are used here; image.version is the version avet reports.
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.GITHUB_IMAGE }}
+          images: |
+            ${{ env.GITHUB_IMAGE }}
+            docker.io/${{ env.DOCKERHUB_IMAGE }}
+          flavor: latest=auto
+          tags: |
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' && inputs.tag == '' }}
+            type=semver,pattern={{version}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
+            type=semver,pattern={{major}},value=${{ inputs.tag }}
+          # GitHub reports the deprecated GPL-3.0, which leaves -only open.
           labels: |
             org.opencontainers.image.licenses=GPL-3.0-only
             org.opencontainers.image.version=${{ env.AVET_VERSION }}
             org.opencontainers.image.revision=${{ steps.commit.outputs.sha }}
+
+      - name: Refuse to push digests that no tag will reference
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          count=$(jq -r '.tags | length' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No image tag derived for $REF - refusing to push digests that would never be tagged."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push by digest
         id: build
@@ -291,8 +131,28 @@ jobs:
           build-args: AVET_VERSION=${{ env.AVET_VERSION }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,"name=${{ env.GITHUB_IMAGE }},docker.io/${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Every bundled tool in the image that was pushed starts
+        env:
+          REF: ${{ env.GITHUB_IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$REF"
+          docker run --rm -e AVET_VERSION --entrypoint sh "$REF" -c '
+            set -e
+            ffmpeg   -hide_banner -version >/dev/null
+            ffprobe  -hide_banner -version >/dev/null
+            mkvmerge --version             >/dev/null
+            SvtAv1EncApp     --version     >/dev/null
+            SvtAv1EncApp-hdr --version     >/dev/null
+            vmaf             --version     >/dev/null
+            ffmsindex 2>&1 | grep -qi usage
+            FFVship --list-gpu             >/dev/null
+            [ "$(avet --version)" = "avet $AVET_VERSION" ]
+          '
 
       - name: Export digest
         run: |
@@ -310,23 +170,36 @@ jobs:
 
   push:
     runs-on: ubuntu-latest
-    needs: build
     timeout-minutes: 20
+    needs: build
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
 
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-
       - name: Download digests
         uses: actions/download-artifact@v8
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
+
+      - name: Check that every architecture arrived
+        working-directory: /tmp/digests
+        # imagetools create accepts a single digest and then publishes every tag single-arch.
+        env:
+          EXPECTED: 2
+        run: |
+          found=$(find . -type f | wc -l)
+          if [ "$found" -ne "$EXPECTED" ]; then
+            echo "::error::Expected $EXPECTED per-architecture digests, found $found - refusing to publish a partial manifest."
+            exit 1
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -351,24 +224,31 @@ jobs:
           images: |
             ${{ env.GITHUB_IMAGE }}
             docker.io/${{ env.DOCKERHUB_IMAGE }}
+          flavor: latest=auto
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' && inputs.tag == '' }}
             type=semver,pattern={{version}},value=${{ inputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ inputs.tag }}
             type=semver,pattern={{major}},value=${{ inputs.tag }}
 
-      - name: Write the Docker Hub description
-        if: inputs.tag != ''
+      - name: Fail loudly if no tag was derived
         env:
-          TAG: ${{ inputs.tag }}
-        run: sh .github/scripts/dockerhub-description.sh "$GITHUB_REPOSITORY" "$TAG" > "$RUNNER_TEMP/dockerhub.md"
+          REF: ${{ github.ref }}
+        run: |
+          count=$(jq -r '.tags | length' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No image tag derived for $REF - refusing to leave untagged digests behind."
+            exit 1
+          fi
 
       - name: Create and push multi-arch manifest to GHCR
+        id: manifest
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create \
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/manifest.json" \
             $(jq -cr '.tags | map(select(startswith("ghcr.io"))) | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ env.GITHUB_IMAGE }}@sha256:%s ' *)
+          echo "digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/manifest.json")" >> "$GITHUB_OUTPUT"
 
       - name: Create and push multi-arch manifest to Docker Hub
         working-directory: /tmp/digests
@@ -377,11 +257,16 @@ jobs:
             $(jq -cr '.tags | map(select(startswith("ghcr.io") | not)) | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf 'docker.io/${{ env.DOCKERHUB_IMAGE }}@sha256:%s ' *)
 
-      - name: Update Docker Hub description
-        if: inputs.tag != ''
-        uses: peter-evans/dockerhub-description@v5
+      - name: Attest the build provenance
+        uses: actions/attest@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ env.DOCKERHUB_IMAGE }}
-          readme-filepath: ${{ runner.temp }}/dockerhub.md
+          subject-name: ${{ env.GITHUB_IMAGE }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+
+  dockerhub-readme:
+    needs: push
+    if: inputs.tag != '' && !contains(inputs.tag, '-')
+    uses: ./.github/workflows/dockerhub.yml
+    with:
+      ref: ${{ inputs.tag }}
+    secrets: inherit

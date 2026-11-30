@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -113,7 +113,10 @@ pub struct AudioProfile {
 
 /// A single bitrate, or a per-layout table keyed by layout name (plus `default`).
 #[derive(Debug, Deserialize, Clone)]
-#[serde(untagged, expecting = "a bitrate such as \"192k\", or a table of them keyed by layout")]
+#[serde(
+    untagged,
+    expecting = "a bitrate such as \"192k\", or a table of them keyed by layout"
+)]
 pub enum Bitrate {
     Single(String),
     PerLayout(HashMap<String, String>),
@@ -135,8 +138,11 @@ impl schemars::JsonSchema for Bitrate {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let single = serde_json::json!({ "type": "string", "pattern": BITRATE });
-        let layouts: serde_json::Map<String, serde_json::Value> =
-            (0..=8).map(layout_name).chain(["default"]).map(|l| (l.to_string(), single.clone())).collect();
+        let layouts: serde_json::Map<String, serde_json::Value> = (0..=8)
+            .map(layout_name)
+            .chain(["default"])
+            .map(|l| (l.to_string(), single.clone()))
+            .collect();
         schemars::json_schema!({
             "anyOf": [single, { "type": "object", "properties": layouts, "additionalProperties": false }]
         })
@@ -157,7 +163,13 @@ fn encoder_params_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     schemars::json_schema!({ "type": "object", "properties": properties, "additionalProperties": true })
 }
 
-pub(crate) const COLOR_KEYS: [&str; 5] = ["color-primaries", "transfer-characteristics", "matrix-coefficients", "color-range", "chroma-sample-position"];
+pub(crate) const COLOR_KEYS: [&str; 5] = [
+    "color-primaries",
+    "transfer-characteristics",
+    "matrix-coefficients",
+    "color-range",
+    "chroma-sample-position",
+];
 
 pub(crate) fn color_key_example(key: &str) -> &'static str {
     match key {
@@ -224,26 +236,46 @@ pub fn layout_name(channels: u32) -> &'static str {
 /// ISO 639-2 spells ~20 languages twice: `ger` in Matroska, `deu` in a config.
 fn iso639_alias(code: &str) -> Option<&'static str> {
     Some(match code {
-        "alb" => "sqi", "sqi" => "alb",
-        "arm" => "hye", "hye" => "arm",
-        "baq" => "eus", "eus" => "baq",
-        "bur" => "mya", "mya" => "bur",
-        "chi" => "zho", "zho" => "chi",
-        "cze" => "ces", "ces" => "cze",
-        "dut" => "nld", "nld" => "dut",
-        "fre" => "fra", "fra" => "fre",
-        "geo" => "kat", "kat" => "geo",
-        "ger" => "deu", "deu" => "ger",
-        "gre" => "ell", "ell" => "gre",
-        "ice" => "isl", "isl" => "ice",
-        "mac" => "mkd", "mkd" => "mac",
-        "mao" => "mri", "mri" => "mao",
-        "may" => "msa", "msa" => "may",
-        "per" => "fas", "fas" => "per",
-        "rum" => "ron", "ron" => "rum",
-        "slo" => "slk", "slk" => "slo",
-        "tib" => "bod", "bod" => "tib",
-        "wel" => "cym", "cym" => "wel",
+        "alb" => "sqi",
+        "sqi" => "alb",
+        "arm" => "hye",
+        "hye" => "arm",
+        "baq" => "eus",
+        "eus" => "baq",
+        "bur" => "mya",
+        "mya" => "bur",
+        "chi" => "zho",
+        "zho" => "chi",
+        "cze" => "ces",
+        "ces" => "cze",
+        "dut" => "nld",
+        "nld" => "dut",
+        "fre" => "fra",
+        "fra" => "fre",
+        "geo" => "kat",
+        "kat" => "geo",
+        "ger" => "deu",
+        "deu" => "ger",
+        "gre" => "ell",
+        "ell" => "gre",
+        "ice" => "isl",
+        "isl" => "ice",
+        "mac" => "mkd",
+        "mkd" => "mac",
+        "mao" => "mri",
+        "mri" => "mao",
+        "may" => "msa",
+        "msa" => "may",
+        "per" => "fas",
+        "fas" => "per",
+        "rum" => "ron",
+        "ron" => "rum",
+        "slo" => "slk",
+        "slk" => "slo",
+        "tib" => "bod",
+        "bod" => "tib",
+        "wel" => "cym",
+        "cym" => "wel",
         _ => return None,
     })
 }
@@ -261,8 +293,7 @@ pub fn language_matches(entry: &str, tag: &str) -> bool {
     let entry = base_of(entry);
     let tag = base_of(tag);
 
-    !entry.is_empty()
-        && (entry == tag || iso639_alias(&entry).is_some_and(|a| a == tag))
+    !entry.is_empty() && (entry == tag || iso639_alias(&entry).is_some_and(|a| a == tag))
 }
 
 /// Empty whitelist or untagged track keeps everything; MP4 spells untagged `und`, and
@@ -276,24 +307,34 @@ pub fn language_selected(whitelist: &[String], tag: Option<&str>) -> bool {
         .collect();
     whitelist.is_empty()
         || languages.is_empty()
-        || languages.iter().any(|lang| whitelist.iter().any(|w| language_matches(w, lang)))
+        || languages
+            .iter()
+            .any(|lang| whitelist.iter().any(|w| language_matches(w, lang)))
 }
 
 /// True if the output codec is lossless (bitrate then irrelevant). ffmpeg's lossless
 /// audio encoders, which is fewer than the lossless formats it decodes.
 pub fn output_is_lossless(codec: &str) -> bool {
-    matches!(codec, "flac" | "alac" | "wavpack" | "tta" | "truehd" | "mlp" | "s302m")
-        || codec.starts_with("pcm_")
+    matches!(
+        codec,
+        "flac" | "alac" | "wavpack" | "tta" | "truehd" | "mlp" | "s302m"
+    ) || codec.starts_with("pcm_")
 }
 
 /// Stringify a TOML value for the ffmpeg/encoder CLI (booleans as 1/0).
 pub(crate) fn toml_value_to_arg(v: &toml::Value) -> String {
     match v {
-        toml::Value::String(s)  => s.clone(),
+        toml::Value::String(s) => s.clone(),
         toml::Value::Integer(i) => i.to_string(),
-        toml::Value::Float(f)   => f.to_string(),
-        toml::Value::Boolean(b) => if *b { "1".into() } else { "0".into() },
-        other                   => other.to_string(),
+        toml::Value::Float(f) => f.to_string(),
+        toml::Value::Boolean(b) => {
+            if *b {
+                "1".into()
+            } else {
+                "0".into()
+            }
+        }
+        other => other.to_string(),
     }
 }
 
@@ -319,7 +360,11 @@ impl AudioConfig {
             mode: ov.mode.unwrap_or(self.mode),
             codec: ov.codec.as_deref().or(self.codec.as_deref()),
             bitrate: ov.bitrate.as_ref().or(self.bitrate.as_ref()),
-            options: if ov.options.is_empty() { &self.options } else { &ov.options },
+            options: if ov.options.is_empty() {
+                &self.options
+            } else {
+                &ov.options
+            },
         }
     }
 }
@@ -393,7 +438,11 @@ impl SceneDetectionConfig {
         } else if self.extra_split_sec > 0 {
             // A slideshow's frame rate turns the same number of seconds into single frames.
             let frames = (self.extra_split_sec as f64 * fps).round() as usize;
-            if frames > 0 { Some(frames.max(MIN_EXTRA_SPLIT as usize)) } else { None }
+            if frames > 0 {
+                Some(frames.max(MIN_EXTRA_SPLIT as usize))
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -435,7 +484,9 @@ const JOD_RANGE: &str = "above 0 and below 10";
 fn set_jod<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let jod = f64::deserialize(deserializer)?;
     if jod.is_nan() {
-        return Err(serde::de::Error::custom(format!("target_quality.jod must be {JOD_RANGE} (got nan)")));
+        return Err(serde::de::Error::custom(format!(
+            "target_quality.jod must be {JOD_RANGE} (got nan)"
+        )));
     }
     Ok(jod)
 }
@@ -471,7 +522,8 @@ impl Config {
             .with_context(|| format!("read encode.toml: {}", path.display()))?;
         let cfg: Config = toml::from_str(&raw)
             .with_context(|| format!("parse encode.toml: {}", path.display()))?;
-        cfg.validate().with_context(|| format!("check encode.toml: {}", path.display()))?;
+        cfg.validate()
+            .with_context(|| format!("check encode.toml: {}", path.display()))?;
         Ok(cfg)
     }
 
@@ -480,12 +532,15 @@ impl Config {
             bail!("encoder is required unless avet.video = \"copy\"");
         }
         if let Some(d) = self.avet.bit_depth
-            && d != 8 && d != 10
+            && d != 8
+            && d != 10
         {
             bail!("avet.bit_depth must be 8 or 10 (got {d})");
         }
         if self.avet.dv && self.avet.bit_depth == Some(8) {
-            bail!("avet.dv cannot be combined with avet.bit_depth = 8: AV1 Dolby Vision is 10-bit only");
+            bail!(
+                "avet.dv cannot be combined with avet.bit_depth = 8: AV1 Dolby Vision is 10-bit only"
+            );
         }
         // A zero edge reads as "keep the input size" to ffmpeg.
         if let Some(h) = self.avet.scale
@@ -507,9 +562,13 @@ impl Config {
         }
         for key in COLOR_KEYS {
             if let Some(v) = self.encoder_params.get(key)
-                && (matches!(v, toml::Value::Boolean(_) | toml::Value::Float(_)) || toml_value_to_arg(v).parse::<u32>().is_err())
+                && (matches!(v, toml::Value::Boolean(_) | toml::Value::Float(_))
+                    || toml_value_to_arg(v).parse::<u32>().is_err())
             {
-                bail!("encoder_params.{key} must be its numeric code, such as {} (got {v})", color_key_example(key));
+                bail!(
+                    "encoder_params.{key} must be its numeric code, such as {} (got {v})",
+                    color_key_example(key)
+                );
             }
         }
         if let Some(tq) = &self.target_quality {
@@ -519,11 +578,17 @@ impl Config {
             // SvtAv1EncApp's --cqp overrides --crf wherever it stands.
             if self.encoder_params.contains_key("tbr")
                 || self.encoder_params.contains_key("cqp")
-                || self.encoder_params.get("rc").is_some_and(|v| toml_value_to_arg(v) != "0")
+                || self
+                    .encoder_params
+                    .get("rc")
+                    .is_some_and(|v| toml_value_to_arg(v) != "0")
             {
-                bail!("target_quality sets a CRF per chunk and cannot be combined with encoder_params.rc, tbr or cqp");
+                bail!(
+                    "target_quality sets a CRF per chunk and cannot be combined with encoder_params.rc, tbr or cqp"
+                );
             }
-            if let Some(key) = COLOR_KEYS.into_iter()
+            if let Some(key) = COLOR_KEYS
+                .into_iter()
                 .filter(|k| *k != "chroma-sample-position")
                 .find(|k| self.encoder_params.contains_key(*k))
             {
@@ -540,26 +605,49 @@ impl Config {
                 bail!("target_quality.jod must be {JOD_RANGE} (got {})", tq.jod);
             }
             if tq.min_crf < 1 {
-                bail!("target_quality.min_crf must be at least 1 (got {})", tq.min_crf);
+                bail!(
+                    "target_quality.min_crf must be at least 1 (got {})",
+                    tq.min_crf
+                );
             }
             if tq.min_crf >= tq.max_crf {
-                bail!("target_quality.min_crf must be below max_crf (got {} and {})", tq.min_crf, tq.max_crf);
+                bail!(
+                    "target_quality.min_crf must be below max_crf (got {} and {})",
+                    tq.min_crf,
+                    tq.max_crf
+                );
             }
             if tq.max_crf > 70 {
-                bail!("target_quality.max_crf must be at most 70 (got {})", tq.max_crf);
+                bail!(
+                    "target_quality.max_crf must be at most 70 (got {})",
+                    tq.max_crf
+                );
             }
             if tq.min_probes < 2 {
-                bail!("target_quality.min_probes must be at least 2 (got {})", tq.min_probes);
+                bail!(
+                    "target_quality.min_probes must be at least 2 (got {})",
+                    tq.min_probes
+                );
             }
             if tq.max_probes < tq.min_probes {
-                bail!("target_quality.max_probes must be at least min_probes (got {} and {})", tq.max_probes, tq.min_probes);
+                bail!(
+                    "target_quality.max_probes must be at least min_probes (got {} and {})",
+                    tq.max_probes,
+                    tq.min_probes
+                );
             }
             if tq.probe_preset > 13 {
-                bail!("target_quality.probe_preset must be 0 to 13 (got {})", tq.probe_preset);
+                bail!(
+                    "target_quality.probe_preset must be 0 to 13 (got {})",
+                    tq.probe_preset
+                );
             }
             // TOML accepts `nan`, and every comparison against it is false.
             if !tq.tolerance.is_finite() || tq.tolerance < 0.0 {
-                bail!("target_quality.tolerance must be finite and at least 0 (got {})", tq.tolerance);
+                bail!(
+                    "target_quality.tolerance must be finite and at least 0 (got {})",
+                    tq.tolerance
+                );
             }
             if !tq.max_encoded_percent.is_finite() || tq.max_encoded_percent <= 0.0 {
                 bail!(
@@ -567,7 +655,10 @@ impl Config {
                     tq.max_encoded_percent
                 );
             }
-            for (key, limit) in [("max_cambi", tq.max_cambi), ("max_cambi_diff", tq.max_cambi_diff)] {
+            for (key, limit) in [
+                ("max_cambi", tq.max_cambi),
+                ("max_cambi_diff", tq.max_cambi_diff),
+            ] {
                 if let Some(c) = limit
                     && (!c.is_finite() || c < 0.0)
                 {
@@ -578,18 +669,31 @@ impl Config {
         self.scene_detection.validate()?;
         for (key, whitelist) in [
             ("audio.language_whitelist", &self.audio.language_whitelist),
-            ("subtitles.language_whitelist", &self.subtitles.language_whitelist),
+            (
+                "subtitles.language_whitelist",
+                &self.subtitles.language_whitelist,
+            ),
         ] {
             validate_languages(key, whitelist)?;
         }
-        validate_audio("audio", self.audio.mode, self.audio.codec.as_deref(), self.audio.bitrate.as_ref())?;
+        validate_audio(
+            "audio",
+            self.audio.mode,
+            self.audio.codec.as_deref(),
+            self.audio.bitrate.as_ref(),
+        )?;
         if let Some(p) = &self.audio.lossless {
             let r = self.audio.overlay(p);
             validate_audio("audio.lossless", r.mode, r.codec, r.bitrate)?;
         }
         for (source_codec, rule) in &self.audio.codec_rules {
             let r = self.audio.overlay(rule);
-            validate_audio(&format!("audio.codec_rules.{source_codec}"), r.mode, r.codec, r.bitrate)?;
+            validate_audio(
+                &format!("audio.codec_rules.{source_codec}"),
+                r.mode,
+                r.codec,
+                r.bitrate,
+            )?;
         }
         Ok(())
     }
@@ -617,7 +721,12 @@ fn validate_languages(key: &str, whitelist: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn validate_audio(ctx: &str, mode: AudioMode, codec: Option<&str>, bitrate: Option<&Bitrate>) -> Result<()> {
+fn validate_audio(
+    ctx: &str,
+    mode: AudioMode,
+    codec: Option<&str>,
+    bitrate: Option<&Bitrate>,
+) -> Result<()> {
     validate_bitrate_keys(ctx, bitrate)?;
     validate_bitrate_values(ctx, bitrate)?;
     if mode != AudioMode::Encode {
@@ -641,8 +750,7 @@ fn validate_bitrate_values(ctx: &str, bitrate: Option<&Bitrate>) -> Result<()> {
         Some(Bitrate::PerLayout(map)) => map.values().collect(),
     };
     for value in values {
-        let bits = parse_bitrate(value)
-            .with_context(|| format!("{ctx}: bitrate \"{value}\""))?;
+        let bits = parse_bitrate(value).with_context(|| format!("{ctx}: bitrate \"{value}\""))?;
         if bits < 1000 {
             let hint = if value.trim().ends_with(|c: char| c.is_ascii_digit()) {
                 format!("; write it as \"{value}k\" for kbit/s")
@@ -667,7 +775,9 @@ pub(crate) fn parse_bitrate(value: &str) -> Result<u64> {
     if !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         bail!("not a number with an optional k or M suffix");
     }
-    let number: f64 = digits.parse().map_err(|_| anyhow::anyhow!("not a number with an optional k or M suffix"))?;
+    let number: f64 = digits
+        .parse()
+        .map_err(|_| anyhow::anyhow!("not a number with an optional k or M suffix"))?;
     if !number.is_finite() || number <= 0.0 {
         bail!("not a positive number");
     }
@@ -698,7 +808,10 @@ mod tests {
     fn cfg_with_bit_depth(d: Option<u8>) -> Config {
         Config {
             encoder: Some(Encoder::SvtAv1),
-            avet: AvetConfig { bit_depth: d, ..Default::default() },
+            avet: AvetConfig {
+                bit_depth: d,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -819,7 +932,11 @@ mod tests {
 
     #[test]
     fn override_options_replace_those_of_audio_and_empty_ones_inherit_them() {
-        let level = |r: ResolvedAudio<'_>| r.options.get("compression_level").and_then(toml::Value::as_integer);
+        let level = |r: ResolvedAudio<'_>| {
+            r.options
+                .get("compression_level")
+                .and_then(toml::Value::as_integer)
+        };
         let cfg = audio(
             r#"
             mode    = "encode"
@@ -836,7 +953,10 @@ mod tests {
         );
         assert_eq!(level(cfg.resolve("truehd", true)), Some(12));
         let rule = cfg.resolve("ac3", false);
-        assert_eq!(rule.options.get("cutoff").and_then(toml::Value::as_integer), Some(18000));
+        assert_eq!(
+            rule.options.get("cutoff").and_then(toml::Value::as_integer),
+            Some(18000)
+        );
         assert_eq!(level(rule), None);
         assert_eq!(level(cfg.resolve("eac3", false)), Some(5));
         assert_eq!(level(cfg.resolve("aac", false)), Some(5));
@@ -853,10 +973,20 @@ mod tests {
 
     #[test]
     fn target_quality_defaults_and_valid() {
-        let c: Config = toml::from_str("encoder = \"svt-av1\"\n[target_quality]\njod = 9.5").unwrap();
+        let c: Config =
+            toml::from_str("encoder = \"svt-av1\"\n[target_quality]\njod = 9.5").unwrap();
         c.validate().unwrap();
         let tq = c.target_quality.unwrap();
-        assert_eq!((tq.min_crf, tq.max_crf, tq.min_probes, tq.max_probes, tq.probe_preset), (1, 70, 2, 7, 13));
+        assert_eq!(
+            (
+                tq.min_crf,
+                tq.max_crf,
+                tq.min_probes,
+                tq.max_probes,
+                tq.probe_preset
+            ),
+            (1, 70, 2, 7, 13)
+        );
         assert_eq!((tq.tolerance, tq.max_encoded_percent), (0.05, 90.0));
         assert_eq!((tq.max_cambi, tq.max_cambi_diff), (None, None));
 
@@ -908,10 +1038,16 @@ mod tests {
         let profile = |body: &str| format!("encoder = \"svt-av1\"\n[audio.lossless]\n{body}");
         let err = Config::from_str_for_test(&profile("mode = \"encode\"\ncodec = \"libopus\""))
             .unwrap_err();
-        assert!(format!("{err:#}").contains("audio.lossless"), "got: {err:#}");
+        assert!(
+            format!("{err:#}").contains("audio.lossless"),
+            "got: {err:#}"
+        );
 
         Config::from_str_for_test(&profile("mode = \"encode\"\ncodec = \"flac\"")).unwrap();
-        Config::from_str_for_test(&profile("mode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"256k\"")).unwrap();
+        Config::from_str_for_test(&profile(
+            "mode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"256k\"",
+        ))
+        .unwrap();
     }
 
     #[test]
@@ -925,7 +1061,10 @@ mod tests {
 
     #[test]
     fn a_scaled_encode_takes_a_quality_target() {
-        Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\nscale = 1080\n[target_quality]\njod = 9.5").unwrap();
+        Config::from_str_for_test(
+            "encoder = \"svt-av1\"\n[avet]\nscale = 1080\n[target_quality]\njod = 9.5",
+        )
+        .unwrap();
     }
 
     #[test]
@@ -959,11 +1098,7 @@ mod tests {
 
     #[test]
     fn scene_detection_values_are_checked_before_the_encode_starts() {
-        let bad = |toml: &str| {
-            Config::from_str_for_test(toml)
-                .unwrap_err()
-                .to_string()
-        };
+        let bad = |toml: &str| Config::from_str_for_test(toml).unwrap_err().to_string();
         let sd = |body: &str| format!("encoder = \"svt-av1\"\n[scene_detection]\n{body}");
         assert!(bad(&sd("min_scene_len = 0")).contains("min_scene_len"));
         assert!(bad(&sd("extra_split = 1")).contains("extra_split"));
@@ -974,12 +1109,18 @@ mod tests {
 
     #[test]
     fn a_low_frame_rate_does_not_turn_extra_split_sec_into_single_frame_chunks() {
-        let cfg = SceneDetectionConfig { extra_split_sec: 1, ..Default::default() };
+        let cfg = SceneDetectionConfig {
+            extra_split_sec: 1,
+            ..Default::default()
+        };
         assert_eq!(cfg.effective_extra_split_frames(1.0), Some(24));
         assert_eq!(cfg.effective_extra_split_frames(24.0), Some(24));
         assert_eq!(cfg.effective_extra_split_frames(60.0), Some(60));
 
-        let off = SceneDetectionConfig { extra_split_sec: 0, ..Default::default() };
+        let off = SceneDetectionConfig {
+            extra_split_sec: 0,
+            ..Default::default()
+        };
         assert_eq!(off.effective_extra_split_frames(24.0), None);
     }
 
@@ -996,7 +1137,7 @@ mod tests {
 
     #[test]
     fn unknown_bitrate_layout_keys_are_rejected() {
-        let toml ="encoder = \"svt-av1\"\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\n\
+        let toml = "encoder = \"svt-av1\"\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\n\
                     bitrate = { stereo = \"192k\", \"5,1\" = \"320k\" }";
         let err = Config::from_str_for_test(toml).unwrap_err().to_string();
         assert!(err.contains("5,1"), "got: {err}");
@@ -1020,43 +1161,73 @@ mod tests {
         assert_eq!(table.resolve(Some(1)), Some("128k"));
         assert_eq!(table.resolve(None), Some("128k"));
 
-        let without_default = Bitrate::PerLayout(HashMap::from([("stereo".to_string(), "192k".to_string())]));
+        let without_default =
+            Bitrate::PerLayout(HashMap::from([("stereo".to_string(), "192k".to_string())]));
         assert_eq!(without_default.resolve_layout("5.1"), None);
     }
 
     #[test]
     fn a_bitrate_missing_its_k_is_rejected_before_anything_is_encoded() {
-        let profile = |bitrate: &str| format!(
-            "encoder = \"svt-av1\"\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = {bitrate}"
-        );
+        let profile = |bitrate: &str| {
+            format!(
+                "encoder = \"svt-av1\"\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = {bitrate}"
+            )
+        };
 
-        for good in ["\"192k\"", "\"192000\"", "\"1M\"", "{ stereo = \"192k\", default = \"320k\" }"] {
+        for good in [
+            "\"192k\"",
+            "\"192000\"",
+            "\"1M\"",
+            "{ stereo = \"192k\", default = \"320k\" }",
+        ] {
             Config::from_str_for_test(&profile(good)).unwrap_or_else(|e| panic!("{good}: {e:#}"));
         }
 
         // ffmpeg encodes this at 192 bit/s and reports success.
-        let err = Config::from_str_for_test(&profile("\"192\"")).unwrap_err().to_string();
+        let err = Config::from_str_for_test(&profile("\"192\""))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("192 bit/s"), "got: {err}");
 
-        let err = Config::from_str_for_test(&profile("\"loud\"")).unwrap_err().to_string();
+        let err = Config::from_str_for_test(&profile("\"loud\""))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("loud"), "got: {err}");
 
-        let err = Config::from_str_for_test(&profile("{ stereo = \"128\" }")).unwrap_err().to_string();
+        let err = Config::from_str_for_test(&profile("{ stereo = \"128\" }"))
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("128 bit/s"), "got: {err}");
 
-        let err = format!("{:#}", Config::from_str_for_test(&profile("\"1m\"")).unwrap_err());
+        let err = format!(
+            "{:#}",
+            Config::from_str_for_test(&profile("\"1m\"")).unwrap_err()
+        );
         assert!(err.contains("write M"), "got: {err}");
     }
 
     #[test]
     fn a_language_whitelist_takes_iso_639_2_codes_only() {
-        let profile = |section: &str, list: &str| format!("encoder = \"svt-av1\"\n[{section}]\nlanguage_whitelist = {list}\n");
+        let profile = |section: &str, list: &str| {
+            format!("encoder = \"svt-av1\"\n[{section}]\nlanguage_whitelist = {list}\n")
+        };
         for good in ["[\"eng\", \"ger\"]", "[\" deu \", \"por-BR\"]", "[]"] {
-            Config::from_str_for_test(&profile("audio", good)).unwrap_or_else(|e| panic!("{good}: {e:#}"));
+            Config::from_str_for_test(&profile("audio", good))
+                .unwrap_or_else(|e| panic!("{good}: {e:#}"));
         }
-        for (section, bad) in [("audio", "[\"en\"]"), ("subtitles", "[\"eng\", \"de-DE\"]"), ("audio", "[\"\"]"), ("subtitles", "[\"english\"]")] {
-            let err = Config::from_str_for_test(&profile(section, bad)).unwrap_err().to_string();
-            assert!(err.contains(&format!("{section}.language_whitelist")), "{bad}: {err}");
+        for (section, bad) in [
+            ("audio", "[\"en\"]"),
+            ("subtitles", "[\"eng\", \"de-DE\"]"),
+            ("audio", "[\"\"]"),
+            ("subtitles", "[\"english\"]"),
+        ] {
+            let err = Config::from_str_for_test(&profile(section, bad))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("{section}.language_whitelist")),
+                "{bad}: {err}"
+            );
         }
     }
 
@@ -1085,10 +1256,8 @@ mod tests {
     #[test]
     fn scale_below_the_minimum_is_rejected() {
         for bad in [0u32, 1, 63] {
-            let c: Config = toml::from_str(&format!(
-                "encoder = \"svt-av1\"\n[avet]\nscale = {bad}\n"
-            ))
-            .unwrap();
+            let c: Config =
+                toml::from_str(&format!("encoder = \"svt-av1\"\n[avet]\nscale = {bad}\n")).unwrap();
             assert!(c.validate().is_err(), "scale = {bad} should be rejected");
         }
         let c: Config = toml::from_str("encoder = \"svt-av1\"\n[avet]\nscale = 720\n").unwrap();
@@ -1097,30 +1266,54 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_rejected_rather_than_ignored() {
-        assert!(toml::from_str::<Config>("encoder = \"svt-av1\"\n[target_qualtiy]\njod = 9.5\n").is_err());
+        assert!(
+            toml::from_str::<Config>("encoder = \"svt-av1\"\n[target_qualtiy]\njod = 9.5\n")
+                .is_err()
+        );
     }
 
     #[test]
     fn every_table_refuses_a_key_it_does_not_have() {
-        for table in ["avet", "audio", "audio.lossless", "audio.codec_rules.opus", "subtitles", "scene_detection", "target_quality"] {
-            let err = toml::from_str::<Config>(&format!("encoder = \"svt-av1\"\n[{table}]\nmisspelled = 1\n"))
-                .err().map(|e| e.to_string()).unwrap_or_default();
-            assert!(err.contains("unknown field `misspelled`"), "[{table}] took an unknown key: {err}");
+        for table in [
+            "avet",
+            "audio",
+            "audio.lossless",
+            "audio.codec_rules.opus",
+            "subtitles",
+            "scene_detection",
+            "target_quality",
+        ] {
+            let err = toml::from_str::<Config>(&format!(
+                "encoder = \"svt-av1\"\n[{table}]\nmisspelled = 1\n"
+            ))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+            assert!(
+                err.contains("unknown field `misspelled`"),
+                "[{table}] took an unknown key: {err}"
+            );
         }
     }
 
     #[test]
     fn dv_needs_a_10_bit_encode() {
-        Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 10\n").unwrap();
-        let err = Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 8\n")
-            .unwrap_err()
-            .to_string();
+        Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 10\n")
+            .unwrap();
+        let err =
+            Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 8\n")
+                .unwrap_err()
+                .to_string();
         assert!(err.contains("bit_depth"), "got: {err}");
     }
 
     #[test]
     fn target_quality_refuses_a_bitrate_target() {
-        let tq = |params: &str| format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n");
+        let tq = |params: &str| {
+            format!(
+                "encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n"
+            )
+        };
         Config::from_str_for_test(&tq("rc = 0\npreset = 6")).unwrap();
         for bad in ["rc = 1", "tbr = 3000", "rc = \"2\"", "cqp = 50"] {
             let err = Config::from_str_for_test(&tq(bad)).unwrap_err().to_string();
@@ -1131,27 +1324,55 @@ mod tests {
 
     #[test]
     fn target_quality_refuses_a_color_description_the_source_does_not_have() {
-        let tq = |params: &str| format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n");
+        let tq = |params: &str| {
+            format!(
+                "encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n"
+            )
+        };
         Config::from_str_for_test(&tq("chroma-sample-position = 1")).unwrap();
-        for key in ["color-primaries", "transfer-characteristics", "matrix-coefficients", "color-range"] {
-            let err = Config::from_str_for_test(&tq(&format!("{key} = 1"))).unwrap_err().to_string();
+        for key in [
+            "color-primaries",
+            "transfer-characteristics",
+            "matrix-coefficients",
+            "color-range",
+        ] {
+            let err = Config::from_str_for_test(&tq(&format!("{key} = 1")))
+                .unwrap_err()
+                .to_string();
             assert!(err.contains(key), "{key}: {err}");
-            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[encoder_params]\n{key} = 1\n")).unwrap();
+            Config::from_str_for_test(&format!(
+                "encoder = \"svt-av1\"\n[encoder_params]\n{key} = 1\n"
+            ))
+            .unwrap();
         }
     }
 
     #[test]
     fn a_color_key_has_to_be_its_numeric_code() {
-        let param = |kv: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[encoder_params]\n{kv}\n"));
-        for good in ["color-primaries = 9", "transfer-characteristics = \"16\"", "matrix-coefficients = 9", "color-range = 1", "chroma-sample-position = 2"] {
+        let param = |kv: &str| {
+            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[encoder_params]\n{kv}\n"))
+        };
+        for good in [
+            "color-primaries = 9",
+            "transfer-characteristics = \"16\"",
+            "matrix-coefficients = 9",
+            "color-range = 1",
+            "chroma-sample-position = 2",
+        ] {
             param(good).unwrap_or_else(|e| panic!("{good}: {e:#}"));
         }
         for (key, bad) in [
-            ("color-primaries", "\"bt2020\""), ("transfer-characteristics", "\"smpte2084\""),
-            ("matrix-coefficients", "\"bt2020-ncl\""), ("color-range", "\"full\""), ("chroma-sample-position", "\"left\""),
+            ("color-primaries", "\"bt2020\""),
+            ("transfer-characteristics", "\"smpte2084\""),
+            ("matrix-coefficients", "\"bt2020-ncl\""),
+            ("color-range", "\"full\""),
+            ("chroma-sample-position", "\"left\""),
         ] {
             let err = param(&format!("{key} = {bad}")).unwrap_err().to_string();
-            assert!(err.contains(&format!("encoder_params.{key}")), "{key}: {err}");
+            assert!(
+                err.contains(&format!("encoder_params.{key}")),
+                "{key}: {err}"
+            );
         }
     }
 
@@ -1164,10 +1385,16 @@ mod tests {
             ("color-range", &[0, 1]),
             ("chroma-sample-position", &[1, 2]),
         ] {
-            let err = Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[encoder_params]\n{key} = -1\n"))
-                .unwrap_err()
-                .to_string();
-            let example = err.split_once("such as ").and_then(|(_, rest)| rest.split_once(" (got")).unwrap().0;
+            let err = Config::from_str_for_test(&format!(
+                "encoder = \"svt-av1\"\n[encoder_params]\n{key} = -1\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            let example = err
+                .split_once("such as ")
+                .and_then(|(_, rest)| rest.split_once(" (got"))
+                .unwrap()
+                .0;
             let named: Vec<u32> = example
                 .split_whitespace()
                 .filter(|word| word.chars().all(|c| c.is_ascii_digit()))
@@ -1179,7 +1406,11 @@ mod tests {
 
     #[test]
     fn a_crf_has_to_be_a_number() {
-        let crf = |value: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[encoder_params]\ncrf = {value}\n"));
+        let crf = |value: &str| {
+            Config::from_str_for_test(&format!(
+                "encoder = \"svt-av1\"\n[encoder_params]\ncrf = {value}\n"
+            ))
+        };
         for good in ["30", "27.5", "\"30\""] {
             crf(good).unwrap();
         }
@@ -1204,21 +1435,31 @@ mod tests {
 
     #[test]
     fn switches_and_tables_take_only_their_own_type() {
-        let avet = |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[avet]\n{body}\n"));
+        let avet = |body: &str| {
+            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[avet]\n{body}\n"))
+        };
         for key in ["crop", "keyint", "keep_temp"] {
             avet(&format!("{key} = true")).unwrap();
             assert!(avet(&format!("{key} = \"yes\"")).is_err(), "{key}");
         }
 
-        let audio = |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[audio]\n{body}\n"));
+        let audio = |body: &str| {
+            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[audio]\n{body}\n"))
+        };
         audio("options = { compression_level = 12 }").unwrap();
         assert!(audio("options = \"compression_level=12\"").is_err());
 
-        let subtitles = |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[subtitles]\n{body}\n"));
+        let subtitles = |body: &str| {
+            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[subtitles]\n{body}\n"))
+        };
         subtitles("language_whitelist = [\"eng\", \"ger\"]").unwrap();
         assert!(subtitles("language_whitelist = [\"en\"]").is_err());
 
-        let sd = |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[scene_detection]\n{body}\n"));
+        let sd = |body: &str| {
+            Config::from_str_for_test(&format!(
+                "encoder = \"svt-av1\"\n[scene_detection]\n{body}\n"
+            ))
+        };
         sd("extra_split_sec = 0").unwrap();
         assert!(sd("extra_split_sec = -1").is_err());
     }
@@ -1232,24 +1473,40 @@ mod tests {
 
     #[test]
     fn missing_jod_is_named_as_missing() {
-        let c: Config = toml::from_str("encoder = \"svt-av1\"\n[target_quality]\nmin_crf = 10\n").unwrap();
+        let c: Config =
+            toml::from_str("encoder = \"svt-av1\"\n[target_quality]\nmin_crf = 10\n").unwrap();
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains("jod is required"), "got: {err}");
 
-        let err = Config::from_str_for_test("encoder = \"svt-av1\"\n[target_quality]\njod = 0\n").unwrap_err().to_string();
-        assert!(err.contains("must be above 0 and below 10 (got 0)"), "got: {err}");
+        let err = Config::from_str_for_test("encoder = \"svt-av1\"\n[target_quality]\njod = 0\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("must be above 0 and below 10 (got 0)"),
+            "got: {err}"
+        );
     }
 
     #[test]
     fn a_jod_set_to_nan_is_reported_as_out_of_range_not_as_missing() {
-        let profile = |value: &str| format!("encoder = \"svt-av1\"\n[target_quality]\njod = {value}\n");
+        let profile =
+            |value: &str| format!("encoder = \"svt-av1\"\n[target_quality]\njod = {value}\n");
         for value in ["nan", "+nan", "-nan"] {
-            let err = format!("{:#}", Config::from_str_for_test(&profile(value)).unwrap_err());
-            assert!(err.contains("target_quality.jod must be above 0 and below 10 (got nan)"), "{value}: {err}");
+            let err = format!(
+                "{:#}",
+                Config::from_str_for_test(&profile(value)).unwrap_err()
+            );
+            assert!(
+                err.contains("target_quality.jod must be above 0 and below 10 (got nan)"),
+                "{value}: {err}"
+            );
             assert!(!err.contains("is required"), "{value}: {err}");
         }
         for value in ["inf", "-inf", "0", "10"] {
-            assert!(Config::from_str_for_test(&profile(value)).is_err(), "{value}");
+            assert!(
+                Config::from_str_for_test(&profile(value)).is_err(),
+                "{value}"
+            );
         }
         for value in ["9", "9.5", "0.01", "9.99"] {
             Config::from_str_for_test(&profile(value)).unwrap_or_else(|e| panic!("{value}: {e:#}"));
@@ -1258,7 +1515,8 @@ mod tests {
 
     #[test]
     fn target_quality_accepts_its_boundary_values() {
-        let tq = |body: &str| format!("encoder = \"svt-av1\"\n[target_quality]\njod = 9.99\n{body}");
+        let tq =
+            |body: &str| format!("encoder = \"svt-av1\"\n[target_quality]\njod = 9.99\n{body}");
         for body in [
             "min_crf = 69\nmax_crf = 70",
             "min_probes = 2\nmax_probes = 2",
@@ -1269,16 +1527,28 @@ mod tests {
         ] {
             Config::from_str_for_test(&tq(body)).unwrap_or_else(|e| panic!("{body}: {e:#}"));
         }
-        Config::from_str_for_test("encoder = \"svt-av1\"\n[scene_detection]\nmin_scene_len = 1\nextra_split = 24\n").unwrap();
+        Config::from_str_for_test(
+            "encoder = \"svt-av1\"\n[scene_detection]\nmin_scene_len = 1\nextra_split = 24\n",
+        )
+        .unwrap();
     }
 
     #[test]
     fn a_bitrate_of_the_wrong_type_says_what_is_expected() {
-        let err = format!("{:#}", Config::from_str_for_test("encoder = \"svt-av1\"\n[audio]\nbitrate = 192\n").unwrap_err());
+        let err = format!(
+            "{:#}",
+            Config::from_str_for_test("encoder = \"svt-av1\"\n[audio]\nbitrate = 192\n")
+                .unwrap_err()
+        );
         assert!(err.contains("a bitrate such as"), "got: {err}");
 
         // Only a bare number is missing its k.
-        let err = Config::from_str_for_test("encoder = \"svt-av1\"\n[audio]\nbitrate = \"0.5k\"\n").unwrap_err().to_string();
-        assert!(err.contains("500 bit/s") && !err.contains("0.5kk"), "got: {err}");
+        let err = Config::from_str_for_test("encoder = \"svt-av1\"\n[audio]\nbitrate = \"0.5k\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("500 bit/s") && !err.contains("0.5kk"),
+            "got: {err}"
+        );
     }
 }

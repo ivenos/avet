@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -48,7 +48,9 @@ fn hdr10plus_in_sei(nal_payload: &[u8]) -> Option<Vec<u8>> {
         let payload_type = read_value(&mut pos)?;
         let size = read_value(&mut pos)? as usize;
         let payload = rbsp.get(pos..pos + size)?;
-        if payload_type == SEI_USER_DATA_REGISTERED_ITU_T_T35 && payload.starts_with(&HDR10PLUS_T35_HEADER) {
+        if payload_type == SEI_USER_DATA_REGISTERED_ITU_T_T35
+            && payload.starts_with(&HDR10PLUS_T35_HEADER)
+        {
             return Some(payload[HDR10PLUS_T35_HEADER.len()..].to_vec());
         }
         pos += size;
@@ -79,7 +81,9 @@ impl AccessUnits {
                 }
             }
             NAL_SEI_SUFFIX => {
-                if let (Some(m), Some(last)) = (hdr10plus_in_sei(&nal[2..]), self.hdr10plus.last_mut()) {
+                if let (Some(m), Some(last)) =
+                    (hdr10plus_in_sei(&nal[2..]), self.hdr10plus.last_mut())
+                {
                     *last = Some(m);
                 }
             }
@@ -128,7 +132,9 @@ fn hdr10plus_by_access_unit(mut r: impl Read) -> Result<Vec<Option<Vec<u8>>>> {
             }
             return Ok(units.hdr10plus);
         }
-        let keep_from = nal_start.unwrap_or(buf.len()).min(buf.len().saturating_sub(2));
+        let keep_from = nal_start
+            .unwrap_or(buf.len())
+            .min(buf.len().saturating_sub(2));
         buf.drain(..keep_from);
         nal_start = nal_start.map(|s| s - keep_from);
         scan_from = buf.len().saturating_sub(2).max(nal_start.unwrap_or(0));
@@ -144,12 +150,20 @@ struct Packet {
 
 /// Carries each message on in decode order, as a decoder playing from the start would; FFmpeg's
 /// does so only until the next seek. A picture an edit list discards is no frame in FFMS2.
-fn in_display_order(packets: &[Packet], units: Vec<Option<Vec<u8>>>) -> Result<Vec<Option<Arc<[u8]>>>> {
+fn in_display_order(
+    packets: &[Packet],
+    units: Vec<Option<Vec<u8>>>,
+) -> Result<Vec<Option<Arc<[u8]>>>> {
     ensure!(
         packets.len() == units.len(),
-        "{} video packets but {} pictures in the bitstream", packets.len(), units.len()
+        "{} video packets but {} pictures in the bitstream",
+        packets.len(),
+        units.len()
     );
-    let pts = packets.iter().map(|p| p.pts.context("a video packet has no timestamp")).collect::<Result<Vec<_>>>()?;
+    let pts = packets
+        .iter()
+        .map(|p| p.pts.context("a video packet has no timestamp"))
+        .collect::<Result<Vec<_>>>()?;
 
     let mut current: Option<Arc<[u8]>> = None;
     let carried: Vec<Option<Arc<[u8]>>> = units
@@ -162,17 +176,31 @@ fn in_display_order(packets: &[Packet], units: Vec<Option<Vec<u8>>>) -> Result<V
         })
         .collect();
 
-    let mut order: Vec<usize> = (0..carried.len()).filter(|&i| !packets[i].flags.contains('D')).collect();
+    let mut order: Vec<usize> = (0..carried.len())
+        .filter(|&i| !packets[i].flags.contains('D'))
+        .collect();
     order.sort_by_key(|&i| pts[i]);
     Ok(order.into_iter().map(|i| carried[i].clone()).collect())
 }
 
 fn video_packets(source: &Path) -> Result<Vec<Packet>> {
     #[derive(Deserialize)]
-    struct Probe { #[serde(default)] packets: Vec<Packet> }
+    struct Probe {
+        #[serde(default)]
+        packets: Vec<Packet>,
+    }
 
     let probe: Probe = crate::ext::ffprobe_json_with_timeout(
-        &["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "json"],
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts,flags",
+            "-of",
+            "json",
+        ],
         source,
         crate::ext::whole_file_timeout(source, 3600),
     )?;
@@ -184,7 +212,18 @@ fn scan(source: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
     cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(source)
         // -copyinkf: a stream cut mid-GOP starts with pictures ffmpeg would drop, but ffprobe counts.
-        .args(["-map", "0:v:0", "-c:v", "copy", "-copyinkf", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", "pipe:1"])
+        .args([
+            "-map",
+            "0:v:0",
+            "-c:v",
+            "copy",
+            "-copyinkf",
+            "-bsf:v",
+            "hevc_mp4toannexb",
+            "-f",
+            "hevc",
+            "pipe:1",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -204,7 +243,11 @@ fn scan(source: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
     let units = units.context("read the HDR10+ messages")?;
     let pts = pts.map_err(|_| anyhow::anyhow!("packet probe panicked"))??;
     if !status.success() {
-        return Err(crate::ext::tool_error("ffmpeg reading the HEVC stream", status, &err));
+        return Err(crate::ext::tool_error(
+            "ffmpeg reading the HEVC stream",
+            status,
+            &err,
+        ));
     }
     in_display_order(&pts, units)
 }
@@ -220,11 +263,17 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 fn from_hex(s: &str) -> Option<Vec<u8>> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 fn save(frames: &[Option<Arc<[u8]>>], path: &Path) -> Result<()> {
-    let mut cache = Cache { messages: Vec::new(), frames: Vec::with_capacity(frames.len()) };
+    let mut cache = Cache {
+        messages: Vec::new(),
+        frames: Vec::with_capacity(frames.len()),
+    };
     let mut last: Option<&Arc<[u8]>> = None;
     for frame in frames {
         cache.frames.push(frame.as_ref().map(|m| {
@@ -240,12 +289,25 @@ fn save(frames: &[Option<Arc<[u8]>>], path: &Path) -> Result<()> {
 
 fn load(path: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
     let raw = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let cache: Cache = serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
-    let messages = cache.messages.iter()
+    let cache: Cache =
+        serde_json::from_str(&raw).with_context(|| format!("parse {}", path.display()))?;
+    let messages = cache
+        .messages
+        .iter()
         .map(|m| from_hex(m).map(Arc::<[u8]>::from).context("invalid hex"))
         .collect::<Result<Vec<_>>>()?;
-    cache.frames.into_iter()
-        .map(|f| f.map(|i| messages.get(i).cloned().context("message index out of range")).transpose())
+    cache
+        .frames
+        .into_iter()
+        .map(|f| {
+            f.map(|i| {
+                messages
+                    .get(i)
+                    .cloned()
+                    .context("message index out of range")
+            })
+            .transpose()
+        })
         .collect()
 }
 
@@ -288,7 +350,10 @@ mod tests {
     }
 
     fn hdr10plus(value: u8) -> (u8, Vec<u8>) {
-        (4, [&HDR10PLUS_T35_HEADER[..], &[0x01, 0x40, value]].concat())
+        (
+            4,
+            [&HDR10PLUS_T35_HEADER[..], &[0x01, 0x40, value]].concat(),
+        )
     }
 
     #[test]
@@ -312,7 +377,14 @@ mod tests {
     use proptest::prelude::*;
 
     #[derive(Debug, Clone)]
-    enum Nal { FirstSlice(Vec<u8>), NextSlice(Vec<u8>), Prefix(Option<Vec<u8>>), Suffix(Option<Vec<u8>>), Other, EnhancementSlice }
+    enum Nal {
+        FirstSlice(Vec<u8>),
+        NextSlice(Vec<u8>),
+        Prefix(Option<Vec<u8>>),
+        Suffix(Option<Vec<u8>>),
+        Other,
+        EnhancementSlice,
+    }
 
     fn escape(rbsp: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -340,11 +412,19 @@ mod tests {
         ]
     }
 
-    struct Chunked<'a> { data: &'a [u8], sizes: Vec<usize>, i: usize }
+    struct Chunked<'a> {
+        data: &'a [u8],
+        sizes: Vec<usize>,
+        i: usize,
+    }
 
     impl Read for Chunked<'_> {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.data.len().min(out.len()).min(self.sizes[self.i % self.sizes.len()]);
+            let n = self
+                .data
+                .len()
+                .min(out.len())
+                .min(self.sizes[self.i % self.sizes.len()]);
             self.i += 1;
             out[..n].copy_from_slice(&self.data[..n]);
             self.data = &self.data[n..];
@@ -352,28 +432,57 @@ mod tests {
         }
     }
 
-    fn every_picture_gets_its_message(nals: &[(Nal, bool, usize)], sizes: Vec<usize>) -> Result<(), TestCaseError> {
+    fn every_picture_gets_its_message(
+        nals: &[(Nal, bool, usize)],
+        sizes: Vec<usize>,
+    ) -> Result<(), TestCaseError> {
         let mut stream = Vec::new();
         let mut expected: Vec<Option<Vec<u8>>> = Vec::new();
         let mut pending = None;
         for (nal, long_start, trailing_zeros) in nals {
-            stream.extend_from_slice(if *long_start { &[0, 0, 0, 1][..] } else { &[0, 0, 1][..] });
+            stream.extend_from_slice(if *long_start {
+                &[0, 0, 0, 1][..]
+            } else {
+                &[0, 0, 1][..]
+            });
             let (header, rbsp): ([u8; 2], Vec<u8>) = match nal {
                 Nal::FirstSlice(b) | Nal::NextSlice(b) => {
                     let first = matches!(nal, Nal::FirstSlice(_));
-                    if first { expected.push(pending.take()); }
-                    ([0x02, 0x01], [vec![if first { 0x80 } else { 0x00 }], b.clone(), vec![0x80]].concat())
+                    if first {
+                        expected.push(pending.take());
+                    }
+                    (
+                        [0x02, 0x01],
+                        [vec![if first { 0x80 } else { 0x00 }], b.clone(), vec![0x80]].concat(),
+                    )
                 }
                 Nal::Prefix(m) | Nal::Suffix(m) => {
                     let prefix = matches!(nal, Nal::Prefix(_));
                     let messages = match m {
                         Some(v) => {
-                            if prefix { pending = Some(v.clone()); } else if let Some(last) = expected.last_mut() { *last = Some(v.clone()); }
-                            vec![(5, vec![0x11; 20]), (4, [&HDR10PLUS_T35_HEADER[..], v].concat())]
+                            if prefix {
+                                pending = Some(v.clone());
+                            } else if let Some(last) = expected.last_mut() {
+                                *last = Some(v.clone());
+                            }
+                            vec![
+                                (5, vec![0x11; 20]),
+                                (4, [&HDR10PLUS_T35_HEADER[..], v].concat()),
+                            ]
                         }
                         None => vec![(4, vec![0xB5, 0x00, 0x31, 0x47])],
                     };
-                    ([if prefix { NAL_SEI_PREFIX } else { NAL_SEI_SUFFIX } << 1, 0x01], sei(&messages))
+                    (
+                        [
+                            if prefix {
+                                NAL_SEI_PREFIX
+                            } else {
+                                NAL_SEI_SUFFIX
+                            } << 1,
+                            0x01,
+                        ],
+                        sei(&messages),
+                    )
                 }
                 Nal::Other => ([33 << 1, 0x01], vec![0x42, 0x80]),
                 Nal::EnhancementSlice => ([0x02, 0x09], vec![0x80, 0x80]),
@@ -383,7 +492,12 @@ mod tests {
             stream.extend(std::iter::repeat_n(0u8, *trailing_zeros));
         }
 
-        let got = hdr10plus_by_access_unit(Chunked { data: &stream, sizes, i: 0 }).unwrap();
+        let got = hdr10plus_by_access_unit(Chunked {
+            data: &stream,
+            sizes,
+            i: 0,
+        })
+        .unwrap();
         prop_assert_eq!(got, expected);
         Ok(())
     }
@@ -419,7 +533,14 @@ mod tests {
 
     #[test]
     fn a_message_of_zeros_read_one_byte_at_a_time_reaches_its_picture() {
-        every_picture_gets_its_message(&[(Nal::Prefix(Some(vec![0; 4])), false, 0), (Nal::FirstSlice(vec![0]), false, 0)], vec![1]).unwrap();
+        every_picture_gets_its_message(
+            &[
+                (Nal::Prefix(Some(vec![0; 4])), false, 0),
+                (Nal::FirstSlice(vec![0]), false, 0),
+            ],
+            vec![1],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -431,22 +552,41 @@ mod tests {
     fn sei_messages_are_read_past_other_payloads_and_emulation_prevention() {
         let other_t35 = (4, vec![0xB5, 0x00, 0x31, 0x47, 0x41]);
         let long = (5, vec![0x11; 300]);
-        let needs_escape = (4, [&HDR10PLUS_T35_HEADER[..], &[0x01, 0x00, 0x00, 0x03, 9]].concat());
+        let needs_escape = (
+            4,
+            [&HDR10PLUS_T35_HEADER[..], &[0x01, 0x00, 0x00, 0x03, 9]].concat(),
+        );
         let raw = sei(&[other_t35, long, needs_escape]);
-        let with_epb: Vec<u8> = raw.iter().flat_map(|&b| if b == 3 { vec![3, 3] } else { vec![b] }).collect();
+        let with_epb: Vec<u8> = raw
+            .iter()
+            .flat_map(|&b| if b == 3 { vec![3, 3] } else { vec![b] })
+            .collect();
 
-        assert_eq!(hdr10plus_in_sei(&with_epb), Some(vec![0x01, 0x00, 0x00, 0x03, 9]));
+        assert_eq!(
+            hdr10plus_in_sei(&with_epb),
+            Some(vec![0x01, 0x00, 0x00, 0x03, 9])
+        );
         assert_eq!(hdr10plus_in_sei(&sei(&[(5, vec![1, 2])])), None);
     }
 
     #[test]
     fn messages_go_to_the_picture_they_precede_or_follow() {
-        let slice = |first: bool| nal(1, &[if first { 0x80 } else { 0x00 }, 0xAA, 0x00, 0x00, 0x00]);
+        let slice = |first: bool| {
+            nal(
+                1,
+                &[if first { 0x80 } else { 0x00 }, 0xAA, 0x00, 0x00, 0x00],
+            )
+        };
         let stream = [
-            nal(32, &[0x0C]), nal(33, &[0x01]), nal(34, &[0x02]),
-            nal(NAL_SEI_PREFIX, &sei(&[hdr10plus(1)])), slice(true), slice(false),
+            nal(32, &[0x0C]),
+            nal(33, &[0x01]),
+            nal(34, &[0x02]),
+            nal(NAL_SEI_PREFIX, &sei(&[hdr10plus(1)])),
             slice(true),
-            slice(true), nal(NAL_SEI_SUFFIX, &sei(&[hdr10plus(3)])),
+            slice(false),
+            slice(true),
+            slice(true),
+            nal(NAL_SEI_SUFFIX, &sei(&[hdr10plus(3)])),
             // An enhancement layer picture is not a picture of its own.
             [vec![0, 0, 1, 0x02, 0x09], vec![0x80]].concat(),
         ]
@@ -463,14 +603,31 @@ mod tests {
         let units = vec![Some(vec![10]), Some(vec![40]), None, None, None, None];
         let frames = in_display_order(&shown(&[0, 4, 2, 1, 3, 5]), units).unwrap();
         let values: Vec<Option<u8>> = frames.iter().map(|f| f.as_ref().map(|m| m[0])).collect();
-        assert_eq!(values, [Some(10), Some(40), Some(40), Some(40), Some(40), Some(40)]);
+        assert_eq!(
+            values,
+            [Some(10), Some(40), Some(40), Some(40), Some(40), Some(40)]
+        );
 
         assert!(in_display_order(&shown(&[0]), vec![None, None]).is_err());
-        assert!(in_display_order(&[Packet { pts: None, flags: String::new() }], vec![None]).is_err());
+        assert!(
+            in_display_order(
+                &[Packet {
+                    pts: None,
+                    flags: String::new()
+                }],
+                vec![None]
+            )
+            .is_err()
+        );
     }
 
     fn shown(pts: &[i64]) -> Vec<Packet> {
-        pts.iter().map(|&p| Packet { pts: Some(p), flags: "___".into() }).collect()
+        pts.iter()
+            .map(|&p| Packet {
+                pts: Some(p),
+                flags: "___".into(),
+            })
+            .collect()
     }
 
     #[test]

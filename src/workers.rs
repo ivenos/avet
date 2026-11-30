@@ -9,7 +9,12 @@ pub fn calculate(info: &VideoInfo, stem: &str, threads_per_worker: usize) -> usi
     let ram_gb = available_ram_gib();
     let megapixels = (info.width as f64 * info.height as f64) / 1_000_000.0;
 
-    let Split { workers, by_cpu, by_ram, ram_per_worker } = split(cpu_cores, ram_gb, megapixels, threads_per_worker);
+    let Split {
+        workers,
+        by_cpu,
+        by_ram,
+        ram_per_worker,
+    } = split(cpu_cores, ram_gb, megapixels, threads_per_worker);
 
     tracing::info!(
         "[{stem}] workers: {workers} \
@@ -38,7 +43,12 @@ fn split(cpu_cores: usize, ram_gb: f64, megapixels: f64, threads_per_worker: usi
     } else {
         usize::MAX
     };
-    Split { workers: by_cpu.min(by_ram).max(1), by_cpu, by_ram, ram_per_worker }
+    Split {
+        workers: by_cpu.min(by_ram).max(1),
+        by_cpu,
+        by_ram,
+        ram_per_worker,
+    }
 }
 
 fn available_ram_gib() -> f64 {
@@ -66,13 +76,16 @@ fn cgroup_available_gib() -> Option<f64> {
 
     let v2 = cgroup_dirs("/sys/fs/cgroup", own.get("").map(String::as_str))
         .filter_map(|dir| headroom(&dir.join("memory.max"), &dir.join("memory.current")));
-    let v1 = cgroup_dirs("/sys/fs/cgroup/memory", own.get("memory").map(String::as_str))
-        .filter_map(|dir| {
-            headroom(
-                &dir.join("memory.limit_in_bytes"),
-                &dir.join("memory.usage_in_bytes"),
-            )
-        });
+    let v1 = cgroup_dirs(
+        "/sys/fs/cgroup/memory",
+        own.get("memory").map(String::as_str),
+    )
+    .filter_map(|dir| {
+        headroom(
+            &dir.join("memory.limit_in_bytes"),
+            &dir.join("memory.usage_in_bytes"),
+        )
+    });
 
     v2.chain(v1).reduce(f64::min)
 }
@@ -110,7 +123,11 @@ fn cgroup_dirs(root: &str, rel: Option<&str>) -> impl Iterator<Item = PathBuf> {
 
 fn headroom(limit_path: &Path, usage_path: &Path) -> Option<f64> {
     // Unlimited is "max" on v2 (fails to parse) and a near-u64::MAX sentinel on v1.
-    let limit: u64 = std::fs::read_to_string(limit_path).ok()?.trim().parse().ok()?;
+    let limit: u64 = std::fs::read_to_string(limit_path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     if limit >= u64::MAX / 2 {
         return None;
     }
@@ -192,8 +209,8 @@ mod tests {
         assert_eq!(dirs, vec![PathBuf::from("/sys/fs/cgroup")]);
 
         // A systemd unit or a k8s pod carries the limit on an ancestor.
-        let dirs: Vec<_> = cgroup_dirs("/sys/fs/cgroup", Some("/system.slice/avet.service"))
-            .collect();
+        let dirs: Vec<_> =
+            cgroup_dirs("/sys/fs/cgroup", Some("/system.slice/avet.service")).collect();
         assert_eq!(
             dirs,
             vec![
@@ -210,7 +227,13 @@ mod tests {
     #[test]
     fn own_cgroup_paths_reads_both_hierarchies() {
         let map = parse_cgroup_paths("0::/system.slice/avet.service\n4:memory:/docker/abc123\n");
-        assert_eq!(map.get("").map(String::as_str), Some("/system.slice/avet.service"));
-        assert_eq!(map.get("memory").map(String::as_str), Some("/docker/abc123"));
+        assert_eq!(
+            map.get("").map(String::as_str),
+            Some("/system.slice/avet.service")
+        );
+        assert_eq!(
+            map.get("memory").map(String::as_str),
+            Some("/docker/abc123")
+        );
     }
 }

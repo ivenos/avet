@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -26,21 +26,36 @@ fn vint_len(first: u8) -> Option<usize> {
 
 fn read_element(buf: &[u8], start: usize) -> Option<Element> {
     let id_len = vint_len(*buf.get(start)?)?;
-    let id = buf.get(start..start + id_len)?.iter().fold(0u64, |v, &b| v << 8 | u64::from(b));
+    let id = buf
+        .get(start..start + id_len)?
+        .iter()
+        .fold(0u64, |v, &b| v << 8 | u64::from(b));
     let size_pos = start + id_len;
     let size_len = vint_len(*buf.get(size_pos)?)?;
     let bytes = buf.get(size_pos..size_pos + size_len)?;
     let mask = if size_len == 8 { 0 } else { 0xFFu8 >> size_len };
-    let value = bytes[1..].iter().fold(u64::from(bytes[0] & mask), |v, &b| v << 8 | u64::from(b));
+    let value = bytes[1..]
+        .iter()
+        .fold(u64::from(bytes[0] & mask), |v, &b| v << 8 | u64::from(b));
     let unknown = value == (1u64 << (7 * size_len)) - 1;
-    Some(Element { id, start, data: size_pos + size_len, size: (!unknown).then_some(value) })
+    Some(Element {
+        id,
+        start,
+        data: size_pos + size_len,
+        size: (!unknown).then_some(value),
+    })
 }
 
 fn children(buf: &[u8]) -> Vec<Element> {
     let mut out = Vec::new();
     let mut pos = 0;
     while let Some(el) = read_element(buf, pos) {
-        let Some(end) = el.size.and_then(|s| el.data.checked_add(usize::try_from(s).ok()?)) else { break };
+        let Some(end) = el
+            .size
+            .and_then(|s| el.data.checked_add(usize::try_from(s).ok()?))
+        else {
+            break;
+        };
         if end > buf.len() {
             break;
         }
@@ -65,11 +80,14 @@ fn shrink_element(old: &[u8], el: &Element, data: &[u8]) -> Option<Vec<u8>> {
 
     let end = el.data + usize::try_from(el.size?).ok()?;
     let void_total = (end - el.start).checked_sub(out.len())?;
-    let void_size_len = (1..=8).find(|&n| {
-        void_total > n && ((void_total - 1 - n) as u64) < (1u64 << (7 * n)) - 1
-    })?;
+    let void_size_len = (1..=8)
+        .find(|&n| void_total > n && ((void_total - 1 - n) as u64) < (1u64 << (7 * n)) - 1)?;
     out.push(VOID);
-    write_vint((void_total - 1 - void_size_len) as u64, void_size_len, &mut out);
+    write_vint(
+        (void_total - 1 - void_size_len) as u64,
+        void_size_len,
+        &mut out,
+    );
     out.resize(end - el.start, 0);
     Some(out)
 }
@@ -78,22 +96,37 @@ fn shrink_element(old: &[u8], el: &Element, data: &[u8]) -> Option<Vec<u8>> {
 fn trim_tracks(tracks: &mut [u8]) -> bool {
     let mut changed = false;
     for entry in children(tracks) {
-        let Some(len) = entry.size.and_then(|s| usize::try_from(s).ok()) else { continue };
+        let Some(len) = entry.size.and_then(|s| usize::try_from(s).ok()) else {
+            continue;
+        };
         if entry.id != TRACK_ENTRY {
             continue;
         }
         let body = &tracks[entry.data..entry.data + len];
         let fields = children(body);
         let is_av1 = fields.iter().any(|f| {
-            f.id == CODEC_ID && f.size.is_some_and(|s| body.get(f.data..f.data + s as usize) == Some(&b"V_AV1"[..]))
+            f.id == CODEC_ID
+                && f.size
+                    .is_some_and(|s| body.get(f.data..f.data + s as usize) == Some(&b"V_AV1"[..]))
         });
-        let Some(private) = fields.iter().find(|f| f.id == CODEC_PRIVATE) else { continue };
+        let Some(private) = fields.iter().find(|f| f.id == CODEC_PRIVATE) else {
+            continue;
+        };
         if !is_av1 {
             continue;
         }
-        let Some(av1c) = private.size.and_then(|s| body.get(private.data..private.data + s as usize)) else { continue };
-        let Some(trimmed) = crate::av1::av1c_without_frame_metadata(av1c) else { continue };
-        let Some(bytes) = shrink_element(body, private, &trimmed) else { continue };
+        let Some(av1c) = private
+            .size
+            .and_then(|s| body.get(private.data..private.data + s as usize))
+        else {
+            continue;
+        };
+        let Some(trimmed) = crate::av1::av1c_without_frame_metadata(av1c) else {
+            continue;
+        };
+        let Some(bytes) = shrink_element(body, private, &trimmed) else {
+            continue;
+        };
 
         let at = entry.data + private.start;
         tracks[at..at + bytes.len()].copy_from_slice(&bytes);
@@ -105,7 +138,10 @@ fn trim_tracks(tracks: &mut [u8]) -> bool {
 /// mkvmerge copies the metadata OBUs in front of the first frame into av1C, HDR10+ and
 /// Dolby Vision included. Returns whether anything was removed.
 pub fn trim_av1_codec_private(path: &Path) -> Result<bool> {
-    let mut f = File::options().read(true).write(true).open(path)
+    let mut f = File::options()
+        .read(true)
+        .write(true)
+        .open(path)
         .with_context(|| format!("open {}", path.display()))?;
     let file_len = f.metadata()?.len();
 
@@ -118,7 +154,11 @@ pub fn trim_av1_codec_private(path: &Path) -> Result<bool> {
     };
 
     let ebml = read_header(&mut f, 0)?;
-    ensure!(ebml.id == EBML_HEADER, "{} is not a Matroska file", path.display());
+    ensure!(
+        ebml.id == EBML_HEADER,
+        "{} is not a Matroska file",
+        path.display()
+    );
     let segment_pos = ebml.data as u64 + ebml.size.context("EBML header of unknown size")?;
     let segment = read_header(&mut f, segment_pos)?;
     ensure!(segment.id == SEGMENT, "no Segment after the EBML header");
@@ -131,12 +171,17 @@ pub fn trim_av1_codec_private(path: &Path) -> Result<bool> {
         if el.id == CLUSTER {
             break;
         }
-        let size = el.size.context("top-level element of unknown size before the first cluster")?;
+        let size = el
+            .size
+            .context("top-level element of unknown size before the first cluster")?;
         let data_pos = pos + el.data as u64;
         // A truncated file would otherwise allocate whatever its size field claims.
         ensure!(
-            data_pos.checked_add(size).is_some_and(|end| end <= file_len),
-            "element at byte {pos} runs past the end of {}", path.display()
+            data_pos
+                .checked_add(size)
+                .is_some_and(|end| end <= file_len),
+            "element at byte {pos} runs past the end of {}",
+            path.display()
         );
         if el.id == TRACKS {
             let mut tracks = vec![0u8; usize::try_from(size)?];
@@ -178,9 +223,14 @@ mod tests {
     fn a_tracks_size_past_the_end_of_the_file_is_an_error_not_an_allocation() {
         let file = [
             vec![0x1A, 0x45, 0xDF, 0xA3, 0x83, 0x42, 0x82, 0x88],
-            vec![0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
-            vec![0x16, 0x54, 0xAE, 0x6B, 0x01, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00],
-        ].concat();
+            vec![
+                0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            ],
+            vec![
+                0x16, 0x54, 0xAE, 0x6B, 0x01, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ]
+        .concat();
 
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("truncated.mkv");
@@ -192,18 +242,39 @@ mod tests {
     fn av1c_shrinks_in_place_and_nothing_after_it_moves() {
         let seq = obu(1, &[0x00, 0x00, 0x00]);
         let cll = obu(5, &[1, 0x03, 0xe8, 0x01, 0x90, 0x80]);
-        let rpu = obu(5, &[4, 0xB5, 0x00, 0x3B, 0x00, 0x00, 0x08, 0x00, 0x37, 0xCD, 0x08, 0x80]);
+        let rpu = obu(
+            5,
+            &[
+                4, 0xB5, 0x00, 0x3B, 0x00, 0x00, 0x08, 0x00, 0x37, 0xCD, 0x08, 0x80,
+            ],
+        );
         let av1c = [vec![0x81, 0x05, 0x4c, 0x00], seq.clone(), cll.clone(), rpu].concat();
 
-        let entry = element(&[0xAE], &[
-            element(&[0x86], b"V_AV1"),
-            element(&[0x63, 0xA2], &av1c),
-            element(&[0xB0], &[0x05, 0x00]),
-        ].concat());
+        let entry = element(
+            &[0xAE],
+            &[
+                element(&[0x86], b"V_AV1"),
+                element(&[0x63, 0xA2], &av1c),
+                element(&[0xB0], &[0x05, 0x00]),
+            ]
+            .concat(),
+        );
         let tracks = element(&[0x16, 0x54, 0xAE, 0x6B], &entry);
         let cluster = element(&[0x1F, 0x43, 0xB6, 0x75], &[0xE7, 0x81, 0x00]);
-        let segment = element(&[0x18, 0x53, 0x80, 0x67], &[element(&[0x15, 0x49, 0xA9, 0x66], &[]), tracks, cluster.clone()].concat());
-        let file = [element(&[0x1A, 0x45, 0xDF, 0xA3], &[0x42, 0x82, 0x88]), segment].concat();
+        let segment = element(
+            &[0x18, 0x53, 0x80, 0x67],
+            &[
+                element(&[0x15, 0x49, 0xA9, 0x66], &[]),
+                tracks,
+                cluster.clone(),
+            ]
+            .concat(),
+        );
+        let file = [
+            element(&[0x1A, 0x45, 0xDF, 0xA3], &[0x42, 0x82, 0x88]),
+            segment,
+        ]
+        .concat();
 
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("muxed.mkv");
@@ -228,15 +299,28 @@ mod tests {
     }
 
     fn muxed(codec_id: &[u8], av1c: &[u8]) -> Vec<u8> {
-        let entry = element(&[0xAE], &[element(&[0x86], codec_id), element(&[0x63, 0xA2], av1c)].concat());
-        let segment = element(&[0x18, 0x53, 0x80, 0x67], &element(&[0x16, 0x54, 0xAE, 0x6B], &entry));
-        [element(&[0x1A, 0x45, 0xDF, 0xA3], &[0x42, 0x82, 0x88]), segment].concat()
+        let entry = element(
+            &[0xAE],
+            &[element(&[0x86], codec_id), element(&[0x63, 0xA2], av1c)].concat(),
+        );
+        let segment = element(
+            &[0x18, 0x53, 0x80, 0x67],
+            &element(&[0x16, 0x54, 0xAE, 0x6B], &entry),
+        );
+        [
+            element(&[0x1A, 0x45, 0xDF, 0xA3], &[0x42, 0x82, 0x88]),
+            segment,
+        ]
+        .concat()
     }
 
     #[test]
     fn a_dolby_vision_sized_removal_gets_a_two_byte_void_and_other_codecs_are_left_alone() {
         let seq = obu(1, &[0x00, 0x00, 0x00]);
-        let rpu = obu(5, &[vec![4, 0xB5, 0x00, 0x3B], vec![0x5A; 160], vec![0x80]].concat());
+        let rpu = obu(
+            5,
+            &[vec![4, 0xB5, 0x00, 0x3B], vec![0x5A; 160], vec![0x80]].concat(),
+        );
         let av1c = [vec![0x81, 0x05, 0x4c, 0x00], seq.clone(), rpu].concat();
         let dir = tempfile::TempDir::new().unwrap();
 
@@ -320,7 +404,13 @@ mod tests {
         assert_eq!(out, [0x40, 0x05]);
         let el = read_element(&[0xEC, 0x40, 0x05], 0).unwrap();
         assert_eq!((el.id, el.data, el.size), (0xEC, 3, Some(5)));
-        let unknown = read_element(&[0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], 0).unwrap();
+        let unknown = read_element(
+            &[
+                0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+            ],
+            0,
+        )
+        .unwrap();
         assert_eq!(unknown.size, None);
     }
 }

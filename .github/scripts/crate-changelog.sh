@@ -39,7 +39,7 @@ pulls() {
 stamp() {
     NAME="$1" FROM="$2" TO="$3" PULLS="$4" awk '
         /^## \[/ { unreleased = ($0 ~ /^## \[Unreleased\]/) }
-        /^### / { deps = ($0 == "### Dependencies") }
+        /^### / { deps = ($0 == "### Changed") }
         unreleased && deps && /^- / {
             split($0, part, " ")
             if (part[2] == ENVIRON["NAME"] && part[4] == "->") {
@@ -60,13 +60,13 @@ stamp() {
                 if (list != "") $0 = $0 " (" list ")"
             }
         }
-        { print }' "$FILE" > "$FILE.tmp"
+        { print }' "$FILE" >"$FILE.tmp"
     mv "$FILE.tmp" "$FILE"
 }
 
 for crate in $(awk '/^\[/ { on = ($0 == "[dependencies]"); next } on && /^[A-Za-z0-9_-]+ *=/ { print $1 }' Cargo.toml); do
     from=$(git show "$last:Cargo.lock" 2>/dev/null | locked "$crate")
-    to=$(locked "$crate" < Cargo.lock)
+    to=$(locked "$crate" <Cargo.lock)
     if [ -z "$from" ] || [ -z "$to" ] || [ "$from" = "$to" ]; then continue; fi
     CHANGELOG="$FILE" sh "$scripts/changelog.sh" dependency "$crate" "$from" "$to"
     stamp "$crate" "$from" "$to" "$(pulls "$crate")"

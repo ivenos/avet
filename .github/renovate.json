@@ -8,9 +8,11 @@
   "commitMessageAction": "update",
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "automerge": true,
   "platformAutomerge": false,
   "automergeStrategy": "squash",
   "rebaseWhen": "behind-base-branch",
+  "osvVulnerabilityAlerts": true,
   "postUpgradeTasks": {
     "commands": ["sh .github/scripts/changelog.sh dependency"],
     "dataFileTemplate": "{{{depName}}}\t{{#if (equals updateType 'digest')}}{{{currentDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{currentValue}}}{{else}}{{#if currentVersion}}{{{currentVersion}}}{{else}}{{{currentValue}}}{{/if}}{{/if}}{{/if}}\t{{#if (equals updateType 'digest')}}{{{newDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{newValue}}}{{else}}{{#if newVersion}}{{{newVersion}}}{{else}}{{{newValue}}}{{/if}}{{/if}}{{/if}}\n",
@@ -19,50 +21,72 @@
   "lockFileMaintenance": { "enabled": true, "commitMessageAction": "lock file maintenance" },
   "packageRules": [
     {
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    },
+    {
       "matchManagers": ["github-actions"],
       "groupName": "GitHub Actions",
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
     {
       "description": "Test tools reach no user, so they get no changelog line.",
-      "matchFileNames": ["test/**", "tests/**"],
+      "matchFileNames": ["tests/**"],
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "matchDepTypes": ["devDependencies", "dev-dependencies"],
+      "matchDepTypes": ["devDependencies", "dependency-groups", "dev-dependencies"],
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "matchManagers": ["github-actions"],
-      "matchPackageNames": [
-        "actions/checkout",
-        "actions/upload-artifact",
-        "docker/setup-buildx-action",
-        "dtolnay/rust-toolchain",
-        "Swatinem/rust-cache"
-      ],
-      "groupName": "GitHub Actions (automerge)",
-      "automerge": true
+      "description": "Only a release runs these actions, so a broken bump shows up too late.",
+      "matchPackageNames": ["actions/attest", "peter-evans/dockerhub-description", "softprops/action-gh-release"],
+      "groupName": "release actions",
+      "automerge": false
     },
     {
       "matchManagers": ["cargo"],
       "rangeStrategy": "replace"
     },
     {
-      "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "automerge": true
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "separateMinorPatch": true
+    },
+    {
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["!tests/**"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
     },
     {
       "matchPackageNames": ["ivenos/avet"],
       "enabled": false
     },
     {
+      "description": "It tracks a branch, and CI can't judge the picture.",
+      "matchDepNames": ["SVT-AV1-HDR"],
+      "automerge": false
+    },
+    {
+      "description": "CI has no GPU to run it on.",
+      "matchDepNames": ["Vship"],
+      "automerge": false
+    },
+    {
+      "description": "Every release counts as major.",
+      "matchDepNames": ["MKVToolNix"],
+      "automerge": true
+    },
+    {
       "matchPackageNames": ["rust"],
-      "groupName": "Rust toolchain"
+      "groupName": "Rust toolchain",
+      "automerge": true
     },
     {
       "description": "The image installs Ubuntu packages by their release's names.",
@@ -76,7 +100,12 @@
       "matchDatasources": ["github-runners"],
       "groupName": "Ubuntu runners",
       "commitMessagePrefix": "ci:",
+      "automerge": true,
       "postUpgradeTasks": { "commands": [] }
+    },
+    {
+      "matchUpdateTypes": ["replacement"],
+      "automerge": false
     }
   ],
   "customManagers": [
@@ -196,7 +225,7 @@
       "customType": "regex",
       "managerFilePatterns": [
         "/^\\.github/workflows/appimage\\.yml$/",
-        "/^\\.github/workflows/build-publish\\.yml$/"
+        "/^\\.github/workflows/test\\.yml$/"
       ],
       "matchStrings": ["RUST_VERSION:\\s*\"?(?<currentValue>[^\"\\s]+)\"?"],
       "datasourceTemplate": "docker",
@@ -205,7 +234,7 @@
     },
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/build-publish\\.yml$/"],
+      "managerFilePatterns": ["/^\\.github/workflows/(build-publish|test)\\.yml$/"],
       "matchStrings": ["runner: ubuntu-(?<currentValue>[0-9]+\\.[0-9]+)-arm"],
       "autoReplaceStringTemplate": "runner: ubuntu-{{{newValue}}}-arm",
       "datasourceTemplate": "github-runners",

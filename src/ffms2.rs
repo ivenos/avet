@@ -1,6 +1,6 @@
 #![allow(non_camel_case_types, non_snake_case)]
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::ffi::CString;
 use std::io::Write;
 use std::os::raw::{c_char, c_double, c_int, c_uint};
@@ -13,7 +13,7 @@ const FFMS_ERROR_BUFFER_SIZE: usize = 1024;
 const FFMS_SEEK_LINEAR: c_int = 0;
 const FFMS_SEEK_NORMAL: c_int = 1;
 const FFMS_TYPE_VIDEO: c_int = 0;
-const FFMS_RESIZER_BICUBIC: c_int  = 4;
+const FFMS_RESIZER_BICUBIC: c_int = 4;
 
 // Must match FFMS2's FFMS_ErrorInfo exactly: ErrorType, SubType, BufferSize, Buffer
 #[repr(C)]
@@ -205,7 +205,9 @@ unsafe fn side_data(ptr: *const u8, size: c_int) -> Option<Vec<u8>> {
 }
 
 pub fn get_pixel_format(name: &str) -> c_int {
-    let Ok(cname) = CString::new(name) else { return -1 };
+    let Ok(cname) = CString::new(name) else {
+        return -1;
+    };
     unsafe { FFMS_GetPixFmt(cname.as_ptr()) }
 }
 
@@ -236,7 +238,12 @@ impl Crop {
     /// Even edges, inside the source. The single check; Y4M pointer arithmetic,
     /// half-sized chroma and FFVship's edge offsets all rely on it.
     pub fn normalized(self, src_w: u32, src_h: u32) -> Option<Self> {
-        let c = Crop { w: self.w & !1, h: self.h & !1, x: self.x & !1, y: self.y & !1 };
+        let c = Crop {
+            w: self.w & !1,
+            h: self.h & !1,
+            x: self.x & !1,
+            y: self.y & !1,
+        };
         if c.w == 0 || c.h == 0 {
             return None;
         }
@@ -255,9 +262,20 @@ impl Crop {
         // Runs on raw cropdetect output, before `normalized` rejects anything.
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
-        let right  = self.x.saturating_add(self.w).max(other.x.saturating_add(other.w));
-        let bottom = self.y.saturating_add(self.h).max(other.y.saturating_add(other.h));
-        Crop { w: right - x, h: bottom - y, x, y }
+        let right = self
+            .x
+            .saturating_add(self.w)
+            .max(other.x.saturating_add(other.w));
+        let bottom = self
+            .y
+            .saturating_add(self.h)
+            .max(other.y.saturating_add(other.h));
+        Crop {
+            w: right - x,
+            h: bottom - y,
+            x,
+            y,
+        }
     }
 }
 
@@ -279,7 +297,10 @@ impl Mirror {
     pub fn moves_chroma(self, loc: &str, subsampling: PixelSubsampling) -> bool {
         match self {
             Mirror::Horizontal => subsampling != PixelSubsampling::Yuv444 && loc.ends_with("left"),
-            Mirror::Vertical => subsampling == PixelSubsampling::Yuv420 && (loc.starts_with("top") || loc.starts_with("bottom")),
+            Mirror::Vertical => {
+                subsampling == PixelSubsampling::Yuv420
+                    && (loc.starts_with("top") || loc.starts_with("bottom"))
+            }
         }
     }
 }
@@ -304,7 +325,10 @@ impl Orientation {
             _ => (Some(Mirror::Vertical), clockwise),
         };
         let roll = (360 - clockwise) % 360;
-        Orientation { mirror, roll: if roll > 180 { roll - 360 } else { roll } }
+        Orientation {
+            mirror,
+            roll: if roll > 180 { roll - 360 } else { roll },
+        }
     }
 }
 
@@ -318,7 +342,10 @@ mod crop_tests {
 
     #[test]
     fn parses_both_spellings_and_rejects_short_lists() {
-        assert_eq!(Crop::from_str("crop=640:360:0:60"), Some(c(640, 360, 0, 60)));
+        assert_eq!(
+            Crop::from_str("crop=640:360:0:60"),
+            Some(c(640, 360, 0, 60))
+        );
         assert_eq!(Crop::from_str("640:360:0:60"), Some(c(640, 360, 0, 60)));
         assert_eq!(Crop::from_str("640:360"), None);
         assert_eq!(Crop::from_str("640:360:0:60:8"), None);
@@ -326,7 +353,10 @@ mod crop_tests {
 
     #[test]
     fn normalize_rounds_every_edge_to_even() {
-        assert_eq!(c(641, 361, 1, 61).normalized(1920, 1080), Some(c(640, 360, 0, 60)));
+        assert_eq!(
+            c(641, 361, 1, 61).normalized(1920, 1080),
+            Some(c(640, 360, 0, 60))
+        );
     }
 
     #[test]
@@ -340,14 +370,23 @@ mod crop_tests {
 
     #[test]
     fn normalize_accepts_a_crop_that_exactly_fills_the_source() {
-        assert_eq!(c(1280, 720, 0, 0).normalized(1280, 720), Some(c(1280, 720, 0, 0)));
+        assert_eq!(
+            c(1280, 720, 0, 0).normalized(1280, 720),
+            Some(c(1280, 720, 0, 0))
+        );
     }
 
     #[test]
     fn union_covers_both_samples() {
         // One sample sees bars, another sees content lower down.
-        assert_eq!(c(640, 360, 0, 60).union(c(640, 400, 0, 40)), c(640, 400, 0, 40));
-        assert_eq!(c(600, 360, 20, 60).union(c(640, 360, 0, 60)), c(640, 360, 0, 60));
+        assert_eq!(
+            c(640, 360, 0, 60).union(c(640, 400, 0, 40)),
+            c(640, 400, 0, 40)
+        );
+        assert_eq!(
+            c(600, 360, 20, 60).union(c(640, 360, 0, 60)),
+            c(640, 360, 0, 60)
+        );
     }
 
     #[test]
@@ -423,11 +462,11 @@ impl PixelFormat {
 pub fn pixfmt_name(sub: PixelSubsampling, depth: u8) -> Option<&'static str> {
     use PixelSubsampling::*;
     Some(match (sub, depth) {
-        (Yuv420,  8) => "yuv420p",
+        (Yuv420, 8) => "yuv420p",
         (Yuv420, 10) => "yuv420p10le",
-        (Yuv422,  8) => "yuv422p",
+        (Yuv422, 8) => "yuv422p",
         (Yuv422, 10) => "yuv422p10le",
-        (Yuv444,  8) => "yuv444p",
+        (Yuv444, 8) => "yuv444p",
         (Yuv444, 10) => "yuv444p10le",
         _ => return None,
     })
@@ -439,19 +478,37 @@ fn pixfmt_for(sub: PixelSubsampling, depth: u8) -> Option<c_int> {
 
 /// SVT-AV1 accepts only 8/10-bit 4:2:0.
 fn output_shape(decoded: &PixelFormat, opts: OpenOpts) -> (u8, PixelSubsampling) {
-    let depth = opts.target_bit_depth.unwrap_or(decoded.bit_depth.min(10) as u8);
-    let subsampling = if opts.keep_subsampling { decoded.subsampling } else { PixelSubsampling::Yuv420 };
+    let depth = opts
+        .target_bit_depth
+        .unwrap_or(decoded.bit_depth.min(10) as u8);
+    let subsampling = if opts.keep_subsampling {
+        decoded.subsampling
+    } else {
+        PixelSubsampling::Yuv420
+    };
     (depth, subsampling)
 }
 
 pub fn conversion_notes(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> Vec<String> {
-    let (depth, subsampling) = output_shape(decoded, OpenOpts { target_bit_depth, keep_subsampling: false });
+    let (depth, subsampling) = output_shape(
+        decoded,
+        OpenOpts {
+            target_bit_depth,
+            keep_subsampling: false,
+        },
+    );
     let mut notes = Vec::new();
     if u32::from(depth) != decoded.bit_depth {
-        notes.push(format!("bit-depth conversion: {}-bit to {depth}-bit", decoded.bit_depth));
+        notes.push(format!(
+            "bit-depth conversion: {}-bit to {depth}-bit",
+            decoded.bit_depth
+        ));
     }
     if decoded.subsampling != subsampling {
-        notes.push(format!("chroma conversion: {:?} to {subsampling:?}", decoded.subsampling));
+        notes.push(format!(
+            "chroma conversion: {:?} to {subsampling:?}",
+            decoded.subsampling
+        ));
     }
     notes
 }
@@ -517,18 +574,27 @@ fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
     static DESC_GET: OnceLock<Option<DescGet>> = OnceLock::new();
     let desc_get = (*DESC_GET.get_or_init(|| {
         let symbol = unsafe { dlsym(std::ptr::null_mut(), c"av_pix_fmt_desc_get".as_ptr()) };
-        (!symbol.is_null()).then(|| unsafe { std::mem::transmute::<*mut std::ffi::c_void, DescGet>(symbol) })
+        (!symbol.is_null())
+            .then(|| unsafe { std::mem::transmute::<*mut std::ffi::c_void, DescGet>(symbol) })
     }))?;
 
     let desc = unsafe { desc_get(pix_fmt).as_ref() }?;
     let comp = &desc.comp[..usize::from(desc.nb_components.min(4))];
     let depth = comp.iter().map(|c| c.depth).max().unwrap_or(0).max(0) as u32;
-    let odd = AV_PIX_FMT_FLAG_BE | AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM | AV_PIX_FMT_FLAG_HWACCEL
-        | AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_ALPHA | AV_PIX_FMT_FLAG_BAYER | AV_PIX_FMT_FLAG_FLOAT;
+    let odd = AV_PIX_FMT_FLAG_BE
+        | AV_PIX_FMT_FLAG_PAL
+        | AV_PIX_FMT_FLAG_BITSTREAM
+        | AV_PIX_FMT_FLAG_HWACCEL
+        | AV_PIX_FMT_FLAG_RGB
+        | AV_PIX_FMT_FLAG_ALPHA
+        | AV_PIX_FMT_FLAG_BAYER
+        | AV_PIX_FMT_FLAG_FLOAT;
     let plain_yuv = desc.flags & AV_PIX_FMT_FLAG_PLANAR != 0
         && desc.flags & odd == 0
         && comp.len() == 3
-        && comp.iter().enumerate().all(|(i, c)| c.plane == i as c_int && c.shift == 0 && c.step == if depth > 8 { 2 } else { 1 });
+        && comp.iter().enumerate().all(|(i, c)| {
+            c.plane == i as c_int && c.shift == 0 && c.step == if depth > 8 { 2 } else { 1 }
+        });
     Some(PixelLayout {
         rgb: desc.flags & AV_PIX_FMT_FLAG_RGB != 0,
         components: desc.nb_components,
@@ -543,7 +609,8 @@ fn detect_pixel_format(pix_fmt: c_int) -> PixelFormat {
     use PixelSubsampling::*;
 
     let converted = |subsampling, bit_depth: u8| PixelFormat {
-        pix_fmt: pixfmt_for(subsampling, bit_depth).expect("pixfmt_for names every subsampling at 8 and 10 bits"),
+        pix_fmt: pixfmt_for(subsampling, bit_depth)
+            .expect("pixfmt_for names every subsampling at 8 and 10 bits"),
         bit_depth: u32::from(bit_depth),
         subsampling,
     };
@@ -557,9 +624,16 @@ fn detect_pixel_format(pix_fmt: c_int) -> PixelFormat {
         (_, 0) => Yuv422,
         _ => Yuv420,
     };
-    let y4m_shape = matches!((layout.log2_chroma_w, layout.log2_chroma_h), (1, 1) | (1, 0) | (0, 0));
+    let y4m_shape = matches!(
+        (layout.log2_chroma_w, layout.log2_chroma_h),
+        (1, 1) | (1, 0) | (0, 0)
+    );
     if layout.plain_yuv && y4m_shape && layout.depth != 9 {
-        return PixelFormat { pix_fmt, bit_depth: layout.depth, subsampling };
+        return PixelFormat {
+            pix_fmt,
+            bit_depth: layout.depth,
+            subsampling,
+        };
     }
     // A real format, not the source's own: FFMS2 skips the conversion for a target it
     // already has, and the Y4M header would describe a layout the data does not have.
@@ -581,7 +655,8 @@ static FFMS_INIT: Once = Once::new();
 impl Index {
     fn read(index_path: &Path) -> Result<Self> {
         FFMS_INIT.call_once(|| unsafe { FFMS_Init(0, 0) });
-        let path_str = index_path.to_str()
+        let path_str = index_path
+            .to_str()
             .with_context(|| format!("non-UTF8 index path: {}", index_path.display()))?;
         let cpath = CString::new(path_str)
             .with_context(|| format!("NUL byte in index path: {}", index_path.display()))?;
@@ -657,11 +732,17 @@ impl VideoSource {
         Self::open_with(source_file, index_file, opts, FFMS_SEEK_LINEAR)
     }
 
-    fn open_with(source_file: &Path, index_file: &Path, opts: OpenOpts, seek_mode: c_int) -> Result<Self> {
+    fn open_with(
+        source_file: &Path,
+        index_file: &Path,
+        opts: OpenOpts,
+        seek_mode: c_int,
+    ) -> Result<Self> {
         let mut idx = Index::read(index_file)?;
         let track = idx.first_video_track()?;
 
-        let src_str = source_file.to_str()
+        let src_str = source_file
+            .to_str()
             .with_context(|| format!("non-UTF8 source path: {}", source_file.display()))?;
         let csrc = CString::new(src_str)
             .with_context(|| format!("NUL byte in source path: {}", source_file.display()))?;
@@ -691,7 +772,11 @@ impl VideoSource {
         if depth as u32 != pixel_format.bit_depth || pixel_format.subsampling != subsampling {
             match pixfmt_for(subsampling, depth) {
                 Some(pf) => {
-                    pixel_format = PixelFormat { pix_fmt: pf, bit_depth: depth as u32, subsampling };
+                    pixel_format = PixelFormat {
+                        pix_fmt: pf,
+                        bit_depth: depth as u32,
+                        subsampling,
+                    };
                 }
                 None => {
                     unsafe { FFMS_DestroyVideoSource(ptr) }
@@ -724,12 +809,12 @@ impl VideoSource {
         }
         let props = unsafe { &*props_ptr };
         let info = VideoInfo {
-            width:      out_w as u32,
-            height:     out_h as u32,
-            fps_num:    props.fps_numerator as u32,
-            fps_den:    props.fps_denominator as u32,
-            sar_num:    props.sar_num.max(0) as u32,
-            sar_den:    props.sar_den.max(1) as u32,
+            width: out_w as u32,
+            height: out_h as u32,
+            fps_num: props.fps_numerator as u32,
+            fps_den: props.fps_denominator as u32,
+            sar_num: props.sar_num.max(0) as u32,
+            sar_den: props.sar_den.max(1) as u32,
             num_frames: props.num_frames as u32,
             pixel_format,
             orientation: Orientation::from_ffms2(props.flip, props.rotation),
@@ -782,18 +867,23 @@ impl VideoSource {
         let format = &info.pixel_format;
         let (w, h) = (info.width as usize, info.height as usize);
         let same_layout = frame.encoded_pixel_format == format.pix_fmt
-            || pixel_layout(frame.encoded_pixel_format).is_some_and(|l| Some(l) == pixel_layout(format.pix_fmt));
+            || pixel_layout(frame.encoded_pixel_format)
+                .is_some_and(|l| Some(l) == pixel_layout(format.pix_fmt));
         if same_layout && frame.encoded_width as usize == w && frame.encoded_height as usize == h {
             return true;
         }
         let (chroma_w, chroma_h, _, _) = Self::chroma_geometry(format.subsampling, w, h, 0, 0);
         let mut next = frame.data[0] as usize;
-        [(w, h), (chroma_w, chroma_h), (chroma_w, chroma_h)].iter().enumerate().all(|(i, &(plane_w, plane_h))| {
-            let line = (plane_w * format.bytes_per_sample()).next_multiple_of(4);
-            let in_place = frame.data[i] as usize == next && usize::try_from(frame.linesize[i]) == Ok(line);
-            next = next.wrapping_add(line * plane_h);
-            in_place
-        })
+        [(w, h), (chroma_w, chroma_h), (chroma_w, chroma_h)]
+            .iter()
+            .enumerate()
+            .all(|(i, &(plane_w, plane_h))| {
+                let line = (plane_w * format.bytes_per_sample()).next_multiple_of(4);
+                let in_place = frame.data[i] as usize == next
+                    && usize::try_from(frame.linesize[i]) == Ok(line);
+                next = next.wrapping_add(line * plane_h);
+                in_place
+            })
     }
 
     pub fn write_y4m_range<W: Write>(
@@ -818,7 +908,12 @@ impl VideoSource {
                 if c.normalized(info.width, info.height) != Some(c) {
                     bail!(
                         "crop {}:{}:{}:{} does not fit source {}x{} (or has odd edges)",
-                        c.w, c.h, c.x, c.y, info.width, info.height
+                        c.w,
+                        c.h,
+                        c.x,
+                        c.y,
+                        info.width,
+                        info.height
                     );
                 }
                 (c.w as usize, c.h as usize, c.x as usize, c.y as usize)
@@ -830,7 +925,9 @@ impl VideoSource {
             "YUV4MPEG2 W{out_w} H{out_h} F{}:{} Ip A{sar_str} C{cs}\n",
             info.fps_num, info.fps_den
         );
-        writer.write_all(header.as_bytes()).context("write Y4M header")?;
+        writer
+            .write_all(header.as_bytes())
+            .context("write Y4M header")?;
 
         let bps = info.pixel_format.bytes_per_sample();
 
@@ -847,10 +944,17 @@ impl VideoSource {
             if !Self::holds_output(frame_ref, info) {
                 bail!(
                     "FFMS_GetFrame({frame_n}): FFMS2 did not scale this {}x{} frame to the source's {}x{}",
-                    frame_ref.encoded_width, frame_ref.encoded_height, info.width, info.height
+                    frame_ref.encoded_width,
+                    frame_ref.encoded_height,
+                    info.width,
+                    info.height
                 );
             }
-            if (frame_ref.encoded_width as u32, frame_ref.encoded_height as u32) != (info.width, info.height) {
+            if (
+                frame_ref.encoded_width as u32,
+                frame_ref.encoded_height as u32,
+            ) != (info.width, info.height)
+            {
                 RESIZED.set(true);
             }
 
@@ -858,13 +962,17 @@ impl VideoSource {
 
             if let Some(out) = hdr_metadata.as_deref_mut() {
                 out.push(FrameHdrMetadata {
-                    dovi_rpu: unsafe { side_data(frame_ref.dolby_vision_rpu, frame_ref.dolby_vision_rpu_size) },
-                    hdr10plus: unsafe { side_data(frame_ref.hdr10_plus, frame_ref.hdr10_plus_size) },
+                    dovi_rpu: unsafe {
+                        side_data(frame_ref.dolby_vision_rpu, frame_ref.dolby_vision_rpu_size)
+                    },
+                    hdr10plus: unsafe {
+                        side_data(frame_ref.hdr10_plus, frame_ref.hdr10_plus_size)
+                    },
                 });
             }
             for plane_idx in 0..3usize {
                 let plane_data = frame_ref.data[plane_idx];
-                let linesize   = frame_ref.linesize[plane_idx];
+                let linesize = frame_ref.linesize[plane_idx];
 
                 let (plane_w, plane_h, px, py) = if plane_idx == 0 {
                     (out_w, out_h, crop_x, crop_y)
@@ -873,7 +981,7 @@ impl VideoSource {
                 };
 
                 let row_bytes = plane_w * bps;
-                let col_off   = px * bps;
+                let col_off = px * bps;
                 let stride = usize::try_from(linesize).unwrap_or(0);
                 if plane_data.is_null() || stride < col_off + row_bytes {
                     bail!(
@@ -908,7 +1016,11 @@ pub fn run_ffmsindex(source_file: &Path, index_file: &Path) -> Result<()> {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let _ = std::fs::remove_file(&tmp);
-        return Err(crate::ext::tool_error("ffmsindex", out.status, &format!("{stdout}{stderr}")));
+        return Err(crate::ext::tool_error(
+            "ffmsindex",
+            out.status,
+            &format!("{stdout}{stderr}"),
+        ));
     }
 
     std::fs::rename(&tmp, index_file)
@@ -922,10 +1034,29 @@ mod tests {
     #[test]
     fn the_conversions_are_named_by_what_reaches_the_encoder() {
         use PixelSubsampling::*;
-        let decoded = |bit_depth, subsampling| PixelFormat { pix_fmt: 0, bit_depth, subsampling };
-        assert_eq!(conversion_notes(&decoded(12, Yuv422), None), ["bit-depth conversion: 12-bit to 10-bit", "chroma conversion: Yuv422 to Yuv420"]);
-        assert_eq!(conversion_notes(&decoded(8, Yuv420), Some(10)), ["bit-depth conversion: 8-bit to 10-bit"]);
-        assert_eq!(conversion_notes(&decoded(10, Yuv444), Some(8)), ["bit-depth conversion: 10-bit to 8-bit", "chroma conversion: Yuv444 to Yuv420"]);
+        let decoded = |bit_depth, subsampling| PixelFormat {
+            pix_fmt: 0,
+            bit_depth,
+            subsampling,
+        };
+        assert_eq!(
+            conversion_notes(&decoded(12, Yuv422), None),
+            [
+                "bit-depth conversion: 12-bit to 10-bit",
+                "chroma conversion: Yuv422 to Yuv420"
+            ]
+        );
+        assert_eq!(
+            conversion_notes(&decoded(8, Yuv420), Some(10)),
+            ["bit-depth conversion: 8-bit to 10-bit"]
+        );
+        assert_eq!(
+            conversion_notes(&decoded(10, Yuv444), Some(8)),
+            [
+                "bit-depth conversion: 10-bit to 8-bit",
+                "chroma conversion: Yuv444 to Yuv420"
+            ]
+        );
         assert!(conversion_notes(&decoded(8, Yuv420), None).is_empty());
         assert!(conversion_notes(&decoded(10, Yuv420), Some(10)).is_empty());
     }
@@ -948,41 +1079,85 @@ mod tests {
         FFMS_INIT.call_once(|| unsafe { FFMS_Init(0, 0) });
         // Passed through, FFMS2 skips swscale and the Y4M header describes the wrong layout.
         for (name, target, depth, subsampling) in [
-            ("nv12", "yuv420p", 8, Yuv420), ("nv21", "yuv420p", 8, Yuv420), ("yuv410p", "yuv420p", 8, Yuv420),
-            ("gray", "yuv420p", 8, Yuv420), ("gray16le", "yuv420p10le", 10, Yuv420), ("pal8", "yuv420p", 8, Yuv420),
-            ("yuva420p", "yuv420p", 8, Yuv420), ("yuv420p9le", "yuv420p10le", 10, Yuv420),
-            ("yuv411p", "yuv422p", 8, Yuv422), ("yuyv422", "yuv422p", 8, Yuv422), ("uyvy422", "yuv422p", 8, Yuv422),
-            ("yvyu422", "yuv422p", 8, Yuv422), ("nv16", "yuv422p", 8, Yuv422), ("y210le", "yuv422p10le", 10, Yuv422),
+            ("nv12", "yuv420p", 8, Yuv420),
+            ("nv21", "yuv420p", 8, Yuv420),
+            ("yuv410p", "yuv420p", 8, Yuv420),
+            ("gray", "yuv420p", 8, Yuv420),
+            ("gray16le", "yuv420p10le", 10, Yuv420),
+            ("pal8", "yuv420p", 8, Yuv420),
+            ("yuva420p", "yuv420p", 8, Yuv420),
+            ("yuv420p9le", "yuv420p10le", 10, Yuv420),
+            ("yuv411p", "yuv422p", 8, Yuv422),
+            ("yuyv422", "yuv422p", 8, Yuv422),
+            ("uyvy422", "yuv422p", 8, Yuv422),
+            ("yvyu422", "yuv422p", 8, Yuv422),
+            ("nv16", "yuv422p", 8, Yuv422),
+            ("y210le", "yuv422p10le", 10, Yuv422),
             ("yuv422p10be", "yuv422p10le", 10, Yuv422),
-            ("yuv440p", "yuv444p", 8, Yuv444), ("yuvj440p", "yuv444p", 8, Yuv444), ("gbrp", "yuv444p", 8, Yuv444),
-            ("rgb24", "yuv444p", 8, Yuv444), ("bgr24", "yuv444p", 8, Yuv444), ("gbrp10le", "yuv444p10le", 10, Yuv444),
-            ("bgr0", "yuv444p", 8, Yuv444), ("rgba", "yuv444p", 8, Yuv444), ("gbrap12le", "yuv444p10le", 10, Yuv444),
+            ("yuv440p", "yuv444p", 8, Yuv444),
+            ("yuvj440p", "yuv444p", 8, Yuv444),
+            ("gbrp", "yuv444p", 8, Yuv444),
+            ("rgb24", "yuv444p", 8, Yuv444),
+            ("bgr24", "yuv444p", 8, Yuv444),
+            ("gbrp10le", "yuv444p10le", 10, Yuv444),
+            ("bgr0", "yuv444p", 8, Yuv444),
+            ("rgba", "yuv444p", 8, Yuv444),
+            ("gbrap12le", "yuv444p10le", 10, Yuv444),
             ("yuva444p10le", "yuv444p10le", 10, Yuv444),
         ] {
             let raw = get_pixel_format(name);
             assert!(raw >= 0, "{name} is unknown to this libavutil");
             let detected = detect_pixel_format(raw);
-            assert_ne!(detected.pix_fmt, raw, "{name} reaches the encoder unconverted");
+            assert_ne!(
+                detected.pix_fmt, raw,
+                "{name} reaches the encoder unconverted"
+            );
             assert_eq!(detected.pix_fmt, get_pixel_format(target), "{name}");
-            assert_eq!((detected.bit_depth, detected.subsampling), (depth, subsampling), "{name}");
+            assert_eq!(
+                (detected.bit_depth, detected.subsampling),
+                (depth, subsampling),
+                "{name}"
+            );
         }
 
         for (known, depth, subsampling) in [
-            ("yuv420p", 8, Yuv420), ("yuvj420p", 8, Yuv420), ("yuv420p10le", 10, Yuv420), ("yuv420p12le", 12, Yuv420),
-            ("yuv420p16le", 16, Yuv420), ("yuv422p", 8, Yuv422), ("yuvj422p", 8, Yuv422), ("yuv422p10le", 10, Yuv422),
-            ("yuv422p12le", 12, Yuv422), ("yuv444p", 8, Yuv444), ("yuvj444p", 8, Yuv444), ("yuv444p10le", 10, Yuv444),
+            ("yuv420p", 8, Yuv420),
+            ("yuvj420p", 8, Yuv420),
+            ("yuv420p10le", 10, Yuv420),
+            ("yuv420p12le", 12, Yuv420),
+            ("yuv420p16le", 16, Yuv420),
+            ("yuv422p", 8, Yuv422),
+            ("yuvj422p", 8, Yuv422),
+            ("yuv422p10le", 10, Yuv422),
+            ("yuv422p12le", 12, Yuv422),
+            ("yuv444p", 8, Yuv444),
+            ("yuvj444p", 8, Yuv444),
+            ("yuv444p10le", 10, Yuv444),
             ("yuv444p12le", 12, Yuv444),
         ] {
             let raw = get_pixel_format(known);
             let detected = detect_pixel_format(raw);
-            assert_eq!((detected.pix_fmt, detected.bit_depth, detected.subsampling), (raw, depth, subsampling), "{known}");
+            assert_eq!(
+                (detected.pix_fmt, detected.bit_depth, detected.subsampling),
+                (raw, depth, subsampling),
+                "{known}"
+            );
         }
 
         let unknown = detect_pixel_format(-1);
-        assert_eq!((unknown.pix_fmt, unknown.bit_depth), (get_pixel_format("yuv420p10le"), 10));
+        assert_eq!(
+            (unknown.pix_fmt, unknown.bit_depth),
+            (get_pixel_format("yuv420p10le"), 10)
+        );
     }
 
-    fn frame_at(width: c_int, height: c_int, pix_fmt: c_int, data: [usize; 3], linesize: [c_int; 3]) -> FFMS_Frame {
+    fn frame_at(
+        width: c_int,
+        height: c_int,
+        pix_fmt: c_int,
+        data: [usize; 3],
+        linesize: [c_int; 3],
+    ) -> FFMS_Frame {
         let mut frame: FFMS_Frame = unsafe { std::mem::zeroed() };
         frame.encoded_width = width;
         frame.encoded_height = height;
@@ -998,8 +1173,18 @@ mod tests {
 
     fn output_of(pix_fmt: c_int, bit_depth: u32) -> VideoInfo {
         VideoInfo {
-            width: 1280, height: 720, fps_num: 24, fps_den: 1, sar_num: 1, sar_den: 1, num_frames: 1,
-            pixel_format: PixelFormat { pix_fmt, bit_depth, subsampling: PixelSubsampling::Yuv420 },
+            width: 1280,
+            height: 720,
+            fps_num: 24,
+            fps_den: 1,
+            sar_num: 1,
+            sar_den: 1,
+            num_frames: 1,
+            pixel_format: PixelFormat {
+                pix_fmt,
+                bit_depth,
+                subsampling: PixelSubsampling::Yuv420,
+            },
             orientation: Orientation::default(),
         }
     }
@@ -1012,15 +1197,75 @@ mod tests {
         let base = 0x10_0000;
         let scaler_buffer = [base, base + 1280 * 720, base + 1280 * 720 + 640 * 360];
 
-        assert!(VideoSource::holds_output(&frame_at(1280, 720, yuv420, [base, 0x90_0000, 0xA0_0000], [1312, 656, 656]), &info));
-        assert!(VideoSource::holds_output(&frame_at(1280, 720, get_pixel_format("yuvj420p"), [base, 0x90_0000, 0xA0_0000], [1312, 656, 656]), &info));
-        assert!(VideoSource::holds_output(&frame_at(1280, 64, yuv420, scaler_buffer, [1280, 640, 640]), &info));
-        assert!(VideoSource::holds_output(&frame_at(1920, 1080, yuv420, scaler_buffer, [1280, 640, 640]), &info));
-        assert!(VideoSource::holds_output(&frame_at(1280, 720, get_pixel_format("yuv444p"), scaler_buffer, [1280, 640, 640]), &info));
+        assert!(VideoSource::holds_output(
+            &frame_at(
+                1280,
+                720,
+                yuv420,
+                [base, 0x90_0000, 0xA0_0000],
+                [1312, 656, 656]
+            ),
+            &info
+        ));
+        assert!(VideoSource::holds_output(
+            &frame_at(
+                1280,
+                720,
+                get_pixel_format("yuvj420p"),
+                [base, 0x90_0000, 0xA0_0000],
+                [1312, 656, 656]
+            ),
+            &info
+        ));
+        assert!(VideoSource::holds_output(
+            &frame_at(1280, 64, yuv420, scaler_buffer, [1280, 640, 640]),
+            &info
+        ));
+        assert!(VideoSource::holds_output(
+            &frame_at(1920, 1080, yuv420, scaler_buffer, [1280, 640, 640]),
+            &info
+        ));
+        assert!(VideoSource::holds_output(
+            &frame_at(
+                1280,
+                720,
+                get_pixel_format("yuv444p"),
+                scaler_buffer,
+                [1280, 640, 640]
+            ),
+            &info
+        ));
 
-        assert!(!VideoSource::holds_output(&frame_at(1280, 64, yuv420, [base, 0x90_0000, 0xA0_0000], [1312, 656, 656]), &info));
-        assert!(!VideoSource::holds_output(&frame_at(1920, 720, yuv420, [base, base + 1920 * 720, base + 1920 * 720 + 960 * 360], [1920, 960, 960]), &info));
-        assert!(!VideoSource::holds_output(&frame_at(1280, 720, get_pixel_format("yuv422p"), [base, 0x90_0000, 0xA0_0000], [1312, 656, 656]), &info));
+        assert!(!VideoSource::holds_output(
+            &frame_at(
+                1280,
+                64,
+                yuv420,
+                [base, 0x90_0000, 0xA0_0000],
+                [1312, 656, 656]
+            ),
+            &info
+        ));
+        assert!(!VideoSource::holds_output(
+            &frame_at(
+                1920,
+                720,
+                yuv420,
+                [base, base + 1920 * 720, base + 1920 * 720 + 960 * 360],
+                [1920, 960, 960]
+            ),
+            &info
+        ));
+        assert!(!VideoSource::holds_output(
+            &frame_at(
+                1280,
+                720,
+                get_pixel_format("yuv422p"),
+                [base, 0x90_0000, 0xA0_0000],
+                [1312, 656, 656]
+            ),
+            &info
+        ));
     }
 
     #[test]
@@ -1029,8 +1274,26 @@ mod tests {
         let info = output_of(get_pixel_format("yuv420p10le"), 10);
         let base = 0x10_0000;
         let buffer = [base, base + 2560 * 720, base + 2560 * 720 + 1280 * 360];
-        assert!(VideoSource::holds_output(&frame_at(640, 360, get_pixel_format("yuv420p"), buffer, [2560, 1280, 1280]), &info));
-        assert!(!VideoSource::holds_output(&frame_at(640, 360, get_pixel_format("yuv420p"), buffer, [1280, 640, 640]), &info));
+        assert!(VideoSource::holds_output(
+            &frame_at(
+                640,
+                360,
+                get_pixel_format("yuv420p"),
+                buffer,
+                [2560, 1280, 1280]
+            ),
+            &info
+        ));
+        assert!(!VideoSource::holds_output(
+            &frame_at(
+                640,
+                360,
+                get_pixel_format("yuv420p"),
+                buffer,
+                [1280, 640, 640]
+            ),
+            &info
+        ));
     }
 
     #[test]
@@ -1041,14 +1304,42 @@ mod tests {
 
     #[test]
     fn full_width_chroma_and_what_is_not_yuv_are_read_off_the_format_itself() {
-        let layout = |name: &str| pixel_layout_of(name).unwrap_or_else(|| panic!("{name} is unknown to this libavutil"));
-        for name in ["gbrp", "rgb24", "bgr0", "pal8", "gray", "gray10le", "ya8", "monow", "gbrp12le", "x2rgb10le"] {
+        let layout = |name: &str| {
+            pixel_layout_of(name).unwrap_or_else(|| panic!("{name} is unknown to this libavutil"))
+        };
+        for name in [
+            "gbrp",
+            "rgb24",
+            "bgr0",
+            "pal8",
+            "gray",
+            "gray10le",
+            "ya8",
+            "monow",
+            "gbrp12le",
+            "x2rgb10le",
+        ] {
             assert!(layout(name).not_yuv(), "{name}");
         }
-        for name in ["yuv420p", "yuvj420p", "yuv444p10le", "nv12", "yuyv422", "yuva420p", "yuv440p"] {
+        for name in [
+            "yuv420p",
+            "yuvj420p",
+            "yuv444p10le",
+            "nv12",
+            "yuyv422",
+            "yuva420p",
+            "yuv440p",
+        ] {
             assert!(!layout(name).not_yuv(), "{name}");
         }
-        for (name, full_width) in [("yuv444p", true), ("yuv440p", true), ("yuvj440p", true), ("yuv422p", false), ("yuv411p", false), ("yuv420p", false)] {
+        for (name, full_width) in [
+            ("yuv444p", true),
+            ("yuv440p", true),
+            ("yuvj440p", true),
+            ("yuv422p", false),
+            ("yuv411p", false),
+            ("yuv420p", false),
+        ] {
             assert_eq!(layout(name).log2_chroma_w == 0, full_width, "{name}");
         }
         assert_eq!(pixel_layout_of("no-such-format"), None);
@@ -1059,13 +1350,24 @@ mod tests {
         use Mirror::*;
         let o = |mirror, roll| Orientation { mirror, roll };
         for (flip, rotation, expected) in [
-            (0, 0, o(None, 0)), (0, 90, o(None, -90)), (0, 180, o(None, 180)), (0, 270, o(None, 90)),
-            (1, 0, o(Some(Horizontal), 0)), (1, 90, o(Some(Horizontal), -90)),
-            (1, 180, o(Some(Vertical), 0)), (1, 270, o(Some(Horizontal), 90)),
-            (-1, 0, o(Some(Vertical), 0)), (-1, 180, o(Some(Horizontal), 0)),
-            (0, -90, o(None, 90)), (0, 360, o(None, 0)),
+            (0, 0, o(None, 0)),
+            (0, 90, o(None, -90)),
+            (0, 180, o(None, 180)),
+            (0, 270, o(None, 90)),
+            (1, 0, o(Some(Horizontal), 0)),
+            (1, 90, o(Some(Horizontal), -90)),
+            (1, 180, o(Some(Vertical), 0)),
+            (1, 270, o(Some(Horizontal), 90)),
+            (-1, 0, o(Some(Vertical), 0)),
+            (-1, 180, o(Some(Horizontal), 0)),
+            (0, -90, o(None, 90)),
+            (0, 360, o(None, 0)),
         ] {
-            assert_eq!(Orientation::from_ffms2(flip, rotation), expected, "flip {flip}, rotation {rotation}");
+            assert_eq!(
+                Orientation::from_ffms2(flip, rotation),
+                expected,
+                "flip {flip}, rotation {rotation}"
+            );
         }
     }
 }

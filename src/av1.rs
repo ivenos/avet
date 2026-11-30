@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -51,10 +51,16 @@ fn parse_obus(tu: &[u8]) -> Result<Vec<Obu<'_>>> {
         ensure!(header & 0x02 != 0, "OBU without a size field");
         let extension = usize::from(header & 0x04 != 0);
         let (size, start) = read_leb128(tu, pos + 1 + extension).context("truncated OBU header")?;
-        let end = usize::try_from(size).ok().and_then(|s| start.checked_add(s))
+        let end = usize::try_from(size)
+            .ok()
+            .and_then(|s| start.checked_add(s))
             .filter(|&e| e <= tu.len())
             .context("OBU runs past the end of its temporal unit")?;
-        obus.push(Obu { kind: (header >> 3) & 0x0f, payload: &tu[start..end], raw: &tu[pos..end] });
+        obus.push(Obu {
+            kind: (header >> 3) & 0x0f,
+            payload: &tu[start..end],
+            raw: &tu[pos..end],
+        });
         pos = end;
     }
     Ok(obus)
@@ -79,12 +85,22 @@ fn write_t35_metadata_obu(message: &[u8], out: &mut Vec<u8>) {
 
 fn read_ivf_header(r: &mut impl Read, path: &Path) -> Result<Vec<u8>> {
     let mut header = vec![0u8; 32];
-    r.read_exact(&mut header).with_context(|| format!("read IVF header of {}", path.display()))?;
-    ensure!(&header[..4] == b"DKIF", "{} is not an IVF file", path.display());
+    r.read_exact(&mut header)
+        .with_context(|| format!("read IVF header of {}", path.display()))?;
+    ensure!(
+        &header[..4] == b"DKIF",
+        "{} is not an IVF file",
+        path.display()
+    );
     let len = usize::from(u16::from_le_bytes([header[6], header[7]]));
-    ensure!(len >= 32, "{} has an IVF header of {len} bytes", path.display());
+    ensure!(
+        len >= 32,
+        "{} has an IVF header of {len} bytes",
+        path.display()
+    );
     header.resize(len, 0);
-    r.read_exact(&mut header[32..]).with_context(|| format!("read IVF header of {}", path.display()))?;
+    r.read_exact(&mut header[32..])
+        .with_context(|| format!("read IVF header of {}", path.display()))?;
     Ok(header)
 }
 
@@ -94,13 +110,23 @@ fn read_ivf_frame(r: &mut impl Read) -> Result<Option<(u64, Vec<u8>)>> {
     if r.read(&mut head[..1]).context("read IVF frame header")? == 0 {
         return Ok(None);
     }
-    r.read_exact(&mut head[1..]).context("truncated IVF frame header")?;
+    r.read_exact(&mut head[1..])
+        .context("truncated IVF frame header")?;
     let size = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    let pts = u64::from_le_bytes([head[4], head[5], head[6], head[7], head[8], head[9], head[10], head[11]]);
+    let pts = u64::from_le_bytes([
+        head[4], head[5], head[6], head[7], head[8], head[9], head[10], head[11],
+    ]);
     // Growing into the read: a corrupt size field would otherwise allocate 4 GiB up front.
     let mut data = Vec::new();
-    r.by_ref().take(size as u64).read_to_end(&mut data).context("read IVF frame")?;
-    ensure!(data.len() == size, "truncated IVF frame: {} of {size} bytes", data.len());
+    r.by_ref()
+        .take(size as u64)
+        .read_to_end(&mut data)
+        .context("read IVF frame")?;
+    ensure!(
+        data.len() == size,
+        "truncated IVF frame: {} of {size} bytes",
+        data.len()
+    );
     Ok(Some((pts, data)))
 }
 
@@ -116,8 +142,10 @@ fn write_ivf_frame(w: &mut impl Write, pts: u64, data: &[u8]) -> Result<()> {
 /// n-th shown frame. Hidden frames get none, as SVT-AV1 does with its own metadata.
 pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()> {
     let tmp = path.with_extension("ivf.part");
-    let mut r = BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
-    let mut w = BufWriter::new(File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?);
+    let mut r =
+        BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
+    let mut w =
+        BufWriter::new(File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?);
 
     let header = read_ivf_header(&mut r, path)?;
     w.write_all(&header)?;
@@ -133,7 +161,11 @@ pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()>
             }
             if is_shown_frame(&obu, reduced_still_picture_header) {
                 let Some(frame) = messages.get(shown) else {
-                    bail!("{} shows more frames than the {} decoded for it", path.display(), messages.len());
+                    bail!(
+                        "{} shows more frames than the {} decoded for it",
+                        path.display(),
+                        messages.len()
+                    );
                 };
                 for message in frame {
                     write_t35_metadata_obu(message, &mut out);
@@ -146,24 +178,34 @@ pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()>
     }
     ensure!(
         shown == messages.len(),
-        "{} shows {shown} frames, but {} were decoded for it", path.display(), messages.len()
+        "{} shows {shown} frames, but {} were decoded for it",
+        path.display(),
+        messages.len()
     );
 
     let file = w.into_inner().map_err(|e| e.into_error())?;
-    file.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("rename {} to {}", tmp.display(), path.display()))
+    file.sync_all()
+        .with_context(|| format!("flush {}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("rename {} to {}", tmp.display(), path.display()))
 }
 
 /// Complete frames in an IVF file, read from the frame headers alone.
 pub fn ivf_frame_count(path: &Path) -> Result<u64> {
-    let mut r = BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
-    let len = r.get_ref().metadata().with_context(|| format!("stat {}", path.display()))?.len();
+    let mut r =
+        BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
+    let len = r
+        .get_ref()
+        .metadata()
+        .with_context(|| format!("stat {}", path.display()))?
+        .len();
     read_ivf_header(&mut r, path)?;
     let mut pos = r.stream_position()?;
     let mut frames = 0;
     let mut head = [0u8; 12];
     while pos + 12 <= len {
-        r.read_exact(&mut head).with_context(|| format!("read {}", path.display()))?;
+        r.read_exact(&mut head)
+            .with_context(|| format!("read {}", path.display()))?;
         let size = u64::from(u32::from_le_bytes([head[0], head[1], head[2], head[3]]));
         pos += 12 + size;
         if pos > len {
@@ -178,11 +220,14 @@ pub fn ivf_frame_count(path: &Path) -> Result<u64> {
 /// Joins IVF files into one with continuous timestamps; returns the frame count.
 pub fn concat_ivf(inputs: &[PathBuf], output: &Path) -> Result<u64> {
     ensure!(!inputs.is_empty(), "no chunks to join");
-    let mut w = BufWriter::new(File::create(output).with_context(|| format!("create {}", output.display()))?);
+    let mut w = BufWriter::new(
+        File::create(output).with_context(|| format!("create {}", output.display()))?,
+    );
     let mut frames = 0u64;
     let mut first: Option<Vec<u8>> = None;
     for input in inputs {
-        let mut r = BufReader::new(File::open(input).with_context(|| format!("open {}", input.display()))?);
+        let mut r =
+            BufReader::new(File::open(input).with_context(|| format!("open {}", input.display()))?);
         let header = read_ivf_header(&mut r, input)?;
         // Codec, frame size and time base; a mismatch would play back at the wrong rate.
         match &first {
@@ -192,10 +237,14 @@ pub fn concat_ivf(inputs: &[PathBuf], output: &Path) -> Result<u64> {
             }
             Some(f) => ensure!(
                 f[8..24] == header[8..24],
-                "{} was encoded with other stream parameters than {}", input.display(), inputs[0].display()
+                "{} was encoded with other stream parameters than {}",
+                input.display(),
+                inputs[0].display()
             ),
         }
-        while let Some((_, frame)) = read_ivf_frame(&mut r).with_context(|| format!("read {}", input.display()))? {
+        while let Some((_, frame)) =
+            read_ivf_frame(&mut r).with_context(|| format!("read {}", input.display()))?
+        {
             write_ivf_frame(&mut w, frames, &frame)?;
             frames += 1;
         }
@@ -204,7 +253,8 @@ pub fn concat_ivf(inputs: &[PathBuf], output: &Path) -> Result<u64> {
     let mut file = w.into_inner().map_err(|e| e.into_error())?;
     file.seek(SeekFrom::Start(24))?;
     file.write_all(&u32::try_from(frames).unwrap_or(u32::MAX).to_le_bytes())?;
-    file.sync_all().with_context(|| format!("flush {}", output.display()))?;
+    file.sync_all()
+        .with_context(|| format!("flush {}", output.display()))?;
     Ok(frames)
 }
 
@@ -215,7 +265,10 @@ pub fn av1c_without_frame_metadata(av1c: &[u8]) -> Option<Vec<u8>> {
     let keep = |obu: &Obu| {
         obu.kind == OBU_SEQUENCE_HEADER
             || (obu.kind == OBU_METADATA
-                && matches!(obu.payload.first(), Some(&(METADATA_TYPE_HDR_CLL | METADATA_TYPE_HDR_MDCV))))
+                && matches!(
+                    obu.payload.first(),
+                    Some(&(METADATA_TYPE_HDR_CLL | METADATA_TYPE_HDR_MDCV))
+                ))
     };
     if obus.iter().all(keep) {
         return None;
@@ -308,19 +361,39 @@ mod tests {
         let path = dir.path().join("00001.ivf");
         // Key frame; hidden ARF plus shown frame; show_existing_frame of the ARF.
         let tus = [
-            [obu(TD, &[]), obu(OBU_SEQUENCE_HEADER, &[0x00, 0x00]), obu(OBU_FRAME, &[0x10, 0xAA])].concat(),
-            [obu(TD, &[]), obu(OBU_FRAME, &[0x20, 0xBB]), obu(OBU_FRAME, &[0x30, 0xCC])].concat(),
+            [
+                obu(TD, &[]),
+                obu(OBU_SEQUENCE_HEADER, &[0x00, 0x00]),
+                obu(OBU_FRAME, &[0x10, 0xAA]),
+            ]
+            .concat(),
+            [
+                obu(TD, &[]),
+                obu(OBU_FRAME, &[0x20, 0xBB]),
+                obu(OBU_FRAME, &[0x30, 0xCC]),
+            ]
+            .concat(),
             [obu(TD, &[]), obu(OBU_FRAME_HEADER, &[0x80])].concat(),
         ];
         std::fs::write(&path, ivf(&tus)).unwrap();
 
         let big = vec![0xB5; 200];
-        let messages = vec![vec![vec![0xB5, 1]], vec![big.clone(), vec![0xB5, 2]], vec![vec![0xB5, 3]]];
+        let messages = vec![
+            vec![vec![0xB5, 1]],
+            vec![big.clone(), vec![0xB5, 2]],
+            vec![vec![0xB5, 3]],
+        ];
         insert_t35_metadata(&path, &messages).unwrap();
 
         let out = frames(&std::fs::read(&path).unwrap());
-        assert_eq!(kinds(&out[0]), [TD, OBU_SEQUENCE_HEADER, OBU_METADATA, OBU_FRAME]);
-        assert_eq!(kinds(&out[1]), [TD, OBU_FRAME, OBU_METADATA, OBU_METADATA, OBU_FRAME]);
+        assert_eq!(
+            kinds(&out[0]),
+            [TD, OBU_SEQUENCE_HEADER, OBU_METADATA, OBU_FRAME]
+        );
+        assert_eq!(
+            kinds(&out[1]),
+            [TD, OBU_FRAME, OBU_METADATA, OBU_METADATA, OBU_FRAME]
+        );
         assert_eq!(kinds(&out[2]), [TD, OBU_METADATA, OBU_FRAME_HEADER]);
 
         let second = parse_obus(&out[1]).unwrap();
@@ -339,7 +412,11 @@ mod tests {
         let with_extension = [vec![(OBU_FRAME << 3) | 0x06, 0x08, 0x02], vec![0x10, 0xAA]].concat();
         // reduced_still_picture_header: no show bits, every frame is shown.
         let tus = [
-            [obu(OBU_SEQUENCE_HEADER, &[0x08]), obu(OBU_FRAME, &[0x00, 0xBB])].concat(),
+            [
+                obu(OBU_SEQUENCE_HEADER, &[0x08]),
+                obu(OBU_FRAME, &[0x00, 0xBB]),
+            ]
+            .concat(),
             with_extension.clone(),
         ];
         std::fs::write(&path, ivf(&tus)).unwrap();
@@ -347,7 +424,10 @@ mod tests {
         insert_t35_metadata(&path, &[vec![vec![0xB5, 1]], vec![vec![0xB5, 2]]]).unwrap();
 
         let out = frames(&std::fs::read(&path).unwrap());
-        assert_eq!(kinds(&out[0]), [OBU_SEQUENCE_HEADER, OBU_METADATA, OBU_FRAME]);
+        assert_eq!(
+            kinds(&out[0]),
+            [OBU_SEQUENCE_HEADER, OBU_METADATA, OBU_FRAME]
+        );
         assert_eq!(kinds(&out[1]), [OBU_METADATA, OBU_FRAME]);
         assert!(out[1].ends_with(&with_extension));
     }
@@ -401,23 +481,38 @@ mod tests {
     use proptest::prelude::*;
 
     #[derive(Debug, Clone)]
-    enum Picture { Hidden(Vec<u8>), Shown(Vec<u8>), ShowExisting(Vec<u8>) }
+    enum Picture {
+        Hidden(Vec<u8>),
+        Shown(Vec<u8>),
+        ShowExisting(Vec<u8>),
+    }
 
     fn picture() -> impl Strategy<Value = Picture> {
         let body = prop::collection::vec(any::<u8>(), 0..40);
         prop_oneof![
-            (any::<u8>(), body.clone()).prop_map(|(b, rest)| Picture::Hidden([vec![b & 0x6F], rest].concat())),
-            (any::<u8>(), body.clone()).prop_map(|(b, rest)| Picture::Shown([vec![(b & 0x7F) | 0x10], rest].concat())),
-            (any::<u8>(), body).prop_map(|(b, rest)| Picture::ShowExisting([vec![b | 0x80], rest].concat())),
+            (any::<u8>(), body.clone())
+                .prop_map(|(b, rest)| Picture::Hidden([vec![b & 0x6F], rest].concat())),
+            (any::<u8>(), body.clone())
+                .prop_map(|(b, rest)| Picture::Shown([vec![(b & 0x7F) | 0x10], rest].concat())),
+            (any::<u8>(), body)
+                .prop_map(|(b, rest)| Picture::ShowExisting([vec![b | 0x80], rest].concat())),
         ]
     }
 
     /// Temporal units of hidden frames followed by one shown frame, with padding around.
     fn temporal_units() -> impl Strategy<Value = Vec<Vec<u8>>> {
-        let tu = (prop::collection::vec(picture(), 0..4), picture(), any::<bool>(), prop::collection::vec(any::<u8>(), 0..300))
+        let tu = (
+            prop::collection::vec(picture(), 0..4),
+            picture(),
+            any::<bool>(),
+            prop::collection::vec(any::<u8>(), 0..300),
+        )
             .prop_map(|(mut hidden, shown, pad, padding)| {
                 hidden.retain(|p| matches!(p, Picture::Hidden(_)));
-                let shown = match shown { Picture::Hidden(b) => Picture::Shown([vec![0x10], b].concat()), p => p };
+                let shown = match shown {
+                    Picture::Hidden(b) => Picture::Shown([vec![0x10], b].concat()),
+                    p => p,
+                };
                 let mut out = obu(TD, &[]);
                 for p in hidden.iter().chain(std::iter::once(&shown)) {
                     out.extend(match p {
@@ -425,7 +520,9 @@ mod tests {
                         Picture::ShowExisting(b) => obu(OBU_FRAME_HEADER, b),
                     });
                 }
-                if pad { out.extend(obu(15, &padding)); }
+                if pad {
+                    out.extend(obu(15, &padding));
+                }
                 out
             });
         prop::collection::vec(tu, 1..12).prop_map(|mut tus| {
@@ -434,7 +531,10 @@ mod tests {
         })
     }
 
-    fn metadata_changes_nothing_else(tus: &[Vec<u8>], messages: &[Vec<Vec<u8>>]) -> Result<(), TestCaseError> {
+    fn metadata_changes_nothing_else(
+        tus: &[Vec<u8>],
+        messages: &[Vec<Vec<u8>>],
+    ) -> Result<(), TestCaseError> {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("c.ivf");
         std::fs::write(&path, ivf(tus)).unwrap();
@@ -445,18 +545,32 @@ mod tests {
 
         for ((got, original), wanted) in out.iter().zip(tus).zip(messages) {
             let obus = parse_obus(got).unwrap();
-            let stripped: Vec<u8> = obus.iter().filter(|o| o.kind != OBU_METADATA).flat_map(|o| o.raw.to_vec()).collect();
+            let stripped: Vec<u8> = obus
+                .iter()
+                .filter(|o| o.kind != OBU_METADATA)
+                .flat_map(|o| o.raw.to_vec())
+                .collect();
             prop_assert_eq!(&stripped, original);
 
             let shown = obus.iter().position(|o| is_shown_frame(o, false)).unwrap();
-            let before: Vec<&[u8]> = obus[..shown].iter().rev().take_while(|o| o.kind == OBU_METADATA)
-                .map(|o| o.payload).collect::<Vec<_>>().into_iter().rev().collect();
+            let before: Vec<&[u8]> = obus[..shown]
+                .iter()
+                .rev()
+                .take_while(|o| o.kind == OBU_METADATA)
+                .map(|o| o.payload)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             prop_assert_eq!(before.len(), wanted.len());
             for (payload, message) in before.iter().zip(wanted) {
                 let expected = [&[METADATA_TYPE_ITUT_T35][..], message, &[0x80]].concat();
                 prop_assert_eq!(*payload, expected.as_slice());
             }
-            prop_assert_eq!(obus.iter().filter(|o| o.kind == OBU_METADATA).count(), wanted.len());
+            prop_assert_eq!(
+                obus.iter().filter(|o| o.kind == OBU_METADATA).count(),
+                wanted.len()
+            );
         }
         Ok(())
     }
@@ -498,7 +612,12 @@ mod tests {
 
     #[test]
     fn a_frame_shown_again_counts_as_shown() {
-        let tu = [obu(OBU_SEQUENCE_HEADER, &[0x00, 0x00]), obu(TD, &[]), obu(OBU_FRAME_HEADER, &[0x80])].concat();
+        let tu = [
+            obu(OBU_SEQUENCE_HEADER, &[0x00, 0x00]),
+            obu(TD, &[]),
+            obu(OBU_FRAME_HEADER, &[0x80]),
+        ]
+        .concat();
         metadata_changes_nothing_else(&[tu], &[vec![]]).unwrap();
     }
 
@@ -506,7 +625,10 @@ mod tests {
     fn av1c_keeps_the_sequence_header_and_static_hdr_only() {
         let seq = obu(OBU_SEQUENCE_HEADER, &[0x00, 0x00, 0x00]);
         let mdcv = obu(OBU_METADATA, &[METADATA_TYPE_HDR_MDCV, 1, 2, 0x80]);
-        let t35 = obu(OBU_METADATA, &[METADATA_TYPE_ITUT_T35, 0xB5, 0x00, 0x3C, 0x80]);
+        let t35 = obu(
+            OBU_METADATA,
+            &[METADATA_TYPE_ITUT_T35, 0xB5, 0x00, 0x3C, 0x80],
+        );
         let av1c = [vec![0x81, 0x05, 0x4c, 0x00], seq.clone(), mdcv.clone(), t35].concat();
 
         let trimmed = av1c_without_frame_metadata(&av1c).unwrap();

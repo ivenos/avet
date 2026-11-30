@@ -1,0 +1,21 @@
+# Processing
+
+- Only the first video track is encoded, as 4:2:0 at 8 or 10 bits. An odd frame size loses its last column or row.
+- Interlaced video is deinterlaced with bwdif at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and ffmpeg's idet finds its frames combed.
+- Aspect ratio, rotation and mirroring, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
+- A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker.
+- From a transport stream with several programs, only the sound and subtitles of the first video's program are kept.
+- A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
+- A folder without `encode.toml` is skipped, with a warning if it holds videos. A video directly in `input/` is skipped with a warning.
+- An `encode.toml` in a folder inside a profile is ignored with a warning.
+- Files and folders inside a profile whose name starts with a dot are skipped.
+- A file whose output already exists is skipped. A file still being copied in is picked up once it stops growing.
+- Output files keep the source's name with `.mkv`. Two sources with the same name, such as `film.mkv` and `film.mp4`, wait until one is renamed.
+- A name already taken in `processed/` gets a number, such as `film.2.mkv`. A source that could not be archived is archived on a later scan.
+- Once a folder's last video is encoded, the empty source folder is removed.
+- Work in progress lives in `.avet_<name>/` next to the output file. Delete it to encode a file from scratch.
+- An `encode.toml` avet cannot read or rejects, a missing GPU, a tool that does not start, a timeout or a full disk is retried: on the next scan, then at doubling intervals of up to 60 scans, and at once after a change of `encode.toml`.
+- Any other failure, such as an option the encoder refuses, writes `.failed`. So does a file during which avet or one of its tools is killed three times in a row. A stop by signal does not count.
+- On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file, on a second signal at once. Started with `nohup`, it ignores `SIGHUP`.
+- A second avet on the same output folder waits until the first one stops.
+- `avet --version` prints the version, and the `avet started` log line names it.
