@@ -70,8 +70,13 @@ pub fn scan(input_dir: &Path, output_dir: &Path) -> Result<Vec<Job>> {
         }
 
         let encode_toml = profile_dir.join("encode.toml");
-        if !encode_toml.exists() {
-            if holds_video(&profile_dir) {
+        if !encode_toml.is_file() {
+            if encode_toml.exists() {
+                report(format!(
+                    "skipping {}: its encode.toml is not a file",
+                    profile_dir.display()
+                ));
+            } else if holds_video(&profile_dir) {
                 report(format!(
                     "skipping {}: it holds videos but no encode.toml",
                     profile_dir.display()
@@ -319,6 +324,21 @@ mod tests {
         fs::create_dir_all(&input).unwrap();
         fs::create_dir_all(&output).unwrap();
         (tmp, input, output)
+    }
+
+    #[test]
+    fn a_profile_whose_encode_toml_is_a_fifo_is_skipped() {
+        let (_tmp, input, output) = make_dirs();
+        let profile = input.join("p");
+        fs::create_dir_all(&profile).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(profile.join("encode.toml"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::write(profile.join("film.mkv"), b"fake").unwrap();
+
+        assert!(scan(&input, &output).unwrap().is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Configuration
 
-Every profile folder in `input/` holds an `encode.toml`. Only `encoder` is required. Unknown keys are rejected.
+Every profile folder in `input/` holds an `encode.toml`. `encoder` is required unless the video is copied. Unknown keys are rejected.
 
 ## `encoder`
 
@@ -57,6 +57,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Language tags keep their region and script, such as `pt-BR` or `zh-Hant`.
 - Re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
 - Copied Blu-ray LPCM is stored as PCM, copied LATM AAC from DVB-T2 as plain AAC.
+- Copied audio that Matroska has no codec ID for is stored as PCM.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
 - A track that changes its channel layout midway is encoded in its widest layout.
 - A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.

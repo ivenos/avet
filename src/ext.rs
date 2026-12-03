@@ -307,6 +307,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_executable_file_counts_as_a_tool() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        let tool = dir.path().join("tool");
+        std::fs::write(&plain, b"").unwrap();
+        std::fs::write(&tool, b"").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(is_executable(&tool));
+        assert!(!is_executable(&plain));
+        assert!(!is_executable(dir.path()));
+        assert!(!is_executable(&dir.path().join("missing")));
+    }
+
+    #[test]
     fn a_tool_that_overruns_is_killed_and_retried_later() {
         let t0 = Instant::now();
         let err = output_with_timeout(Command::new("sleep").arg("30"), 1, "sleep").unwrap_err();
