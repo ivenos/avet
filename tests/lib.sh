@@ -33,9 +33,9 @@ _TOOLS=$(docker run -d --rm --label "avet-test-tools=${AVET_TEST_RUN:-$$}" \
     --user "$(id -u):$(id -g)" \
     -v "${_TMP_ROOT}:${_TMP_ROOT}" \
     --entrypoint sleep "$TEST_IMAGE" infinity) || {
-    printf "ERROR: could not start the tools container from %s\n" "$TEST_IMAGE" >&2
-    exit 2
-}
+        printf "ERROR: could not start the tools container from %s\n" "$TEST_IMAGE" >&2
+        exit 2
+    }
 
 tool() { docker exec "$_TOOLS" "$@"; }
 ffmpeg() { tool ffmpeg "$@"; }
