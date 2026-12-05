@@ -115,6 +115,27 @@ run_avet "$I" "$O" "$O/test.mkv" 300 || fail "reaching order: no output"
 assert_av_sync "$O/test.mkv" "$E/order.mkv" 0
 assert_reaching_cues order
 
+# the same for cues that start after the sound or lead the picture by less than a second
+E="$WORKDIR/862"
+mkdir -p "$E"
+printf '1\n00:00:03,500 --> 00:00:03,900\nBetween.\n\n2\n00:00:04,500 --> 00:00:06,000\nReaches.\n\n3\n00:00:07,000 --> 00:00:07,500\nInside.\n\n' >"$E/after_sound.srt"
+mkvmerge -q -o "$E/after_sound.mkv" --sync 0:5000 --sync 1:3000 "$FIXTURES_DIR/gop_h264.mkv" "$E/after_sound.srt"
+printf '1\n00:00:04,500 --> 00:00:06,000\nReaches.\n\n2\n00:00:07,000 --> 00:00:07,500\nInside.\n\n' >"$E/lead.srt"
+mkvmerge -q -o "$E/lead.mkv" --sync 0:5000 --sync 1:5000 "$FIXTURES_DIR/gop_h264.mkv" "$E/lead.srt"
+for source in after_sound.mkv lead.mkv; do
+    for mode in copy encode; do
+        I="$E/$source.$mode/in"
+        O="$E/$source.$mode/out"
+        mkdir -p "$I/p" "$O"
+        cp "$E/$source" "$I/p/test.mkv"
+        if [ "$mode" = copy ]; then profile='[avet]\nvideo = "copy"\n'; else profile=$ENCODE; fi
+        printf '%b' "$profile" >"$I/p/encode.toml"
+        run_avet "$I" "$O" "$O/test.mkv" 300 || fail "reaching $source $mode: no output"
+        assert_av_sync "$O/test.mkv" "$E/$source" 0
+        assert_reaching_cues "$source $mode"
+    done
+done
+
 # a transport stream with two programs brings the sound and subtitles of the first video's program
 P="$WORKDIR/861"
 mkdir -p "$P"

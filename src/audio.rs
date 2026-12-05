@@ -1055,12 +1055,13 @@ pub fn plan(source_file: &Path, config: &AudioConfig, stem: &str) -> Result<Audi
             left_out.push(t);
         }
     }
-    if kept.is_empty() && !left_out.is_empty() {
+    if whitelist_matched_none(kept.iter().map(|t| t.language.as_deref()), left_out.len()) {
         tracing::warn!(
             "[{stem}] the language whitelist {:?} matched none of the audio tracks ({languages}) - all of them are kept",
             config.language_whitelist
         );
-        kept = std::mem::take(&mut left_out);
+        kept.append(&mut left_out);
+        kept.sort_by_key(|t| t.audio_index);
     }
     for t in &left_out {
         tracing::info!(
@@ -1435,6 +1436,9 @@ fn early_cue_filters(
     else {
         return Ok(HashMap::new());
     };
+    let video = probe("v:0")?;
+    let picture = secs(video.streams.first().and_then(|s| s.start_time.as_ref()))
+        .map_or(container, |v| v.max(container));
     let mut early = Vec::new();
     for &(index, _) in subtitles {
         let Some(stream) = tracks.streams.get(index) else {
@@ -1442,7 +1446,7 @@ fn early_cue_filters(
         };
         let codec = stream.codec_name.as_deref().unwrap_or_default();
         if !crate::subtitle::is_text(codec)
-            || !secs(stream.start_time.as_ref()).is_some_and(|start| start < container)
+            || !secs(stream.start_time.as_ref()).is_some_and(|start| start < picture)
         {
             continue;
         }
@@ -1455,7 +1459,7 @@ fn early_cue_filters(
                     "-select_streams",
                     &format!("s:{index}"),
                     "-read_intervals",
-                    &format!("%{container}"),
+                    &format!("%{picture}"),
                     "-show_entries",
                     "packet=pts_time,size",
                     "-of",
@@ -1474,7 +1478,7 @@ fn early_cue_filters(
                 .as_deref()
                 .and_then(|s| s.parse::<u64>().ok())
                 .is_some_and(|size| size >= least)
-                && secs(p.pts_time.as_ref()).is_some_and(|t| t < container)
+                && secs(p.pts_time.as_ref()).is_some_and(|t| t < picture)
         }) {
             early.push(index);
         }
@@ -1482,10 +1486,7 @@ fn early_cue_filters(
     if early.is_empty() {
         return Ok(HashMap::new());
     }
-    let video = probe("v:0")?;
-    let picture = secs(video.streams.first().and_then(|s| s.start_time.as_ref()))
-        .map_or(0.0, |v| (v - container).max(0.0));
-    let filter = cut_early_cues(picture);
+    let filter = cut_early_cues(picture - container);
     Ok(early
         .into_iter()
         .map(|index| (index, filter.clone()))
@@ -1777,6 +1778,20 @@ fn twins<'t, 'a>(
         .collect()
 }
 
+fn whitelist_matched_none<'a>(
+    kept: impl IntoIterator<Item = Option<&'a str>>,
+    left_out: usize,
+) -> bool {
+    left_out > 0
+        && kept.into_iter().all(|language| {
+            language
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .all(|l| l.is_empty() || l.eq_ignore_ascii_case("und"))
+        })
+}
+
 /// Only what mkvmerge read for the same track, which `--language` cannot refuse.
 fn matched_tags(
     ffprobe: &[(Option<&str>, Option<&str>)],
@@ -1955,7 +1970,7 @@ pub fn mux_final(
     }
     // A copied video keeps mkvmerge's timeline, and realign_copied_video moves these with it.
     if from_source && encoded {
-        let shift = source_shift_ms + wrapped_ts_shift_ms(source_file, sources, output_path)?;
+        let shift = source_shift_ms + taken_tracks_shift_ms(source_file, sources, output_path)?;
         if shift != 0 {
             cmd.arg("--sync").arg(format!("-1:{shift}"));
         }
@@ -2229,13 +2244,20 @@ fn cue_lead_ms(container: f64, cues: impl IntoIterator<Item = f64>) -> i64 {
     ((earliest - container) * 1000.0).round() as i64
 }
 
-/// mkvmerge keeps the absolute time of a wrapping MPEG-TS, and the tracks it takes land past the end.
-fn wrapped_ts_shift_ms(source: &Path, sources: &Sources, scratch: &Path) -> Result<i64> {
+/// mkvmerge starts the tracks it takes from an MPEG-TS at its own zero, not ffprobe's container start, and keeps the absolute time of a wrapping one.
+fn taken_tracks_shift_ms(source: &Path, sources: &Sources, scratch: &Path) -> Result<i64> {
     #[derive(Deserialize)]
     struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+        #[serde(default)]
         format: Format,
     }
     #[derive(Deserialize)]
+    struct Stream {
+        start_time: Option<String>,
+    }
+    #[derive(Deserialize, Default)]
     struct Format {
         #[serde(default)]
         format_name: String,
@@ -2274,6 +2296,42 @@ fn wrapped_ts_shift_ms(source: &Path, sources: &Sources, scratch: &Path) -> Resu
     if probe.format.format_name != "mpegts" {
         return Ok(0);
     }
+    let audio_starts = |path: &Path, options: &[&str]| -> Result<Vec<Option<f64>>> {
+        let probe: Probe = crate::ext::ffprobe_json(
+            &[
+                options,
+                STREAMS_ONLY,
+                &[
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a",
+                    "-show_entries",
+                    "stream=start_time",
+                    "-of",
+                    "json",
+                ],
+            ]
+            .concat(),
+            path,
+        )?;
+        Ok(probe
+            .streams
+            .iter()
+            .map(|s| secs(s.start_time.as_deref()))
+            .collect())
+    };
+    let source_first = if sources.source_audio.is_empty() {
+        None
+    } else {
+        let starts =
+            audio_starts(source, sources.probe).context("probe the start of the source tracks")?;
+        sources
+            .source_audio
+            .iter()
+            .filter_map(|(index, _)| starts.get(*index).copied().flatten())
+            .reduce(f64::min)
+    };
 
     let taken = scratch.with_file_name("from_source.mkv");
     let mut cmd = crate::ext::mkvmerge();
@@ -2298,27 +2356,42 @@ fn wrapped_ts_shift_ms(source: &Path, sources: &Sources, scratch: &Path) -> Resu
         let _ = std::fs::remove_file(&taken);
         return Err(e);
     }
-    let packets: Result<Packets> = crate::ext::ffprobe_json(
-        &[
-            "-v",
-            "error",
-            "-read_intervals",
-            "%+#8",
-            "-show_entries",
-            "packet=pts_time",
-            "-of",
-            "json",
-        ],
-        &taken,
-    )
-    .context("probe the first packets mkvmerge takes from the source");
+    let first = if source_first.is_some() {
+        audio_starts(&taken, &[])
+            .context("probe the start of the tracks mkvmerge takes from the source")
+            .map(|starts| starts.into_iter().flatten().reduce(f64::min))
+    } else {
+        crate::ext::ffprobe_json::<Packets>(
+            &[
+                "-v",
+                "error",
+                "-read_intervals",
+                "%+#8",
+                "-show_entries",
+                "packet=pts_time",
+                "-of",
+                "json",
+            ],
+            &taken,
+        )
+        .context("probe the first packets mkvmerge takes from the source")
+        .map(|p| {
+            p.packets
+                .iter()
+                .filter_map(|p| secs(p.pts_time.as_deref()))
+                .reduce(f64::min)
+        })
+    };
     let _ = std::fs::remove_file(&taken);
-    let first = packets?
-        .packets
-        .iter()
-        .filter_map(|p| secs(p.pts_time.as_deref()))
-        .reduce(f64::min);
-    Ok(absolute_time_shift_ms(first, start, duration))
+    let first = first?;
+    Ok(match (source_first, first) {
+        (Some(belongs), Some(taken)) => taken_time_shift_ms(belongs - start, taken),
+        _ => absolute_time_shift_ms(first, start, duration),
+    })
+}
+
+fn taken_time_shift_ms(belongs: f64, taken: f64) -> i64 {
+    ((belongs - taken) * 1000.0).round() as i64
 }
 
 fn absolute_time_shift_ms(first_packet: Option<f64>, start: f64, duration: f64) -> i64 {
@@ -2374,6 +2447,25 @@ mod tests {
         assert_eq!(cue_lead_ms(5.0, [5.0]), 0);
         assert_eq!(cue_lead_ms(5.0, [7.0]), 0);
         assert_eq!(cue_lead_ms(5.0, []), 0);
+    }
+
+    #[test]
+    fn a_whitelist_that_matches_only_untagged_audio_tracks_matches_none() {
+        assert!(whitelist_matched_none([None], 2));
+        assert!(whitelist_matched_none([Some("und"), Some("")], 1));
+        assert!(whitelist_matched_none([], 3));
+        assert!(!whitelist_matched_none([Some("ger"), None], 1));
+        assert!(!whitelist_matched_none([Some("und,ger")], 1));
+        assert!(!whitelist_matched_none([None], 0));
+    }
+
+    #[test]
+    fn a_track_mkvmerge_takes_from_an_mpeg_ts_lands_where_it_starts_after_the_container_start() {
+        assert_eq!(taken_time_shift_ms(31.878667 - 31.4, 0.0), 479);
+        assert_eq!(taken_time_shift_ms(3.462 - 1.858333, 1.645332), -42);
+        assert_eq!(taken_time_shift_ms(0.0, 95379.363018), -95379363);
+        assert_eq!(taken_time_shift_ms(4.461667 - 1.483, 2.978664), 0);
+        assert_eq!(taken_time_shift_ms(0.0, 0.0), 0);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Configuration
 
-Every profile folder in `input/` holds an `encode.toml`. `encoder` is required unless the video is copied. Unknown keys are rejected.
+Every profile folder in `input/` holds an `encode.toml`. Unknown keys are rejected.
 
 ## `encoder`
 
@@ -39,14 +39,14 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Without `dv`, and for other profiles, only the Dolby Vision base layer is kept.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.
-- With `video = "copy"`, a file fails if mkvmerge cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
+- With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
 
 ## `[audio]`
 
 | Key | Default | Values | Description |
 |---|---|---|---|
 | `mode` | `"copy"` | `"copy"`, `"encode"` | Copy or re-encode each track |
-| `codec` | - | ffmpeg encoder, e.g. `"libopus"` | Required for `"encode"` |
+| `codec` | - | [ffmpeg](https://ffmpeg.org) encoder, e.g. `"libopus"` | Required for `"encode"` |
 | `bitrate` | - | `"192k"`, or a table per layout | Required for lossy codecs |
 | `options` | `{}` | table, e.g. `{ compression_level = 12 }` | Extra per-track encoder options |
 | `language_whitelist` | `[]` | ISO 639-2 codes, e.g. `["eng"]` | Keep only these languages. Empty keeps all |
@@ -70,7 +70,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `mode`, `codec`, `bitrate`, `options` | from `[audio]` | as in `[audio]` | Override `[audio]` for these tracks |
 
 - `[audio.lossless]` applies to tracks with a lossless source, `dts` only as DTS-HD MA.
-- `[audio.codec_rules]` applies by source codec as ffprobe names it, and wins over `[audio.lossless]`.
+- `[audio.codec_rules]` applies by source codec as [ffprobe](https://ffmpeg.org/ffprobe.html) names it, and wins over `[audio.lossless]`.
 - A non-empty `options` replaces the one from `[audio]`.
 - FLAC stores floating-point PCM as 24-bit integers.
 
@@ -107,7 +107,7 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 
 ## `[target_quality]`
 
-Replaces the fixed `crf`: avet probes each chunk at a few CRF values and encodes at the highest one that still holds `jod`. CVVDP scores in JOD from 0 to 10, where 10 means no visible difference from the source.
+Replaces the fixed `crf`: avet probes each chunk at a few CRF values and encodes at the highest one that still holds `jod`. [CVVDP](https://codeberg.org/Line-fr/Vship) scores in JOD from 0 to 10, where 10 means no visible difference from the source.
 
 ```toml
 [target_quality]
@@ -124,7 +124,7 @@ jod = 9.5
 | `tolerance` | `0.05` | `0` and up | Stop once a probe is at most this far above `jod` |
 | `probe_preset` | `13` | `0` to `13` | Encoder preset for probes |
 | `max_encoded_percent` | `90` | above `0` | Maximum chunk size, in percent of the source's bytes for that chunk |
-| `max_cambi` | - | `0` and up | Maximum CAMBI of the encode |
+| `max_cambi` | - | `0` and up | Maximum [CAMBI](https://github.com/Netflix/vmaf/blob/master/resource/doc/cambi.md) of the encode |
 | `max_cambi_diff` | - | `0` and up | Maximum CAMBI the encode may add to its input |
 
 - Needs a GPU and `avet.video = "encode"`. Scored against the picture after `avet.scale`.

@@ -243,7 +243,7 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 fn init_logging() {
     use std::io::IsTerminal;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = log_filter(std::env::var("RUST_LOG").ok());
 
     let name_length = std::env::var("LOG_NAME_LENGTH").ok();
     let max = name_length
@@ -259,6 +259,13 @@ fn init_logging() {
     if let Some(v) = name_length.filter(|_| max.is_none()) {
         tracing::warn!("LOG_NAME_LENGTH has invalid value {v:?} - logging full names");
     }
+}
+
+fn log_filter(rust_log: Option<String>) -> EnvFilter {
+    rust_log
+        .filter(|v| v.split(',').any(|d| !d.trim().is_empty()))
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"))
 }
 
 struct ShortNames(Option<usize>);
@@ -365,7 +372,18 @@ fn short_name(message: &str, max: usize) -> Option<String> {
 }
 
 fn env_path(var: &str, default: &str) -> PathBuf {
-    std::env::var_os(var).map_or_else(|| default.into(), PathBuf::from)
+    path_or_default(var, std::env::var_os(var), default)
+}
+
+fn path_or_default(var: &str, value: Option<std::ffi::OsString>, default: &str) -> PathBuf {
+    match value {
+        None => default.into(),
+        Some(v) if v.is_empty() => {
+            tracing::warn!("{var} has invalid value \"\" - using default {default}");
+            default.into()
+        }
+        Some(v) => v.into(),
+    }
 }
 
 fn env_u64(var: &str, default: u64) -> u64 {
@@ -385,15 +403,35 @@ fn ensure_dirs(input_dir: &std::path::Path, output_dir: &std::path::Path) -> Res
     let create = |dir: &std::path::Path| {
         std::fs::create_dir_all(dir).with_context(|| format!("create directory: {}", dir.display()))
     };
-    create(input_dir)?;
-    if resolved(output_dir)?.starts_with(resolved(input_dir)?) {
-        anyhow::bail!(
+    let inside = || {
+        anyhow::anyhow!(
             "OUTPUT_DIR {} is inside INPUT_DIR {}",
             output_dir.display(),
             input_dir.display()
-        );
+        )
+    };
+    create(input_dir)?;
+    if resolved(output_dir)?.starts_with(resolved(input_dir)?) {
+        return Err(inside());
     }
-    create(output_dir)
+    create(output_dir)?;
+    let output =
+        std::fs::metadata(output_dir).with_context(|| format!("read {}", output_dir.display()))?;
+    if holds_dir(input_dir, &output) {
+        return Err(inside());
+    }
+    Ok(())
+}
+
+/// Two bind mounts of one folder differ in path, not in device and inode.
+fn holds_dir(dir: &std::path::Path, target: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).is_ok_and(|m| (m.dev(), m.ino()) == (target.dev(), target.ino()))
+        || std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && holds_dir(&e.path(), target))
 }
 
 fn resolved(path: &std::path::Path) -> Result<PathBuf> {
@@ -459,6 +497,57 @@ mod tests {
         assert!(ensure_dirs(&input, &dir.path().join("link/out")).is_err());
         assert!(ensure_dirs(&input, &input.join("new/../../out")).is_ok());
         assert!(dir.path().join("out").is_dir());
+    }
+
+    #[test]
+    fn the_output_folder_is_found_under_the_input_by_device_and_inode_without_following_links() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let input = dir.path().join("input");
+        let out = input.join("p/out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, dir.path().join("mount")).unwrap();
+        let mounted = std::fs::metadata(dir.path().join("mount")).unwrap();
+        assert!(holds_dir(&input, &mounted));
+        assert!(holds_dir(&input, &std::fs::metadata(&input).unwrap()));
+
+        let other = dir.path().join("output");
+        std::fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, input.join("p/link")).unwrap();
+        assert!(!holds_dir(&input, &std::fs::metadata(&other).unwrap()));
+        assert!(ensure_dirs(&input, &other).is_ok());
+    }
+
+    #[test]
+    fn an_empty_input_or_output_dir_falls_back_to_the_default() {
+        assert_eq!(
+            path_or_default("OUTPUT_DIR", Some("".into()), "./output"),
+            PathBuf::from("./output")
+        );
+        assert_eq!(
+            path_or_default("OUTPUT_DIR", None, "./output"),
+            PathBuf::from("./output")
+        );
+        assert_eq!(
+            path_or_default("INPUT_DIR", Some("/media/in".into()), "./input"),
+            PathBuf::from("/media/in")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_blank_rust_log_logs_at_info() {
+        for blank in ["", " ", ",", " , "] {
+            assert_eq!(
+                log_filter(Some(blank.into())).to_string(),
+                "info",
+                "{blank:?}"
+            );
+        }
+        assert_eq!(log_filter(None).to_string(), "info");
+        assert_eq!(log_filter(Some("debug".into())).to_string(), "debug");
+        assert_eq!(
+            log_filter(Some("avet=trace".into())).to_string(),
+            "avet=trace"
+        );
     }
 
     #[test]

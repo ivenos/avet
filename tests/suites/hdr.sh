@@ -364,6 +364,19 @@ run_avet "$I" "$O" "$O/test.mkv" 120 || fail "HDR10 at 8 bits: no output"
 assert_log_contains "[test] HDR: HDR10 is encoded at bit_depth = 8, which shows banding"
 assert_video_pix_fmt "$O/test.mkv" "yuv420p"
 
+# Two HDR10+ recordings joined into one MPEG-TS, the second one's times starting over
+I="$WORKDIR/24/in"
+O="$WORKDIR/24/out"
+mkdir -p "$I/p" "$O"
+ffmpeg -nostdin -y -hide_banner -loglevel error -i "$FIXTURES_DIR/hdr10plus_gop.mkv" -c copy -f mpegts "$WORKDIR/24/part.ts"
+cat "$WORKDIR/24/part.ts" "$WORKDIR/24/part.ts" >"$WORKDIR/24/joined.ts"
+cp "$WORKDIR/24/joined.ts" "$I/p/test.ts"
+printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n' >"$I/p/encode.toml"
+run_avet "$I" "$O" "$O/test.mkv" 120 || fail "joined HDR10+ recordings: no output"
+assert_log_contains "working from a Matroska copy of the video"
+assert_video_frames "$O/test.mkv" 400
+assert_hdr10plus_matches "$O/test.mkv" "$WORKDIR/24/joined.ts"
+
 # Dolby Vision in a second video stream, as on a UHD Blu-ray: the base layer alone, and the log says so
 LAYERS="$WORKDIR/400/layers.mkv"
 mkdir -p "$WORKDIR/400"

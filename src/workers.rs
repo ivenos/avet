@@ -53,7 +53,7 @@ fn split(cpu_cores: usize, ram_gb: f64, megapixels: f64, threads_per_worker: usi
 
 fn available_ram_gib() -> f64 {
     let host = meminfo_available_gib().unwrap_or(1.0);
-    match cgroup_available_gib() {
+    match cgroup_available_gib(Path::new("/sys/fs/cgroup"), &own_cgroup_paths()) {
         Some(limit) => host.min(limit),
         None => host,
     }
@@ -71,16 +71,14 @@ fn meminfo_available_gib() -> Option<f64> {
 
 /// /proc/meminfo reports host RAM inside a container, and the limit can sit on any
 /// ancestor rather than the mount root, so every level is read and the tightest wins.
-fn cgroup_available_gib() -> Option<f64> {
-    let own = own_cgroup_paths();
-
-    let v2 = cgroup_dirs("/sys/fs/cgroup", own.get("").map(String::as_str))
+fn cgroup_available_gib(
+    root: &Path,
+    own: &std::collections::HashMap<String, String>,
+) -> Option<f64> {
+    let v2 = cgroup_dirs(root, own.get("").map(String::as_str))
         .filter_map(|dir| headroom(&dir.join("memory.max"), &dir.join("memory.current")));
-    let v1 = cgroup_dirs(
-        "/sys/fs/cgroup/memory",
-        own.get("memory").map(String::as_str),
-    )
-    .filter_map(|dir| {
+    let v1_root = root.join("memory");
+    let v1 = cgroup_dirs(&v1_root, own.get("memory").map(String::as_str)).filter_map(|dir| {
         headroom(
             &dir.join("memory.limit_in_bytes"),
             &dir.join("memory.usage_in_bytes"),
@@ -108,8 +106,8 @@ fn parse_cgroup_paths(text: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// The cgroup directory for `rel` under `root`, then each ancestor up to `root` itself.
-fn cgroup_dirs(root: &str, rel: Option<&str>) -> impl Iterator<Item = PathBuf> {
-    let root = PathBuf::from(root);
+fn cgroup_dirs(root: &Path, rel: Option<&str>) -> impl Iterator<Item = PathBuf> {
+    let root = root.to_path_buf();
     let mut dirs = vec![root.clone()];
 
     // The path is absolute inside its hierarchy, so joining it verbatim discards `root`.
@@ -205,12 +203,15 @@ mod tests {
     #[test]
     fn cgroup_lookup_walks_from_the_root_down_to_the_process_own_group() {
         // Docker's default namespace maps the process to "/".
-        let dirs: Vec<_> = cgroup_dirs("/sys/fs/cgroup", Some("/")).collect();
+        let dirs: Vec<_> = cgroup_dirs(Path::new("/sys/fs/cgroup"), Some("/")).collect();
         assert_eq!(dirs, vec![PathBuf::from("/sys/fs/cgroup")]);
 
         // A systemd unit or a k8s pod carries the limit on an ancestor.
-        let dirs: Vec<_> =
-            cgroup_dirs("/sys/fs/cgroup", Some("/system.slice/avet.service")).collect();
+        let dirs: Vec<_> = cgroup_dirs(
+            Path::new("/sys/fs/cgroup"),
+            Some("/system.slice/avet.service"),
+        )
+        .collect();
         assert_eq!(
             dirs,
             vec![
@@ -220,8 +221,60 @@ mod tests {
             ]
         );
 
-        let dirs: Vec<_> = cgroup_dirs("/sys/fs/cgroup", None).collect();
+        let dirs: Vec<_> = cgroup_dirs(Path::new("/sys/fs/cgroup"), None).collect();
         assert_eq!(dirs, vec![PathBuf::from("/sys/fs/cgroup")]);
+    }
+
+    #[test]
+    fn the_tightest_cgroup_limit_less_its_reclaimable_page_cache_is_the_available_ram() {
+        const GIB: u64 = 1 << 30;
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        let write = |rel: &str, text: String| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let own = |v2: &str, v1: &str| parse_cgroup_paths(&format!("0::{v2}\n4:memory:{v1}\n"));
+
+        assert_eq!(cgroup_available_gib(root, &own("/", "/")), None);
+
+        write("memory.max", "max\n".into());
+        assert_eq!(cgroup_available_gib(root, &own("/", "/")), None);
+        write(
+            "memory/memory.limit_in_bytes",
+            "9223372036854771712\n".into(),
+        );
+        assert!(cgroup_available_gib(root, &own("/", "/")).is_none_or(|gib| gib > 1e9));
+
+        write("a/memory.max", format!("{}\n", 8 * GIB));
+        write("a/memory.current", format!("{}\n", 3 * GIB));
+        write(
+            "a/memory.stat",
+            format!("anon {GIB}\ninactive_file {}\n", 2 * GIB),
+        );
+        assert_eq!(cgroup_available_gib(root, &own("/a", "/")), Some(7.0));
+
+        write("a/b/memory.max", format!("{}\n", 5 * GIB));
+        write("a/b/memory.current", format!("{}\n", 2 * GIB));
+        assert_eq!(cgroup_available_gib(root, &own("/a/b", "/")), Some(3.0));
+
+        write(
+            "memory/docker/memory.limit_in_bytes",
+            format!("{}\n", 4 * GIB),
+        );
+        write(
+            "memory/docker/memory.usage_in_bytes",
+            format!("{}\n", 3 * GIB),
+        );
+        write(
+            "memory/docker/memory.stat",
+            format!("total_inactive_file {GIB}\n"),
+        );
+        assert_eq!(
+            cgroup_available_gib(root, &own("/a/b", "/docker")),
+            Some(2.0)
+        );
     }
 
     #[test]

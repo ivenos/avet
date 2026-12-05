@@ -56,9 +56,15 @@ fn sibling_of_exe(file_name: &str) -> Option<PathBuf> {
 
 pub fn spawn(cmd: &mut Command, what: &str) -> Result<Child> {
     note_disk_full_args(cmd);
-    cmd.spawn()
-        .with_context(|| format!("start {what}"))
-        .context(crate::job::Transient)
+    match cmd.spawn() {
+        Ok(child) => Ok(child),
+        Err(e) if e.kind() == std::io::ErrorKind::ArgumentListTooLong => {
+            Err(e).with_context(|| format!("start {what}"))
+        }
+        Err(e) => Err(e)
+            .with_context(|| format!("start {what}"))
+            .context(crate::job::Transient),
+    }
 }
 
 pub fn output_with_timeout(cmd: &mut Command, secs: u64, what: &str) -> Result<Output> {
@@ -320,6 +326,23 @@ mod tests {
         assert!(!is_executable(&plain));
         assert!(!is_executable(dir.path()));
         assert!(!is_executable(&dir.path().join("missing")));
+    }
+
+    #[test]
+    fn an_argument_too_long_to_start_a_tool_fails_for_good_and_a_missing_tool_is_retried() {
+        let long = "T".repeat(200 * 1024);
+        let err = spawn(Command::new("true").arg(&long), "true").unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::job::Transient>().is_none(),
+            "got: {err:#}"
+        );
+        assert!(format!("{err:#}").contains("start true"), "got: {err:#}");
+
+        let err = spawn(&mut Command::new("/nonexistent/avet-tool"), "tool").unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::job::Transient>().is_some(),
+            "got: {err:#}"
+        );
     }
 
     #[test]

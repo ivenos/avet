@@ -42,6 +42,22 @@ assert_log_contains "interlaced, top field first"
 assert_stream_value "$O/test.mkv" v:0 stream=width,height "320 174"
 assert_frames_match "$O/test.mkv" "$WORKDIR/interlaced_pixcrop.mkv" "crop=320:174:0:2,bwdif=mode=send_frame:parity=tff:deint=all"
 
+# interlaced 4:2:2 has no subsampled chroma rows to keep in field order, so its crop starts on the bars' last row
+I="$WORKDIR/interlaced_422_crop/in"
+O="$WORKDIR/interlaced_422_crop/out"
+mkdir -p "$I/p" "$O"
+ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi \
+    -i "nullsrc=size=320x204:rate=50,geq=lum=128+60*sin(X/9+N*1.7)+50*cos(Y/7-N*1.1):cb=128+60*sin(X/40+Y/90+N*0.05):cr=128+60*cos(Y/30-X/70-N*0.04),format=yuv422p10le" \
+    -frames:v 100 -vf "pad=320:240:0:18:black,tinterlace=mode=interleave_top,setfield=tff" \
+    -c:v prores_ks -profile:v 2 -flags +ildct+ilme "$WORKDIR/interlaced_422_crop.mov"
+cp "$WORKDIR/interlaced_422_crop.mov" "$I/p/test.mov"
+printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n[avet]\ncrop = true\n' >"$I/p/encode.toml"
+run_avet "$I" "$O" "$O/test.mkv" 180 || fail "interlaced_422_crop: no output"
+assert_log_contains "auto-crop: detected crop=320:204:0:18"
+assert_log_contains "interlaced, top field first"
+assert_stream_value "$O/test.mkv" v:0 stream=width,height "320 204"
+assert_frames_match "$O/test.mkv" "$WORKDIR/interlaced_422_crop.mov" "crop=320:204:0:18,format=yuv422p10le,bwdif=mode=send_frame:parity=tff:deint=all"
+
 # crop, then scale what is left
 encode crop_scale pattern_bars.mkv 'crop = true\nscale = 138'
 # Downscaled chroma planes cost a few dB, still twice what a shifted frame reaches.

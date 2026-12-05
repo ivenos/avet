@@ -90,6 +90,13 @@ JOD=$(printf '%s\n' "$RUN_LOGS" | grep -o 'lowest JOD [0-9.]*' | tail -n 1 | cut
 awk -v jod="${JOD:-0}" 'BEGIN { exit !(jod >= 8.5) }' || fail "mirrored: the finished chunk scored JOD '$JOD'"
 [ -z "$(find "$O/.avet_test" -maxdepth 1 \( -name 'probe_*' -o -name 'cvvdp_*' -o -name 'cambi_*' -o -name 'reference_*' \))" ] || fail "mirrored: probe files were left behind"
 
+# a full-range picture stays full range in the reference
+search full_range "$FIXTURES_DIR/color_full8.mkv"
+assert_log_contains "chunk 00001 starts near the end of the file"
+assert_log_not_contains "two different pictures"
+JOD=$(printf '%s\n' "$RUN_LOGS" | grep -o 'lowest JOD [0-9.]*' | tail -n 1 | cut -d ' ' -f 3)
+awk -v jod="${JOD:-0}" 'BEGIN { exit !(jod >= 8.5) }' || fail "full_range: the finished chunk scored JOD '$JOD'"
+
 # an untagged source over 650 rows cropped to fewer: the finished chunk is measured
 $FF -f lavfi -i "testsrc2=size=192x536:rate=24" -frames:v 24 -vf "pad=192:720:0:92:black,format=yuv420p" -c:v ffv1 "$WORKDIR/hd_bars.mkv"
 search crop_hd "$WORKDIR/hd_bars.mkv" '' 'crop = true\n'
@@ -122,6 +129,16 @@ TEST_SOFTWARE_GPU=1 run_avet "$I" "$O" "$O/test.mkv" 900 || fail "size change: n
 assert_log_contains "chunk 00002 has frames of another size"
 assert_video_frames "$O/test.mkv" 170
 assert_file_not_exists "$O/.avet_test/.failed"
+
+# and so is that chunk when it was finished but not yet measured as avet stopped
+sed -i '/"00002"/,/}/{/"measured"/d;s/\("jod": [^,]*\),$/\1/}' "$O/.avet_test/tq.json"
+rm "$O/test.mkv"
+mv "$I/processed/test.ts" "$I/p/test.ts"
+TEST_SOFTWARE_GPU=1 run_avet "$I" "$O" "$O/test.mkv" 600 || fail "size change resumed: no output"
+assert_log_contains "chunk 00002 already done, measuring it"
+assert_log_contains "chunk 00002 has frames of another size"
+assert_log_not_contains "could not measure"
+sed -n '/"00002"/,/}/p' "$O/.avet_test/tq.json" | grep -q '"measured"' || fail "size change resumed: chunk 2 is still not measured"
 
 measured_1() { sed -n '/"00001"/,/}/p' "$O/.avet_test/tq.json" | grep -q '"measured"'; }
 resume() { # NAME SOURCE [AVET_LINES]: avet stops once chunk 1 is done and starts again

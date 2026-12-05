@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::audio;
 use crate::config::{Config, Encoder, TargetQualityConfig, VideoMode};
 use crate::encode::{self, EncodeOptions};
-use crate::ffms2::{self, Crop};
+use crate::ffms2::{self, Crop, PixelSubsampling};
 use crate::hdr::DynamicHdr;
 use crate::resume::{CrfCache, DoneFile, SceneEntry, TempDir};
 use crate::scanner::Job;
@@ -196,6 +196,7 @@ fn run_encode(
         tracing::info!("[{stem}] {note}");
     }
     let video_info = video_source.info.clone();
+    let subsampling = video_source.decoded.subsampling;
     drop(video_source);
 
     let threads_per_worker = config
@@ -296,7 +297,7 @@ fn run_encode(
 
     let hdr10plus_frames = if dynamic_hdr.hdr10plus && hevc_source {
         tracing::info!("[{stem}] HDR10+: reading it from the bitstream");
-        match crate::hevc::hdr10plus_frames(&job.source_file, &temp.hdr10plus_path) {
+        match crate::hevc::hdr10plus_frames(&video_file, &temp.hdr10plus_path) {
             Ok(frames) if frames.len() == video_info.num_frames as usize => Some(frames),
             Ok(frames) => {
                 tracing::warn!(
@@ -359,6 +360,7 @@ fn run_encode(
         crop_str.as_deref(),
         config.avet.scale,
         deinterlace,
+        subsampling,
         stem,
     );
 
@@ -388,6 +390,7 @@ fn run_encode(
             None
         };
 
+    let (encoder_fps_num, encoder_fps_den) = reduced_rate(fps_num, fps_den * fps_divisor);
     let encode_opts = EncodeOptions {
         hdr_args,
         keyint: auto_keyint,
@@ -396,8 +399,8 @@ fn run_encode(
         deinterlace,
         mirror: video_info.orientation.mirror,
         chroma_loc: Some(hdr.chroma_loc()),
-        fps_num,
-        fps_den: fps_den * fps_divisor,
+        fps_num: encoder_fps_num,
+        fps_den: encoder_fps_den,
         target_bit_depth: config.avet.bit_depth,
         dynamic_hdr,
         hdr10plus_frames,
@@ -406,16 +409,9 @@ fn run_encode(
 
     let merged_args = encode::merged_encoder_args(config, &encode_opts);
 
-    // So a resumed encode never mixes chunks from different settings. The crf is left out
-    // under target_quality: there it only seeds the probe search and never reaches a chunk.
-    let fingerprint_args: Vec<String> = if config.target_quality.is_some() {
-        without_arg(&merged_args, "--crf")
-    } else {
-        merged_args.clone()
-    };
     let fingerprint = profile_fingerprint(
         config.encoder,
-        &fingerprint_args,
+        &fingerprint_args(config, &merged_args),
         &encode_opts,
         &config.scene_detection,
         config.target_quality.as_ref(),
@@ -931,14 +927,25 @@ fn times_restart(packet_times_s: &[f64], frame_ms: f64) -> bool {
 
 /// FFMS2 seeks by the index's key frames and times, which packed B-frames and repeated times make wrong.
 fn reads_linearly(source: &SourceVideo, timestamps_ms: &[f64], packets: &[TsPacket]) -> bool {
-    match source.container.as_str() {
-        "avi" => source.codec == "mpeg4" && source.has_b_frames > 0,
-        // Matroska stores milliseconds, so a copy makes times this close equal.
-        "mpegts" => {
-            !opens_on_undecodable_frames(packets)
-                && timestamps_ms.windows(2).any(|w| (w[1] - w[0]).abs() < 1.0)
-        }
-        _ => false,
+    if source.codec == "mpeg4" && source.has_b_frames > 0 {
+        return true;
+    }
+    // Matroska stores milliseconds, so a copy makes times this close equal.
+    source.container == "mpegts"
+        && !opens_on_undecodable_frames(packets)
+        && timestamps_ms.windows(2).any(|w| (w[1] - w[0]).abs() < 1.0)
+}
+
+/// ffmpeg writes a reduced frame rate into the Y4M it hands the encoder.
+fn reduced_rate(num: u32, den: u32) -> (u32, u32) {
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    if a == 0 {
+        (num, den)
+    } else {
+        (num / a, den / a)
     }
 }
 
@@ -1377,6 +1384,11 @@ fn realign_copied_video(
     // Can be negative: frames an MP4 edit list skips still play from the copied stream.
     let expected = first - source_start;
     let lead = (-expected).max(0.0);
+    // mkvmerge drops what comes before a recording's first key frame; of MPEG-2 it drops some frames and retimes the rest.
+    let (expected, actual) = match (first_key_frame(source)?, first_key_frame(&temp.mux_path)?) {
+        (Some((key, false)), Some((muxed_key, _))) => (key - source_start, muxed_key),
+        _ => (expected, actual),
+    };
     let video_ms = ((expected + lead - actual) * 1000.0).round() as i64;
     let others_ms = (lead * 1000.0).round() as i64;
     if video_ms.abs() <= 1 && others_ms == 0 {
@@ -1462,6 +1474,46 @@ fn first_video_pts(path: &Path) -> Result<Option<f64>> {
     } else {
         Ok(earliest(|p| p.dts_time.as_ref()))
     }
+}
+
+/// The time of the first key frame, and whether the video starts on it.
+fn first_key_frame(path: &Path) -> Result<Option<(f64, bool)>> {
+    #[derive(serde::Deserialize)]
+    struct Packets {
+        #[serde(default)]
+        packets: Vec<Packet>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Packet {
+        pts_time: Option<String>,
+        #[serde(default)]
+        flags: String,
+    }
+
+    let probe: Packets = crate::ext::ffprobe_json(
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-read_intervals",
+            "%+#1000",
+            "-show_entries",
+            "packet=pts_time,flags",
+            "-of",
+            "json",
+        ],
+        path,
+    )
+    .context("probe the first key frame")?;
+    let key = |p: &Packet| p.flags.starts_with('K');
+    let starts_on_key = probe.packets.first().is_some_and(key);
+    Ok(probe
+        .packets
+        .iter()
+        .find(|p| key(p))
+        .and_then(|p| p.pts_time.as_deref()?.parse::<f64>().ok())
+        .map(|t| (t, starts_on_key)))
 }
 
 fn track_types(path: &Path) -> Result<Vec<String>> {
@@ -1704,7 +1756,7 @@ fn measure_finished(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         w.stem,
         scene.padded_index()
     );
-    let reference = target_quality::Reference::write(&ctx, scene)?;
+    let reference = target_quality::Reference::for_finished(&ctx, scene)?;
     record_measured(
         w,
         &ctx,
@@ -2076,9 +2128,17 @@ fn run_copy(
     );
     // mkvmerge times the B-frames of an AVI no better than FFMS2 orders them.
     let video_file = frame_accurate_source(&job.source_file, temp, stem)?;
+    let video_tracks = if source_video.container == "mpegts" {
+        first_program_video_tracks(&video_file, audio_plan.probe(), stem)?
+    } else {
+        None
+    };
     let video = MuxVideo {
         path: &video_file,
-        args: Vec::new(),
+        args: video_tracks.map_or_else(Vec::new, |ids| {
+            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+            vec!["--video-tracks".to_string(), ids.join(",")]
+        }),
         timestamps: None,
         source_shift_ms,
         chapter_shift_ms,
@@ -2096,6 +2156,103 @@ fn run_copy(
         started,
         &[],
     )
+}
+
+/// mkvmerge's IDs of the video tracks in the first video's program, when another program has video too.
+fn first_program_video_tracks(
+    source: &Path,
+    options: &[&str],
+    stem: &str,
+) -> Result<Option<Vec<u64>>> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        programs: Vec<Program>,
+        #[serde(default)]
+        streams: Vec<Stream>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Program {
+        #[serde(default)]
+        streams: Vec<Member>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Member {
+        index: usize,
+    }
+    #[derive(serde::Deserialize)]
+    struct Stream {
+        index: usize,
+        #[serde(default)]
+        codec_type: String,
+        id: Option<String>,
+    }
+
+    let probe: Probe = match crate::ext::ffprobe_json(
+        &[
+            options,
+            audio::STREAMS_ONLY,
+            &[
+                "-v",
+                "error",
+                "-show_entries",
+                "program_stream=index:stream=index,codec_type,id",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
+        source,
+    )
+    .context("probe the programs")
+    {
+        Ok(probe) => probe,
+        Err(e) if is_transient(&e) => return Err(e),
+        Err(e) => {
+            tracing::warn!("[{stem}] keeping the video of every program: {e:#}");
+            return Ok(None);
+        }
+    };
+    let videos: Vec<&Stream> = probe
+        .streams
+        .iter()
+        .filter(|s| s.codec_type == "video")
+        .collect();
+    let Some(first) = videos.first() else {
+        return Ok(None);
+    };
+    let own: Vec<usize> = probe
+        .programs
+        .iter()
+        .filter(|p| p.streams.iter().any(|m| m.index == first.index))
+        .flat_map(|p| p.streams.iter().map(|m| m.index))
+        .collect();
+    if own.is_empty() || videos.iter().all(|s| own.contains(&s.index)) {
+        return Ok(None);
+    }
+    let tracks = crate::subtitle::identify(source, "video", options)?;
+    let mut ids = Vec::new();
+    for (n, video) in videos.iter().enumerate() {
+        if !own.contains(&video.index) {
+            continue;
+        }
+        match crate::subtitle::same_track(
+            &tracks,
+            |t| t.number,
+            n,
+            video.id.as_deref(),
+            videos.len(),
+        )[..]
+        {
+            [track] => ids.push(track.id),
+            _ => return Ok(None),
+        }
+    }
+    tracing::info!(
+        "[{stem}] {} video track(s) of another program of the transport stream left out",
+        videos.len() - ids.len()
+    );
+    Ok(Some(ids))
 }
 
 fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
@@ -2147,6 +2304,7 @@ fn compute_output_params(
     crop_str: Option<&str>,
     target_height: Option<u32>,
     deinterlace: Option<crate::interlace::FieldOrder>,
+    subsampling: PixelSubsampling,
     stem: &str,
 ) -> (Option<(u32, u32)>, Option<Crop>, Option<String>) {
     // Once, here: Y4M writer, detection filter and FFVship all read this rectangle.
@@ -2185,11 +2343,15 @@ fn compute_output_params(
 
     // Interlaced 4:2:0 alternates fields by chroma row, so a crop from row 2 would swap them.
     let src_crop = match (src_crop, deinterlace) {
-        (Some(c), Some(_)) if c.y % 4 == 2 && c.h > 2 => Some(Crop {
-            y: c.y + 2,
-            h: c.h - 2,
-            ..c
-        }),
+        (Some(c), Some(_))
+            if subsampling == PixelSubsampling::Yuv420 && c.y % 4 == 2 && c.h > 2 =>
+        {
+            Some(Crop {
+                y: c.y + 2,
+                h: c.h - 2,
+                ..c
+            })
+        }
         (c, _) => c,
     };
 
@@ -2230,6 +2392,18 @@ fn build_scene_vf(
 
 fn round_down_even(v: u32) -> u32 {
     v & !1
+}
+
+/// The crf under target_quality only seeds the probe search, and avet adds `--lp` on a single CPU.
+fn fingerprint_args(config: &Config, merged_args: &[String]) -> Vec<String> {
+    let mut args = merged_args.to_vec();
+    if config.target_quality.is_some() {
+        args = without_arg(&args, "--crf");
+    }
+    if !config.encoder_params.contains_key("lp") {
+        args = without_arg(&args, "--lp");
+    }
+    args
 }
 
 /// The args without one `--flag value` pair.
@@ -2857,6 +3031,69 @@ mod tests {
         let mut o = opts();
         o.linear_decode = true;
         assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+
+        let mut o = opts();
+        o.crop = Some(Crop {
+            w: 1920,
+            h: 800,
+            x: 0,
+            y: 140,
+        });
+        assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+
+        let mut o = opts();
+        o.target_bit_depth = Some(10);
+        assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+
+        let mut o = opts();
+        o.deinterlace = Some(crate::interlace::FieldOrder::Tff);
+        assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+    }
+
+    #[test]
+    fn the_lp_avet_adds_on_a_single_cpu_leaves_the_fingerprint_as_it_was() {
+        let strings = |args: &[&str]| args.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let on_one_cpu = strings(&["--crf", "28", "--lp", "1"]);
+
+        let config = Config::from_str_for_test("encoder = \"svt-av1\"\n").unwrap();
+        assert_eq!(
+            fingerprint_args(&config, &on_one_cpu),
+            strings(&["--crf", "28"])
+        );
+
+        let config =
+            Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\nlp = 1\n").unwrap();
+        assert_eq!(fingerprint_args(&config, &on_one_cpu), on_one_cpu);
+    }
+
+    #[test]
+    fn the_encoder_rate_is_a_reduced_fraction() {
+        assert_eq!(reduced_rate(300, 2), (150, 1));
+        assert_eq!(reduced_rate(1000, 4), (250, 1));
+        assert_eq!(reduced_rate(240_000, 2002), (120_000, 1001));
+        assert_eq!(reduced_rate(24_000, 1001), (24_000, 1001));
+        assert_eq!(reduced_rate(25, 1), (25, 1));
+    }
+
+    #[test]
+    fn a_changed_profile_discards_scenes_chunks_and_target_quality_results() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let temp = TempDir::for_video(dir.path(), "film");
+        temp.create_dirs().unwrap();
+        invalidate_stale_cache(&temp, "old", "t").unwrap();
+        let chunk = temp.chunks_dir.join("00001.ivf");
+        for path in [&temp.scenes_path, &temp.done_path, &temp.tq_path, &chunk] {
+            std::fs::write(path, "x").unwrap();
+        }
+
+        invalidate_stale_cache(&temp, "old", "t").unwrap();
+        assert!(temp.tq_path.exists());
+        assert!(chunk.exists());
+
+        invalidate_stale_cache(&temp, "new", "t").unwrap();
+        for path in [&temp.scenes_path, &temp.done_path, &temp.tq_path, &chunk] {
+            assert!(!path.exists(), "{} survived", path.display());
+        }
     }
 
     #[test]
@@ -3192,8 +3429,15 @@ mod output_param_tests {
     #[test]
     fn crop_is_normalized_before_anything_downstream_sees_it() {
         // Unrounded, the metric tool and the encoder compared frames a line apart.
-        let (scale, crop, vf) =
-            compute_output_params(1920, 1080, Some("crop=1920:801:0:141"), None, None, "t");
+        let (scale, crop, vf) = compute_output_params(
+            1920,
+            1080,
+            Some("crop=1920:801:0:141"),
+            None,
+            None,
+            PixelSubsampling::Yuv420,
+            "t",
+        );
         let crop = crop.expect("crop should survive normalization");
         assert_eq!((crop.w, crop.h, crop.x, crop.y), (1920, 800, 0, 140));
         assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140"));
@@ -3221,7 +3465,7 @@ mod output_param_tests {
     }
 
     #[test]
-    fn only_mpeg4_avi_with_b_frames_and_transport_streams_with_repeated_times_decode_linearly() {
+    fn only_mpeg4_with_b_frames_and_transport_streams_with_repeated_times_decode_linearly() {
         let source = |container: &str, codec: &str, b_frames: u32| {
             source_video(&format!(
                 r#"{{"streams": [{{"avg_frame_rate": "24/1", "codec_name": "{codec}", "has_b_frames": {b_frames}}}],
@@ -3233,7 +3477,22 @@ mod output_param_tests {
         let clean = ts_packets(&[("0.0", "K__"), ("0.125", "___"), ("0.042", "___")]);
 
         assert!(reads_linearly(&source("avi", "mpeg4", 1), &distinct, &[]));
+        assert!(reads_linearly(
+            &source("matroska,webm", "mpeg4", 1),
+            &distinct,
+            &[]
+        ));
+        assert!(reads_linearly(
+            &source("mov,mp4,m4a,3gp,3g2,mj2", "mpeg4", 1),
+            &distinct,
+            &[]
+        ));
         assert!(!reads_linearly(&source("avi", "mpeg4", 0), &distinct, &[]));
+        assert!(!reads_linearly(
+            &source("matroska,webm", "mpeg4", 0),
+            &distinct,
+            &[]
+        ));
         assert!(!reads_linearly(&source("avi", "h264", 2), &distinct, &[]));
         assert!(reads_linearly(
             &source("mpegts", "h264", 2),
@@ -3439,7 +3698,8 @@ mod output_param_tests {
 
     #[test]
     fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
-        let (scale, crop, vf) = compute_output_params(321, 181, None, None, None, "t");
+        let (scale, crop, vf) =
+            compute_output_params(321, 181, None, None, None, PixelSubsampling::Yuv420, "t");
         assert_eq!(
             crop,
             Some(Crop {
@@ -3453,15 +3713,22 @@ mod output_param_tests {
         assert_eq!(scale, None);
 
         assert_eq!(
-            compute_output_params(320, 180, None, None, None, "t").1,
+            compute_output_params(320, 180, None, None, None, PixelSubsampling::Yuv420, "t").1,
             None
         );
     }
 
     #[test]
     fn crop_larger_than_the_source_is_dropped() {
-        let (_, crop, vf) =
-            compute_output_params(1280, 720, Some("crop=1920:800:0:140"), None, None, "t");
+        let (_, crop, vf) = compute_output_params(
+            1280,
+            720,
+            Some("crop=1920:800:0:140"),
+            None,
+            None,
+            PixelSubsampling::Yuv420,
+            "t",
+        );
         assert_eq!(crop, None);
         assert_eq!(vf, None);
     }
@@ -3474,6 +3741,7 @@ mod output_param_tests {
             Some("crop=1920:800:0:140"),
             Some(400),
             None,
+            PixelSubsampling::Yuv420,
             "t",
         );
         assert_eq!(crop.map(|c| (c.w, c.h)), Some((1920, 800)));
@@ -3481,8 +3749,15 @@ mod output_param_tests {
         assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140,scale=960:400"));
 
         let tff = Some(crate::interlace::FieldOrder::Tff);
-        let (_, _, vf) =
-            compute_output_params(720, 576, Some("crop=704:576:8:0"), Some(288), tff, "t");
+        let (_, _, vf) = compute_output_params(
+            720,
+            576,
+            Some("crop=704:576:8:0"),
+            Some(288),
+            tff,
+            PixelSubsampling::Yuv420,
+            "t",
+        );
         assert_eq!(
             vf.as_deref(),
             Some("crop=704:576:8:0,bwdif=mode=send_frame:parity=tff:deint=all,scale=352:288")
@@ -3499,6 +3774,7 @@ mod output_param_tests {
                 Some(&format!("crop=720:{h}:0:{y}")),
                 None,
                 deinterlace,
+                PixelSubsampling::Yuv420,
                 "t",
             )
             .1
@@ -3508,6 +3784,25 @@ mod output_param_tests {
         assert_eq!(crop(72, 432, tff), Some((72, 432)));
         assert_eq!(crop(70, 436, None), Some((70, 436)));
         assert_eq!(crop(2, 572, tff), Some((4, 570)));
+    }
+
+    #[test]
+    fn an_interlaced_crop_without_vertically_subsampled_chroma_keeps_its_rows() {
+        let tff = Some(crate::interlace::FieldOrder::Tff);
+        for subsampling in [PixelSubsampling::Yuv422, PixelSubsampling::Yuv444] {
+            let crop = compute_output_params(
+                320,
+                240,
+                Some("crop=320:204:0:18"),
+                None,
+                tff,
+                subsampling,
+                "t",
+            )
+            .1
+            .map(|c| (c.y, c.h));
+            assert_eq!(crop, Some((18, 204)), "{subsampling:?}");
+        }
     }
 
     #[test]
@@ -3545,7 +3840,15 @@ mod output_param_tests {
 
     #[test]
     fn scale_above_the_source_height_is_not_an_upscale() {
-        let (scale, _, vf) = compute_output_params(1280, 720, None, Some(1080), None, "t");
+        let (scale, _, vf) = compute_output_params(
+            1280,
+            720,
+            None,
+            Some(1080),
+            None,
+            PixelSubsampling::Yuv420,
+            "t",
+        );
         assert_eq!(scale, None);
         assert_eq!(vf, None);
     }
@@ -3553,24 +3856,60 @@ mod output_param_tests {
     #[test]
     fn a_scale_reaches_the_target_height_exactly() {
         assert_eq!(
-            compute_output_params(3840, 2140, None, Some(1080), None, "t").0,
+            compute_output_params(
+                3840,
+                2140,
+                None,
+                Some(1080),
+                None,
+                PixelSubsampling::Yuv420,
+                "t"
+            )
+            .0,
             Some((1938, 1080))
         );
         assert_eq!(
-            compute_output_params(1920, 804, None, Some(480), None, "t").0,
+            compute_output_params(
+                1920,
+                804,
+                None,
+                Some(480),
+                None,
+                PixelSubsampling::Yuv420,
+                "t"
+            )
+            .0,
             Some((1146, 480))
         );
         assert_eq!(
-            compute_output_params(320, 138, None, Some(88), None, "t").0,
+            compute_output_params(
+                320,
+                138,
+                None,
+                Some(88),
+                None,
+                PixelSubsampling::Yuv420,
+                "t"
+            )
+            .0,
             Some((204, 88))
         );
         assert_eq!(
-            compute_output_params(1920, 1080, None, Some(721), None, "t").0,
+            compute_output_params(
+                1920,
+                1080,
+                None,
+                Some(721),
+                None,
+                PixelSubsampling::Yuv420,
+                "t"
+            )
+            .0,
             Some((1280, 720))
         );
         for h in (66..=4320).step_by(2) {
             assert_eq!(
-                compute_output_params(3840, h, None, Some(64), None, "t")
+                compute_output_params(3840, h, None, Some(64), None, PixelSubsampling::Yuv420, "t")
                     .0
                     .map(|s| s.1),
                 Some(64),

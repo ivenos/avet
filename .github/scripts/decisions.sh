@@ -27,15 +27,20 @@ awk -v readme="$README" -v dir="$DIR" '
         if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2)
         return s
     }
+    BEGIN {
+        for (i = 1; i < ARGC; i++) {
+            if (ARGV[i] == readme) continue
+            base = ARGV[i]
+            sub(/.*\//, "", base)
+            files[base] = ARGV[i]
+            fid[base] = "ADR-" substr(base, 1, 4)
+        }
+    }
     FNR == 1 {
         base = FILENAME
         sub(/.*\//, "", base)
         front = 0
         titled = 0
-        if (FILENAME != readme) {
-            files[base] = FILENAME
-            fid[base] = "ADR-" substr(base, 1, 4)
-        }
     }
     FILENAME == readme && /^[ \t]*\|/ {
         row = $0

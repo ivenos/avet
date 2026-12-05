@@ -24,6 +24,20 @@ for fixture in gop_h264.mp4 gop_h264.flv gop_h264.ts gop_mpeg4.avi; do
     assert_av_sync "$O/test.mkv" "$MASTER" 0
 done
 
+# recordings that start mid-GOP stay in sync, whatever mkvmerge drops before the first key frame
+for fixture in gop_h264.ts gop_hevc.ts gop_mpeg2.m2ts; do
+    I="$WORKDIR/306-$fixture/in"
+    O="$WORKDIR/306-$fixture/out"
+    mkdir -p "$I/p" "$O"
+    ffmpeg -y -hide_banner -loglevel error -i "$FIXTURES_DIR/$fixture" -map 0 -c copy -f mpegts "$WORKDIR/306-$fixture/full.ts"
+    pos=$(ffprobe -v error -select_streams v:0 -show_entries packet=pos -of csv=p=0 "$WORKDIR/306-$fixture/full.ts" | sed -n 40p | tr -d ,)
+    tail -c +$((pos / 188 * 188 + 1)) "$WORKDIR/306-$fixture/full.ts" >"$WORKDIR/306-$fixture/recording.ts"
+    cp "$WORKDIR/306-$fixture/recording.ts" "$I/p/test.ts"
+    printf '%b' "$COPY" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "$fixture from mid-GOP: no output"
+    assert_av_sync "$O/test.mkv" "$WORKDIR/306-$fixture/recording.ts" 0
+done
+
 run copy_wrap gop_wrap.m2ts "$COPY"
 assert_frames_identical "$O/test.mkv" "$SRC"
 assert_av_sync "$O/test.mkv" "$FIXTURES_DIR/long.mkv" 0
@@ -84,5 +98,19 @@ run_avet_timed "$I" "$O" 60 "job failed"
 assert_log_contains "mkvmerge could not copy the mjpeg video"
 assert_file_not_exists "$O/test.mkv"
 assert_file_exists "$I/p/test.mp4"
+
+# the video of a transport stream's second program stays out like its sound
+I="$WORKDIR/305/in"
+O="$WORKDIR/305/out"
+mkdir -p "$I/p" "$O"
+ffmpeg -y -hide_banner -loglevel error -i "$FIXTURES_DIR/gop_h264.ts" -map 0:v -map 0:a -map 0:v -map 0:a -c copy \
+    -program title=One:st=0:st=1 -program title=Two:st=2:st=3 -f mpegts "$WORKDIR/305/source.ts" || fail "could not build the two-program fixture"
+cp "$WORKDIR/305/source.ts" "$I/p/test.ts"
+printf '%b' "$COPY" >"$I/p/encode.toml"
+run_avet "$I" "$O" "$O/test.mkv" 120 || fail "two programs: no output"
+videos=$(ffprobe -v error -select_streams v -show_entries stream=index -of csv=p=0 "$O/test.mkv" | wc -l)
+[ "$videos" = 1 ] || fail "two programs: $videos video tracks copied"
+assert_audio_track_count "$O/test.mkv" 1
+assert_frames_identical "$O/test.mkv" "$WORKDIR/305/source.ts"
 
 test_done

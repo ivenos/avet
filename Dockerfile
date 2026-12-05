@@ -61,6 +61,8 @@ RUN git clone --depth 1 --branch ${SVT_AV1_VERSION} \
     cmake --build /svt-av1/build --parallel $(nproc) && \
     cmake --install /svt-av1/build && \
     install -Dm644 -t /licenses/svt-av1 /svt-av1/LICENSE.md /svt-av1/LICENSE-BSD2.md /svt-av1/PATENTS.md && \
+    install -Dm644 /svt-av1/third_party/fastfeat/LICENSE /licenses/svt-av1/LICENSE-fastfeat && \
+    install -Dm644 /svt-av1/third_party/safestringlib/LICENSE /licenses/svt-av1/LICENSE-safestringlib && \
     rm -rf /svt-av1
 
 FROM base AS svt-av1-hdr
@@ -80,6 +82,8 @@ RUN git clone --filter=blob:none --no-checkout \
     cmake --build /svt-av1-hdr/build --parallel $(nproc) && \
     cmake --install /svt-av1-hdr/build && \
     install -Dm644 -t /licenses/svt-av1-hdr /svt-av1-hdr/LICENSE.md /svt-av1-hdr/LICENSE-BSD2.md /svt-av1-hdr/PATENTS.md && \
+    install -Dm644 /svt-av1-hdr/third_party/fastfeat/LICENSE /licenses/svt-av1-hdr/LICENSE-fastfeat && \
+    install -Dm644 /svt-av1-hdr/third_party/safestringlib/LICENSE /licenses/svt-av1-hdr/LICENSE-safestringlib && \
     rm -rf /svt-av1-hdr
 
 # Ubuntu 24.04 ships 6.1, too old for Vship (AVCOL_SPC_YCGCO_RE).

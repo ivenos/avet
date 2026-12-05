@@ -243,6 +243,10 @@ jobs:
           sh .github/scripts/crate-licenses.sh "$LICENSES/avet/crates"
           install -Dm644 -t "$LICENSES/svt-av1"     /tmp/svt-av1/{LICENSE.md,LICENSE-BSD2.md,PATENTS.md}
           install -Dm644 -t "$LICENSES/svt-av1-hdr" /tmp/svt-av1-hdr/{LICENSE.md,LICENSE-BSD2.md,PATENTS.md}
+          install -Dm644 /tmp/svt-av1/third_party/fastfeat/LICENSE          "$LICENSES/svt-av1/LICENSE-fastfeat"
+          install -Dm644 /tmp/svt-av1/third_party/safestringlib/LICENSE     "$LICENSES/svt-av1/LICENSE-safestringlib"
+          install -Dm644 /tmp/svt-av1-hdr/third_party/fastfeat/LICENSE      "$LICENSES/svt-av1-hdr/LICENSE-fastfeat"
+          install -Dm644 /tmp/svt-av1-hdr/third_party/safestringlib/LICENSE "$LICENSES/svt-av1-hdr/LICENSE-safestringlib"
           install -Dm644 -t "$LICENSES/ffmpeg"      /tmp/ffmpeg/{LICENSE.md,COPYING.GPLv2,COPYING.LGPLv2.1}
           install -Dm644 -t "$LICENSES/ffms2"       /tmp/ffms2/COPYING
           install -Dm644 -t "$LICENSES/vship"       /tmp/vship/LICENSE

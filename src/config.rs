@@ -1125,6 +1125,16 @@ mod tests {
     }
 
     #[test]
+    fn extra_split_sec_is_off_below_half_a_frame_and_on_from_half_a_frame() {
+        let cfg = SceneDetectionConfig {
+            extra_split_sec: 1,
+            ..Default::default()
+        };
+        assert_eq!(cfg.effective_extra_split_frames(0.49), None);
+        assert_eq!(cfg.effective_extra_split_frames(0.5), Some(24));
+    }
+
+    #[test]
     fn non_finite_target_quality_values_are_rejected() {
         let bad = |toml: &str| Config::from_str_for_test(toml).unwrap_err().to_string();
         let base = "encoder = \"svt-av1\"\n[target_quality]\njod = 9.5\n";

@@ -53,17 +53,40 @@ A?????) ;;
 *) fail "ffmpeg -encoders: libopus has the flags '$(flags_of "$encoders" libopus)', expected A and five more" ;;
 esac
 
-# ffmpeg and mkvmerge on a full disk
+# ffmpeg, mkvmerge and ffmsindex on a full disk
 tool ffmpeg -nostdin -hide_banner -loglevel error -y -i "$W/src.mkv" -map 0:v:0 -c copy -f matroska /dev/full 2>&1 |
     grep -q 'No space left' || fail "ffmpeg: no 'No space left' on a full disk"
 tool mkvmerge --ui-language en_US -o /dev/full "$W/src.mkv" 2>&1 | grep -q 'No space left' ||
     fail "mkvmerge: no 'No space left' on a full disk"
+tool ffmsindex -f "$W/src.mkv" /dev/full 2>&1 | grep -q 'No space left' ||
+    fail "ffmsindex: no 'No space left' on a full disk"
 
 # ffprobe: a TS stream it has read no packet of has no type until avet probes deeper
 types() { ffprobe -v error "$@" -show_entries stream=index,codec_type -of csv=p=0 "$FIXTURES_DIR/audio_late_latm.ts" | grep , | sort -u | cut -d, -f2 | sort | tr '\n' ' '; }
 [ "$(types)" = "audio unknown video " ] || fail "ffprobe: the late LATM stream has the types '$(types)', expected 'audio unknown video '"
 [ "$(types -analyzeduration 300M -probesize 1G -fflags +nobuffer)" = "audio audio video " ] ||
     fail "ffprobe: the deeper probe gives the types '$(types -analyzeduration 300M -probesize 1G -fflags +nobuffer)', expected 'audio audio video '"
+
+# ffprobe: the packets an MP4 edit list cuts off carry the flag D
+dropped=$(ffprobe -v error -select_streams v:0 -show_entries packet=pts,flags -of json "$FIXTURES_DIR/gop_cut.mp4" | grep -cE '"flags": "[^"]*D')
+[ "$dropped" = 8 ] || fail "ffprobe: $dropped packets of gop_cut.mp4 carry the flag D, expected 8"
+
+# ffprobe: the side data the HDR detection reads, by type, field and form of the value
+DV="$FIXTURES_DIR/dv81_hdr10plus.mkv"
+frame_side=$(ffprobe -v error -select_streams v:0 -read_intervals '%+#1' -show_frames -show_entries frame=side_data_list -of json "$DV")
+stream_side=$(ffprobe -v error -select_streams v:0 -show_entries stream_side_data=dv_profile,dv_bl_signal_compatibility_id -of json "$DV")
+for field in red_x red_y green_x green_y blue_x blue_y white_point_x white_point_y min_luminance max_luminance; do
+    printf '%s\n' "$frame_side" | grep -qE "\"$field\": \"[0-9]+/[0-9]+\"" || fail "ffprobe: no fraction $field in the frame side data"
+done
+for field in max_content max_average vdr_rpu_profile; do
+    printf '%s\n' "$frame_side" | grep -qE "\"$field\": [0-9]+" || fail "ffprobe: no number $field in the frame side data"
+done
+for field in dv_profile dv_bl_signal_compatibility_id; do
+    printf '%s\n' "$stream_side" | grep -qE "\"$field\": [0-9]+" || fail "ffprobe: no number $field in the stream side data"
+done
+for type in hdr10+ dolby; do
+    printf '%s\n' "$frame_side" | grep '"side_data_type": ' | grep -qiF "$type" || fail "ffprobe: no frame side data type that names $type"
+done
 
 # FFVship: the device list and its own verdict on a device
 gpus=$(tool FFVship --list-gpu 2>&1)

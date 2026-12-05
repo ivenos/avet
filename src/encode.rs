@@ -221,8 +221,14 @@ pub fn write_reference(
     opts: &EncodeOptions,
 ) -> Result<()> {
     let mut vs = take_source(source_file, index_file, opts, REFERENCE_READER)?;
+    let encoder_args = merged_encoder_args(config, opts);
     let mut filters = filter_chain(opts, &vs.info.pixel_format);
-    filters.push(reference_tags(&merged_encoder_args(config, opts)));
+    filters.push(reference_tags(&encoder_args));
+    let range = if arg_value(&encoder_args, "--color-range") == Some("1") {
+        "pc"
+    } else {
+        "tv"
+    };
 
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     cmd.args([
@@ -248,6 +254,9 @@ pub fn write_reference(
         "3",
         "-g",
         "1",
+        // Unless the output names a range, ffmpeg converts full-range frames to limited for FFV1.
+        "-color_range",
+        range,
         "-f",
         "matroska",
     ])

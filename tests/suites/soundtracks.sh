@@ -72,6 +72,30 @@ for mode in encode copy; do
     done
 done
 
+# LATM AAC stays with the picture behind a DVB subtitle that leads by less than a second, and across a wrap
+E="$WORKDIR/600"
+mkdir -p "$E"
+ffmpeg -y -hide_banner -loglevel error -itsoffset 1.5 -i "$FIXTURES_DIR/pattern.mkv" -i "$FIXTURES_DIR/subs_bitmap.mkv" \
+    -map 0:v -map 0:a:0 -map 0:a:0 -map 1:s:0 -c:v copy -c:a:0 aac -c:a:1 ac3 -c:s dvbsub \
+    -mpegts_flags latm "$E/sub_lead.ts" || fail "could not build sub_lead.ts"
+# mkvmerge keeps the absolute time of a wrap it finds in the 10 MB it probes.
+ffmpeg -y -hide_banner -loglevel error -copyts -i "$FIXTURES_DIR/long.mkv" -map 0:v -map 0:a -map 0:a \
+    -c:v libx264 -crf 30 -preset ultrafast -c:a:0 aac -c:a:1 ac3 -mpegts_flags latm -output_ts_offset 95378 \
+    "$E/wrap.ts" || fail "could not build wrap.ts"
+for source in sub_lead wrap; do
+    I="$E/$source/in"
+    O="$E/$source/out"
+    mkdir -p "$I/p" "$O"
+    cp "$E/$source.ts" "$I/p/test.ts"
+    printf '%b' "$VIDEO" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 300 || fail "taken $source: no output"
+    assert_log_contains "copy as AAC"
+    assert_audio_codec "$O/test.mkv" 0 aac
+    for i in 0 1; do
+        assert_av_sync "$O/test.mkv" "$E/$source.ts" "$i"
+    done
+done
+
 # a broadcast track that starts after the part ffmpeg probes is kept
 for mode in encode copy; do
     run "late_$mode" audio_late.ts "[avet]\nvideo = \"$mode\"\n"

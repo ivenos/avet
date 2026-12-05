@@ -357,6 +357,31 @@ impl Reference {
         Self::write_file(ctx, scene).map(Some)
     }
 
+    /// For a chunk finished in an earlier run, whose frames nothing has read in this one.
+    pub fn for_finished(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Option<Self>> {
+        if let Some(reference) = Self::write(ctx, scene)? {
+            return Ok(Some(reference));
+        }
+        VideoSource::open(
+            ctx.source,
+            ctx.index,
+            OpenOpts {
+                target_bit_depth: ctx.opts.target_bit_depth,
+                keep_subsampling: false,
+            },
+        )
+        .context("open FFMS2 VideoSource")?
+        .write_y4m_range(
+            &mut std::io::sink(),
+            scene.start_frame,
+            scene.end_frame,
+            None,
+            None,
+        )
+        .with_context(|| format!("read chunk {:05} from the source", scene.index + 1))?;
+        Self::after_resized_read(ctx, scene)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -1147,30 +1172,23 @@ fn measure_cambi(
     let timeout_secs = 1800 + scene.frame_count();
 
     // Not in the temp dir: a share without Unix extensions has no FIFOs.
-    let fifo = std::env::temp_dir().join(format!("avet_{}_cambi_{tag}.y4m", std::process::id()));
+    let fifo = Fifo::create(&std::env::temp_dir(), &format!("cambi_{tag}.y4m"))?;
     let json = ctx.temp_dir.join(format!("cambi_{tag}.json"));
-    let _ = std::fs::remove_file(&fifo);
-    let _cleanup = Cleanup(vec![fifo.clone(), json.clone()]);
+    let _cleanup = Cleanup(vec![json.clone()]);
     create_score_file(&json)?;
-    make_fifo(&fifo)?;
     // O_RDWR on a Linux FIFO never blocks, so neither child hangs opening its end, and
     // dropping it is what lets vmaf see EOF, or the decoder EPIPE, once the other is gone.
     let hold = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(&fifo)
-        .with_context(|| format!("open {}", fifo.display()))?;
+        .open(&fifo.path)
+        .with_context(|| format!("open {}", fifo.path.display()))?;
 
     let mut cmd = std::process::Command::new(external_bin("vmaf"));
     cmd.args(["--reference", "/dev/stdin", "--distorted"])
-        .arg(&fifo)
-        .args(["--no_prediction", "--threads", &ctx.n_threads.to_string()])
-        .args([
-            "--feature",
-            cambi_feature(&ctx.opts.hdr_args),
-            "--json",
-            "--output",
-        ])
+        .arg(&fifo.path)
+        .args(cambi_args(ctx.opts, ctx.n_threads))
+        .arg("--output")
         .arg(&json)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1199,7 +1217,7 @@ fn measure_cambi(
         "-f",
         "yuv4mpegpipe",
     ])
-    .arg(&fifo)
+    .arg(&fifo.path)
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::piped());
@@ -1354,6 +1372,17 @@ fn cambi_feature(hdr_args: &[String]) -> &'static str {
     }
 }
 
+fn cambi_args(opts: &EncodeOptions, n_threads: usize) -> Vec<String> {
+    vec![
+        "--no_prediction".into(),
+        "--threads".into(),
+        n_threads.to_string(),
+        "--feature".into(),
+        cambi_feature(&opts.hdr_args).into(),
+        "--json".into(),
+    ]
+}
+
 fn parse_cambi(raw: &str) -> Result<Cambi> {
     #[derive(serde::Deserialize)]
     struct Root {
@@ -1401,6 +1430,41 @@ fn worst_frames(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let rank = (values.len() as f64 * CAMBI_PERCENTILE / 100.0).ceil() as usize;
     values[rank.clamp(1, values.len()) - 1]
+}
+
+/// A FIFO in a directory only this user can enter, both removed on drop.
+struct Fifo {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl Fifo {
+    /// The directory gets a name nobody can guess, as anyone can take a name in a shared temp dir first.
+    fn create(parent: &Path, name: &str) -> Result<Self> {
+        use std::hash::BuildHasher;
+        use std::os::unix::fs::DirBuilderExt;
+
+        // std seeds RandomState from the OS's random source.
+        let key = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
+        let dir = parent.join(format!("avet_{key:016x}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("create {}", dir.display()))?;
+        let fifo = Fifo {
+            path: dir.join(name),
+            dir,
+        };
+        make_fifo(&fifo.path)?;
+        Ok(fifo)
+    }
+}
+
+impl Drop for Fifo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
 }
 
 fn make_fifo(path: &Path) -> Result<()> {
@@ -2035,6 +2099,45 @@ mod tests {
         assert_eq!(cambi_feature(&args("18")), "cambi=full_ref=true");
         assert_eq!(cambi_feature(&args("1")), "cambi=full_ref=true");
         assert_eq!(cambi_feature(&[]), "cambi=full_ref=true");
+    }
+
+    #[test]
+    fn vmaf_scores_the_cambi_of_a_pq_encode_with_pq_thresholds() {
+        let feature = |transfer: &str| {
+            let opts = EncodeOptions {
+                hdr_args: vec!["--transfer-characteristics".into(), transfer.into()],
+                ..Default::default()
+            };
+            let args = cambi_args(&opts, 4);
+            let at = args.iter().position(|a| a == "--feature").unwrap();
+            args[at + 1].clone()
+        };
+        assert_eq!(feature("16"), "cambi=full_ref=true:eotf=pq");
+        assert_eq!(feature("1"), "cambi=full_ref=true");
+    }
+
+    #[test]
+    fn a_cambi_fifo_opens_in_a_private_directory_whatever_another_user_left_in_the_temp_dir() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        // In a sticky /tmp, remove_file can't take another user's file, nor anyone a non-empty directory.
+        let taken = tmp
+            .path()
+            .join(format!("avet_{}_cambi_00001_30.y4m", std::process::id()));
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("x"), "").unwrap();
+
+        let fifo = Fifo::create(tmp.path(), "cambi_00001_30.y4m").unwrap();
+        let other = Fifo::create(tmp.path(), "cambi_00001_30.y4m").unwrap();
+        let dir = fifo.path.parent().unwrap().to_path_buf();
+        assert_ne!(dir, tmp.path());
+        assert_ne!(dir, other.path.parent().unwrap());
+        let meta = std::fs::metadata(&dir).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert!(std::fs::metadata(&fifo.path).unwrap().file_type().is_fifo());
+        drop(fifo);
+        assert!(!dir.exists());
     }
 
     #[test]

@@ -9,7 +9,7 @@
 <a href="https://hub.docker.com/r/ivenos/avet"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/docker/pulls/ivenos/avet.svg?variant=secondary&amp;mode=dark"><img alt="Docker Pulls" src="https://shieldcn.dev/docker/pulls/ivenos/avet.svg?variant=secondary&amp;mode=light"></picture></a>
 <a href="LICENSE"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/license-GPL_3.0.svg?variant=secondary&amp;mode=dark"><img alt="License" src="https://shieldcn.dev/badge/license-GPL_3.0.svg?variant=secondary&amp;mode=light"></picture></a>
 
-avet watches a folder and automatically turns every video in it into AV1. Audio, subtitles, chapters and HDR are carried over, and each subfolder can have its own settings.
+avet watches a folder and automatically turns every video in it into AV1. Audio, subtitles, chapters and HDR are carried over, and each folder directly inside the watched folder can have its own settings.
 
 </div>
 
@@ -45,7 +45,7 @@ services:
 - `[target_quality]` needs a GPU. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
 - For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
 - `docker compose pull` gets the newest build.
-- `docker compose stop` ends avet after 10 s, or after `stop_grace_period`. The file resumes from its last finished chunk.
+- `docker compose stop` ends avet after 10 s, or after `stop_grace_period`.
 
 ## Usage
 
@@ -53,7 +53,7 @@ services:
 2. Copy videos into it.
 3. avet writes each video to `output/` as MKV and moves the source to `input/processed/`.
 
-Every folder in `input/` with an `encode.toml` is a profile. Folders inside a profile are kept in `output/` and `processed/`.
+Every folder directly in `input/` with an `encode.toml` is a profile. An `encode.toml` in a folder inside a profile is ignored with a warning. Folders inside a profile are kept in `output/` and `processed/`.
 
 ```
 input/

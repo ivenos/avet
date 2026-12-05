@@ -367,10 +367,11 @@ av1_bitstream() { # FILE -> its video as bare OBUs, nothing for another codec
     printf '%s' "$obu"
 }
 
+# Since FFmpeg 9.1 ffprobe fills the color fields the container leaves unset from the bitstream, unless -nofind_stream_info.
 assert_color_value() { # FILE ENTRY EXPECTED
     local file="$1" entry="$2" expected="$3" actual obu
-    actual=$(ffprobe -v quiet -select_streams v:0 -show_entries "stream=$entry" -of default=nw=1:nk=1 "$file" | tr -d '\n')
-    [ "$actual" = "$expected" ] || fail "$entry: expected $expected, got $actual ($file)"
+    actual=$(ffprobe -v quiet -nofind_stream_info -select_streams v:0 -show_entries "stream=$entry" -of default=nw=1:nk=1 "$file" | tr -d '\n')
+    [ "$actual" = "$expected" ] || fail "$entry in the container: expected $expected, got $actual ($file)"
     obu=$(av1_bitstream "$file")
     [ -n "$obu" ] || return 0
     actual=$(ffprobe -v quiet -f obu -show_entries "stream=$entry" -of default=nw=1:nk=1 "$obu" | tr -d '\n')
@@ -972,26 +973,42 @@ assert_dovi_record() {
         fail "Dolby Vision record (profile,compatibility): expected '$expected', got '$actual' ($file)"
 }
 
+HDR_STATIC_FIELDS=red_x,red_y,green_x,green_y,blue_x,blue_y,white_point_x,white_point_y,min_luminance,max_luminance,max_content,max_average
+
+_plain_numbers() {
+    awk -F= 'NF == 2 { split($2, r, "/"); printf "%s %.8f\n", $1, (r[2] + 0 ? r[1] / r[2] : r[1]) }' | sort
+}
+
 # Mastering display and content light level of the first frame, as plain numbers.
 hdr_static() { # FILE [FORMAT]
     ffprobe -v error ${2:+-f "$2"} -select_streams v:0 -read_intervals '%+#1' \
-        -show_entries frame_side_data=red_x,red_y,green_x,green_y,blue_x,blue_y,white_point_x,white_point_y,min_luminance,max_luminance,max_content,max_average \
-        -of default=nw=1 "$1" | awk -F= 'NF == 2 { split($2, r, "/"); printf "%s %.8f\n", $1, (r[2] + 0 ? r[1] / r[2] : r[1]) }' | sort
+        -show_entries "frame_side_data=$HDR_STATIC_FIELDS" -of default=nw=1 "$1" | _plain_numbers
+}
+
+# The same from the container alone.
+hdr_static_container() { # FILE
+    ffprobe -v error -nofind_stream_info -select_streams v:0 \
+        -show_entries "stream_side_data=$HDR_STATIC_FIELDS" -of default=nw=1 "$1" | _plain_numbers
 }
 
 # Chromaticity to 1/65536 and minimum luminance to 1/16384, what AV1 can store;
 # anything coarser is a loss avet caused.
 assert_hdr_static_match() {
-    local obu diff got
+    local obu diff got what
     obu=$(av1_bitstream "$1")
-    for got in "$(_tmp_file hdr_static "$1")" ${obu:+"$(_tmp_file hdr_static "$obu" obu)"}; do
+    for what in frame container ${obu:+bitstream}; do
+        case $what in
+        frame) got=$(_tmp_file hdr_static "$1") ;;
+        container) got=$(_tmp_file hdr_static_container "$1") ;;
+        bitstream) got=$(_tmp_file hdr_static "$obu" obu) ;;
+        esac
         diff=$(paste -d ' ' "$got" "$(_tmp_file hdr_static "$2")" | awk '
             NF != 4 || $1 != $3 { print "fields differ: " $0; exit }
             { d = $2 - $4; if (d < 0) d = -d
               tol = ($1 ~ /_x$|_y$/) ? 1 / 65536 : ($1 == "min_luminance") ? 1 / 16384 : 0.5
               if (d > tol) { printf "%s is %s, the source %s", $1, $2, $4; exit } }')
         [ -z "$diff" ] && [ -n "$(hdr_static "$2")" ] || {
-            fail "HDR static metadata of $1${obu:+ or its AV1 bitstream}: ${diff:-source has none}"
+            fail "HDR static metadata of $1 in the $what: ${diff:-source has none}"
             return
         }
     done

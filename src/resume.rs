@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
-/// Missing or empty reads as the default; the fingerprint would never clear a leftover.
+/// Missing, empty or damaged reads as the default; the fingerprint would never clear a leftover.
 fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path, what: &str) -> Result<T> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -17,7 +17,13 @@ fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path, what: &str) 
         tracing::warn!("{} is empty - starting {what} over", path.display());
         return Ok(T::default());
     }
-    serde_json::from_str(&raw).with_context(|| format!("parse {what}: {}", path.display()))
+    match serde_json::from_str(&raw) {
+        Ok(state) => Ok(state),
+        Err(e) => {
+            tracing::warn!("{} is damaged ({e}) - starting {what} over", path.display());
+            Ok(T::default())
+        }
+    }
 }
 
 /// Temp file + rename, flushed first, or a power loss leaves zero bytes behind.
@@ -1134,9 +1140,31 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
         let done: DoneState = load_json_or_default(&path, "done.json").unwrap();
         assert!(done.chunks.is_empty());
+    }
 
-        // Garbage is a different matter and still has to be reported.
-        std::fs::write(&path, b"{not json").unwrap();
-        assert!(load_json_or_default::<DoneState>(&path, "done.json").is_err());
+    #[test]
+    fn a_damaged_done_json_or_tq_json_starts_its_list_over() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let done_path = dir.path().join("done.json");
+        std::fs::write(
+            &done_path,
+            br#"{"chunks": {"00001": {"frames": 48, "size_by"#,
+        )
+        .unwrap();
+        let done = DoneFile::load_or_create(&done_path).unwrap();
+        assert!(done.state.lock().unwrap().chunks.is_empty());
+        done.mark_done("00001", 48, 1000).unwrap();
+        let reloaded = DoneFile::load_or_create(&done_path).unwrap();
+        assert_eq!(reloaded.state.lock().unwrap().chunks["00001"].frames, 48);
+
+        let tq_path = dir.path().join("tq.json");
+        std::fs::write(&tq_path, b"\0\0garbage").unwrap();
+        let tq = CrfCache::load_or_create(&tq_path).unwrap();
+        assert_eq!(tq.get("00001"), None);
+        tq.insert("00001", 28.25, 9.5).unwrap();
+        assert_eq!(
+            CrfCache::load_or_create(&tq_path).unwrap().get("00001"),
+            Some(28.25)
+        );
     }
 }

@@ -74,28 +74,34 @@ expect_fail "one late frame" assert_frame_times_match "$W/late.mkv" "$SRC"
 
 # sync, packets, stream times, tracks, chapters, attachments
 mkvmerge -q -o "$W/audio40.mkv" --sync 1:40 "$SRC"
+mkvmerge -q -o "$W/audio15.mkv" --sync 1:15 "$SRC"
 mkvmerge -q -o "$W/sub100.mkv" --sync 3:100 "$SRC"
+mkvmerge -q -o "$W/sub3.mkv" --sync 3:3 "$SRC"
 mkvmerge -q -o "$W/chapters50.mkv" --chapter-sync 50 "$SRC"
+mkvmerge -q -o "$W/chapters3.mkv" --chapter-sync 3 "$SRC"
 mkvmerge -q -o "$W/nochapters.mkv" --no-chapters "$SRC"
 mkvmerge -q -o "$W/flag.mkv" --default-track-flag 1:no "$SRC"
 head -c 4096 /dev/zero >"$W/font.ttf"
 mkvmerge -q -o "$W/attachment.mkv" --no-attachments "$SRC" --attachment-mime-type font/ttf --attach-file "$W/font.ttf"
 $FF -i "$SRC" -map 0 -c copy -c:a:0 flac -compression_level 0 "$W/reflac.mkv"
 $FF -i "$SRC" -map 0 -c copy -c:a:0 flac -filter:a:0 volume=0.99 "$W/quieter.mkv"
-need "$W/audio40.mkv" "$W/sub100.mkv" "$W/chapters50.mkv" "$W/nochapters.mkv" "$W/flag.mkv" \
-    "$W/attachment.mkv" "$W/reflac.mkv" "$W/quieter.mkv"
+need "$W/audio40.mkv" "$W/audio15.mkv" "$W/sub100.mkv" "$W/sub3.mkv" "$W/chapters50.mkv" "$W/chapters3.mkv" \
+    "$W/nochapters.mkv" "$W/flag.mkv" "$W/attachment.mkv" "$W/reflac.mkv" "$W/quieter.mkv"
 expect_pass "audio in sync" assert_av_sync "$SRC" "$SRC" 0
 expect_fail "audio 40 ms late" assert_av_sync "$W/audio40.mkv" "$SRC" 0
+expect_fail "audio 15 ms late" assert_av_sync "$W/audio15.mkv" "$SRC" 0
 expect_pass "identical packets" assert_packets_identical "$SRC" a:0 "$SRC" a:0
 expect_fail "re-encoded packets" assert_packets_identical "$W/reflac.mkv" a:0 "$SRC" a:0
 expect_pass "same samples" assert_audio_samples_identical "$W/reflac.mkv" "$SRC" 0
 expect_fail "quieter samples" assert_audio_samples_identical "$W/quieter.mkv" "$SRC" 0
 expect_pass "subtitles on time" assert_stream_times_match "$SRC" s:0 "$SRC" s:0
 expect_fail "subtitles 100 ms late" assert_stream_times_match "$W/sub100.mkv" s:0 "$SRC" s:0
+expect_fail "subtitles 3 ms late" assert_stream_times_match "$W/sub3.mkv" s:0 "$SRC" s:0
 expect_pass "same tracks" assert_tracks_match "$SRC" "$SRC" a
 expect_fail "a lost default flag" assert_tracks_match "$W/flag.mkv" "$SRC" a
 expect_pass "same chapters" assert_chapters_match "$SRC" "$SRC"
 expect_fail "chapters 50 ms late" assert_chapters_match "$W/chapters50.mkv" "$SRC"
+expect_fail "chapters 3 ms late" assert_chapters_match "$W/chapters3.mkv" "$SRC"
 expect_fail "no chapters" assert_chapters_match "$W/nochapters.mkv" "$SRC"
 chapters() { # FILE LAST_TITLE
     printf 'CHAPTER01=00:00:00.000\nCHAPTER01NAME=Opening\nCHAPTER02=00:00:03.500\nCHAPTER02NAME=Middle\nCHAPTER03=00:00:07.250\nCHAPTER03NAME=%s\n' "$2" >"$W/$1.txt"
@@ -143,6 +149,7 @@ expect_pass "the same pictures" assert_frames_identical "$SRC" "$SRC"
 expect_fail "two swapped pictures" assert_frames_identical "$W/swapped.mkv" "$SRC"
 expect_pass "subtitles shown on time" assert_subtitle_events_match "$SRC" s:0 "$SRC" s:0
 expect_fail "subtitles 100 ms late" assert_subtitle_events_match "$W/sub100.mkv" s:0 "$SRC" s:0
+expect_fail "subtitles shown 3 ms late" assert_subtitle_events_match "$W/sub3.mkv" s:0 "$SRC" s:0
 printf '1\n00:00:01,000 --> 00:00:02,500\nFirst line.\n\n2\n00:00:04,000 --> 00:00:06,042\nGarbled line.\n\n' >"$W/garbled.srt"
 mkvmerge -q -o "$W/garbled_subs.mkv" --no-subtitles "$SRC" --language 0:eng "$W/garbled.srt"
 need "$W/garbled_subs.mkv"
@@ -199,18 +206,31 @@ expect_pass "language and flags" assert_track_flags_match "$SRC" "$SRC" a
 expect_fail "a lost default flag" assert_track_flags_match "$W/flag.mkv" "$SRC" a
 
 # HDR static metadata and the dynamic side data
-MD="G(13250,34500)B(7500,3000)R(34000,16000)"
-for wp in 15636,16451 15635,16450; do
+hdr10() { # NAME WHITE_POINT LUMINANCE MAX_CLL, in x265's units of 1/50000 and 0.0001 cd/m2
     $FF -f lavfi -i "color=c=gray:size=64x64:rate=24" -frames:v 2 -pix_fmt yuv420p10le \
         -vf "setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
         -c:v libx265 -x265-params \
-        "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=${MD}WP($wp)L(10000000,5):max-cll=1017,391" \
-        "$W/wp$wp.mkv"
-done
-need "$W/wp15636,16451.mkv" "$W/wp15635,16450.mkv"
+        "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP($2)L($3):max-cll=$4" \
+        "$W/x265_$1.mkv"
+    # ffmpeg's Matroska muxer writes no mastering display for a libx265 encode.
+    set -- "$1" "$(echo "$2" | awk -F, '{ print $1 / 50000 "," $2 / 50000 }')" "$(echo "$3" | awk -F, '{ print $1 / 10000 "," $2 / 10000 }')" "$4"
+    mkvmerge -q -o "$W/$1.mkv" --chromaticity-coordinates 0:0.68,0.32,0.265,0.69,0.15,0.06 --white-colour-coordinates "0:$2" \
+        --max-luminance "0:${3%,*}" --min-luminance "0:${3#*,}" --max-content-light "0:${4%,*}" --max-frame-light "0:${4#*,}" "$W/x265_$1.mkv"
+}
+hdr10 "wp15636,16451" 15636,16451 10000000,5 1017,391
+hdr10 "wp15635,16450" 15635,16450 10000000,5 1017,391
+hdr10 max_luminance 15636,16451 10010000,5 1017,391
+hdr10 min_luminance 15636,16451 10000000,6 1017,391
+hdr10 max_cll 15636,16451 10000000,5 1018,391
+hdr10 max_fall 15636,16451 10000000,5 1017,392
+need "$W/wp15636,16451.mkv" "$W/wp15635,16450.mkv" "$W/max_luminance.mkv" "$W/min_luminance.mkv" "$W/max_cll.mkv" "$W/max_fall.mkv"
 expect_pass "the same mastering display" assert_hdr_static_match "$W/wp15636,16451.mkv" "$W/wp15636,16451.mkv"
 # One unit of x265's 1/50000 grid: exactly what rounding to four decimals costs.
 expect_fail "a white point off by one" assert_hdr_static_match "$W/wp15635,16450.mkv" "$W/wp15636,16451.mkv"
+expect_fail "a peak luminance 1 cd/m2 high" assert_hdr_static_match "$W/max_luminance.mkv" "$W/wp15636,16451.mkv"
+expect_fail "a minimum luminance 0.0001 cd/m2 high" assert_hdr_static_match "$W/min_luminance.mkv" "$W/wp15636,16451.mkv"
+expect_fail "MaxCLL one high" assert_hdr_static_match "$W/max_cll.mkv" "$W/wp15636,16451.mkv"
+expect_fail "MaxFALL one high" assert_hdr_static_match "$W/max_fall.mkv" "$W/wp15636,16451.mkv"
 expect_fail "a source with no metadata" assert_hdr_static_match "$SRC" "$SRC"
 
 DV="$FIXTURES_DIR/dv81_hdr10plus.mkv"
@@ -302,6 +322,19 @@ expect_fail "BT.2020 in Matroska alone" assert_color_primaries "$W/tags_only.mkv
 expect_fail "HDR10 in Matroska alone" assert_hdr_static_match "$W/tags_only.mkv" "$W/wp15636,16451.mkv"
 expect_pass "a color entry by name" assert_color_value "$W/hlg_av1.mkv" color_space bt2020nc
 expect_fail "another value for it" assert_color_value "$W/hlg_av1.mkv" color_space bt709
+$FF -f lavfi -i "$GRAY" -frames:v 4 -pix_fmt yuv420p10le -c:v libsvtav1 -preset 12 \
+    -vf setparams=color_trc=smpte2084:color_primaries=bt2020:colorspace=bt2020nc \
+    -svtav1-params "mastering-display=G(0.265,0.69)B(0.15,0.06)R(0.68,0.32)WP(0.31272,0.32902)L(1000,0.0005):content-light=1017,391" \
+    "$W/hdr10.ivf" 2>/dev/null
+mkvmerge -q -o "$W/bitstream_only.mkv" "$W/hdr10.ivf"
+mkvmerge -q -o "$W/hdr10_av1.mkv" --colour-transfer-characteristics 0:16 --colour-primaries 0:9 \
+    --chromaticity-coordinates 0:0.68,0.32,0.265,0.69,0.15,0.06 --white-colour-coordinates 0:0.31272,0.32902 \
+    --max-luminance 0:1000 --min-luminance 0:0.0005 --max-content-light 0:1017 --max-frame-light 0:391 "$W/hdr10.ivf"
+need "$W/bitstream_only.mkv" "$W/hdr10_av1.mkv"
+expect_pass "PQ in Matroska and the AV1 bitstream" assert_color_transfer "$W/hdr10_av1.mkv" smpte2084
+expect_fail "PQ in the AV1 bitstream alone" assert_color_transfer "$W/bitstream_only.mkv" smpte2084
+expect_pass "HDR10 in Matroska and the AV1 bitstream" assert_hdr_static_match "$W/hdr10_av1.mkv" "$W/wp15636,16451.mkv"
+expect_fail "HDR10 in the AV1 bitstream alone" assert_hdr_static_match "$W/bitstream_only.mkv" "$W/wp15636,16451.mkv"
 # A bitstream that cannot be pulled out is not one that agrees.
 ffmpeg() {
     case " $* " in *" -f obu "*) return 1 ;; esac

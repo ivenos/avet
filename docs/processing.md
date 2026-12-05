@@ -1,10 +1,10 @@
 # Processing
 
 - Only the first video track is encoded, as 4:2:0 at 8 or 10 bits. An odd frame size loses its last column or row.
-- Interlaced video is deinterlaced with bwdif at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and ffmpeg's idet finds its frames combed.
+- Interlaced video is deinterlaced with [bwdif](https://ffmpeg.org/ffmpeg-filters.html#bwdif) at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and [ffmpeg](https://ffmpeg.org)'s idet finds its frames combed.
 - Aspect ratio, rotation and mirroring, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
 - A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker.
-- From a transport stream with several programs, only the sound and subtitles of the first video's program are kept.
+- From a transport stream with several programs, only the video, sound and subtitles of the first video's program are kept.
 - A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
 - A folder without `encode.toml` is skipped, with a warning if it holds videos. A video directly in `input/` is skipped with a warning.
 - An `encode.toml` in a folder inside a profile is ignored with a warning.
