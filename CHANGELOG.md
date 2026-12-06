@@ -35,5 +35,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - First release.
+- SVT-AV1-Essential as a third encoder, with `encoder = "svt-av1-essential"`.
 
 [Unreleased]: https://github.com/ivenos/avet/commits/main

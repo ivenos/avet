@@ -79,6 +79,11 @@
       "automerge": false
     },
     {
+      "description": "avet repeats the defaults that init_ffms2 in Source/App/app_context.c picks from the source.",
+      "matchDepNames": ["SVT-AV1-Essential"],
+      "automerge": false
+    },
+    {
       "description": "Every release counts as major.",
       "matchDepNames": ["MKVToolNix"],
       "automerge": true
@@ -125,6 +130,16 @@
       "datasourceTemplate": "git-refs",
       "depNameTemplate": "SVT-AV1-HDR",
       "packageNameTemplate": "https://github.com/juliobbv-p/svt-av1-hdr"
+    },
+    {
+      "description": "Hotfixes are tagged like v4.3.1-fgs_hotfix-Essential, which loose versioning sorts after v4.3.1-Essential.",
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)Dockerfile$/", "/^\\.github/workflows/appimage\\.yml$/"],
+      "matchStrings": ["SVT_AV1_ESSENTIAL_VERSION[=:]\\s*\"?(?<currentValue>v[^\"\\s]+)\"?"],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "SVT-AV1-Essential",
+      "packageNameTemplate": "nekotrix/SVT-AV1-Essential",
+      "versioningTemplate": "loose"
     },
     {
       "customType": "regex",

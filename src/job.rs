@@ -401,7 +401,7 @@ fn run_encode(
         chroma_loc: Some(hdr.chroma_loc()),
         fps_num: encoder_fps_num,
         fps_den: encoder_fps_den,
-        target_bit_depth: config.avet.bit_depth,
+        target_bit_depth: config.target_bit_depth(),
         dynamic_hdr,
         hdr10plus_frames,
         linear_decode,

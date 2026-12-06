@@ -3,6 +3,7 @@
 ARG SVT_AV1_VERSION=v4.3.1
 # Rolling-release repo.
 ARG SVT_AV1_HDR_REF=22f52ae624fc9e11fbe8f49ef843c288a57c439a
+ARG SVT_AV1_ESSENTIAL_VERSION=v4.3.1-fgs_hotfix-Essential
 ARG FFMS2_VERSION=5.0
 ARG FFMPEG_VERSION=n9.1
 ARG MKVTOOLNIX_VERSION=104.0
@@ -85,6 +86,27 @@ RUN git clone --filter=blob:none --no-checkout \
     install -Dm644 /svt-av1-hdr/third_party/fastfeat/LICENSE /licenses/svt-av1-hdr/LICENSE-fastfeat && \
     install -Dm644 /svt-av1-hdr/third_party/safestringlib/LICENSE /licenses/svt-av1-hdr/LICENSE-safestringlib && \
     rm -rf /svt-av1-hdr
+
+FROM base AS svt-av1-essential
+
+ARG SVT_AV1_ESSENTIAL_VERSION
+ARG TARGETARCH
+
+RUN git clone --depth 1 --branch ${SVT_AV1_ESSENTIAL_VERSION} \
+        https://github.com/nekotrix/SVT-AV1-Essential.git /svt-av1-essential && \
+    cmake -B /svt-av1-essential/build /svt-av1-essential \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/local/essential \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DBUILD_TOOLS=OFF \
+        -DENABLE_AVX512=$([ "$TARGETARCH" = "amd64" ] && echo ON || echo OFF) \
+        -DNATIVE=OFF && \
+    cmake --build /svt-av1-essential/build --parallel $(nproc) && \
+    cmake --install /svt-av1-essential/build && \
+    install -Dm644 -t /licenses/svt-av1-essential /svt-av1-essential/LICENSE.md /svt-av1-essential/LICENSE-BSD2.md /svt-av1-essential/PATENTS.md && \
+    install -Dm644 /svt-av1-essential/third_party/fastfeat/LICENSE /licenses/svt-av1-essential/LICENSE-fastfeat && \
+    install -Dm644 /svt-av1-essential/third_party/safestringlib/LICENSE /licenses/svt-av1-essential/LICENSE-safestringlib && \
+    rm -rf /svt-av1-essential
 
 # Ubuntu 24.04 ships 6.1, too old for Vship (AVCOL_SPC_YCGCO_RE).
 FROM base AS ffmpeg
@@ -219,26 +241,28 @@ RUN apt-get update && \
     apt-get purge -y --autoremove curl && \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=ffmpeg      /usr/local/bin/ffmpeg           /usr/local/bin/ffmpeg
-COPY --from=ffmpeg      /usr/local/bin/ffprobe          /usr/local/bin/ffprobe
-COPY --from=ffms2       /usr/local/lib/                 /usr/local/lib/
-COPY --from=svt-av1     /usr/local/bin/SvtAv1EncApp     /usr/local/bin/SvtAv1EncApp
-COPY --from=svt-av1-hdr /usr/local/hdr/bin/SvtAv1EncApp /usr/local/bin/SvtAv1EncApp-hdr
-COPY --from=ffms2       /usr/local/bin/ffmsindex        /usr/local/bin/ffmsindex
-COPY --from=builder     /avet                           /usr/local/bin/avet
-COPY --from=vship       /usr/local/bin/FFVship          /usr/local/bin/FFVship
-COPY --from=vship       /usr/local/lib/libvship.so      /usr/local/lib/
-COPY --from=vmaf        /usr/local/bin/vmaf             /usr/local/bin/vmaf
+COPY --from=ffmpeg            /usr/local/bin/ffmpeg                 /usr/local/bin/ffmpeg
+COPY --from=ffmpeg            /usr/local/bin/ffprobe                /usr/local/bin/ffprobe
+COPY --from=ffms2             /usr/local/lib/                       /usr/local/lib/
+COPY --from=svt-av1           /usr/local/bin/SvtAv1EncApp           /usr/local/bin/SvtAv1EncApp
+COPY --from=svt-av1-hdr       /usr/local/hdr/bin/SvtAv1EncApp       /usr/local/bin/SvtAv1EncApp-hdr
+COPY --from=svt-av1-essential /usr/local/essential/bin/SvtAv1EncApp /usr/local/bin/SvtAv1EncApp-essential
+COPY --from=ffms2             /usr/local/bin/ffmsindex              /usr/local/bin/ffmsindex
+COPY --from=builder           /avet                                 /usr/local/bin/avet
+COPY --from=vship             /usr/local/bin/FFVship                /usr/local/bin/FFVship
+COPY --from=vship             /usr/local/lib/libvship.so            /usr/local/lib/
+COPY --from=vmaf              /usr/local/bin/vmaf                   /usr/local/bin/vmaf
 RUN ldconfig
 
-COPY LICENSE                                  /usr/share/licenses/avet/LICENSE
-COPY --from=builder     /licenses/avet/crates /usr/share/licenses/avet/crates
-COPY --from=svt-av1     /licenses/svt-av1     /usr/share/licenses/svt-av1
-COPY --from=svt-av1-hdr /licenses/svt-av1-hdr /usr/share/licenses/svt-av1-hdr
-COPY --from=ffmpeg      /licenses/ffmpeg      /usr/share/licenses/ffmpeg
-COPY --from=ffms2       /licenses/ffms2       /usr/share/licenses/ffms2
-COPY --from=vship       /licenses/vship       /usr/share/licenses/vship
-COPY --from=vmaf        /licenses/libvmaf     /usr/share/licenses/libvmaf
+COPY LICENSE                                              /usr/share/licenses/avet/LICENSE
+COPY --from=builder           /licenses/avet/crates       /usr/share/licenses/avet/crates
+COPY --from=svt-av1           /licenses/svt-av1           /usr/share/licenses/svt-av1
+COPY --from=svt-av1-hdr       /licenses/svt-av1-hdr       /usr/share/licenses/svt-av1-hdr
+COPY --from=svt-av1-essential /licenses/svt-av1-essential /usr/share/licenses/svt-av1-essential
+COPY --from=ffmpeg            /licenses/ffmpeg            /usr/share/licenses/ffmpeg
+COPY --from=ffms2             /licenses/ffms2             /usr/share/licenses/ffms2
+COPY --from=vship             /licenses/vship             /usr/share/licenses/vship
+COPY --from=vmaf              /licenses/libvmaf           /usr/share/licenses/libvmaf
 
 # NVIDIA documents the graphics capability as required for Vulkan.
 ENV NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility

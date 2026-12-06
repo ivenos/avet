@@ -146,9 +146,10 @@ jobs:
             ffmpeg   -hide_banner -version >/dev/null
             ffprobe  -hide_banner -version >/dev/null
             mkvmerge --version             >/dev/null
-            SvtAv1EncApp     --version     >/dev/null
-            SvtAv1EncApp-hdr --version     >/dev/null
-            vmaf             --version     >/dev/null
+            SvtAv1EncApp           --version >/dev/null
+            SvtAv1EncApp-hdr       --version >/dev/null
+            SvtAv1EncApp-essential --version >/dev/null
+            vmaf                   --version >/dev/null
             ffmsindex 2>&1 | grep -qi usage
             FFVship --list-gpu             >/dev/null
             [ "$(avet --version)" = "avet $AVET_VERSION" ]

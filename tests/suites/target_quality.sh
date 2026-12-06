@@ -30,14 +30,14 @@ assert_file_not_exists "$O/test.mkv"
 assert_log_contains "retrying on the next scan"
 assert_file_not_exists "$O/.avet_test/.failed"
 
-search() { # NAME SOURCE [TARGET_QUALITY_LINES] [AVET_LINES]
+search() { # NAME SOURCE [TARGET_QUALITY_LINES] [AVET_LINES] [ENCODER]
     I="$WORKDIR/$1/in"
     O="$WORKDIR/$1/out"
     mkdir -p "$I/p" "$O"
     SRC="$2"
     cp "$SRC" "$I/p/test.mkv"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\n[avet]\nkeep_temp = true\n%b[target_quality]\njod = 9.0\nmin_crf = 10\nmax_probes = 3\n%b' \
-        "${4:-}" "${3:-}" >"$I/p/encode.toml"
+    printf 'encoder = "%s"\n[encoder_params]\npreset = 12\n[avet]\nkeep_temp = true\n%b[target_quality]\njod = 9.0\nmin_crf = 10\nmax_probes = 3\n%b' \
+        "${5:-svt-av1}" "${4:-}" "${3:-}" >"$I/p/encode.toml"
     TEST_SOFTWARE_GPU=1 run_avet "$I" "$O" "$O/test.mkv" 600 || fail "$1: no output"
 }
 
@@ -58,6 +58,11 @@ grep -q '"measured"' "$O/.avet_test/tq.json" 2>/dev/null || fail "sdr: the finis
 search cambi "$WORKDIR/sdr.mkv" 'max_cambi = 20\n'
 assert_log_contains "CAMBI at most 20"
 assert_log_contains ", CAMBI "
+
+# an 8-bit source that SVT-AV1-Essential encodes as 10-bit is held against a 10-bit reference
+search essential_cambi "$WORKDIR/sdr.mkv" 'max_cambi = 20\n' '' svt-av1-essential
+assert_log_contains ", CAMBI "
+assert_log_contains "chunk 00001 target crf"
 
 # a BT.2020 matrix without a transfer is PQ to FFVship, and the display follows what it reads
 $FF -f lavfi -i "testsrc2=size=320x180:rate=24" -frames:v 24 -vf "format=yuv420p10le,setparams=colorspace=bt2020nc" \

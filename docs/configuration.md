@@ -6,7 +6,7 @@ Every profile folder in `input/` holds an `encode.toml`. Unknown keys are reject
 
 | Key | Default | Values | Description |
 |---|---|---|---|
-| `encoder` | - | `"svt-av1"`, `"svt-av1-hdr"` | The video encoder. Not needed with `avet.video = "copy"` |
+| `encoder` | - | `"svt-av1"`, `"svt-av1-hdr"`, `"svt-av1-essential"` | The video encoder. Not needed with `avet.video = "copy"` |
 
 ## `[encoder_params]`
 
@@ -19,6 +19,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 
 - The color keys are `color-primaries`, `transfer-characteristics`, `matrix-coefficients`, `color-range` and `chroma-sample-position`.
 - avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows.
+- With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
 - `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, or the color keys except `chroma-sample-position`.
 
 ## `[avet]`
@@ -36,6 +37,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - `scale` counts the height before rotation. Taller sources are scaled down with Lanczos.
 - `keyint` in `[encoder_params]` wins over `keyint`.
 - `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
+- `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
 - Without `dv`, and for other profiles, only the Dolby Vision base layer is kept.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.

@@ -15,7 +15,7 @@ tool ffmsindex -f "$W/src.mkv" "$W/src.ffindex" >/dev/null 2>&1
 }
 
 # the encoders say "Encoding" once they took their arguments, which names the one to blame
-for encoder in SvtAv1EncApp SvtAv1EncApp-hdr; do
+for encoder in SvtAv1EncApp SvtAv1EncApp-hdr SvtAv1EncApp-essential; do
     tool "$encoder" --preset 12 --crf 45 -i "$W/src.y4m" -b "$W/$encoder.ivf" 2>&1 | grep -q '^Encoding' ||
         fail "$encoder: no 'Encoding' line on a good run"
     tool "$encoder" --prest 12 --crf 45 -i "$W/src.y4m" -b "$W/refused.ivf" 2>&1 | grep -q '^Encoding' &&

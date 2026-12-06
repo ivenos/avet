@@ -27,7 +27,7 @@ jobs:
       - name: The image and the AppImage pin the same versions
         run: |
           ok=1
-          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF FFMS2_VERSION FFMPEG_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
+          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF SVT_AV1_ESSENTIAL_VERSION FFMS2_VERSION FFMPEG_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
             image=$(sed -n "s/^ARG $pin=//p" Dockerfile)
             appimage=$(sed -n "s/^  $pin: *\"\{0,1\}\([^\" ]*\)\"\{0,1\}\$/\1/p" .github/workflows/appimage.yml)
             [ -n "$image" ] && [ "$image" = "$appimage" ] \
@@ -160,9 +160,10 @@ jobs:
             ffmpeg   -hide_banner -version >/dev/null
             ffprobe  -hide_banner -version >/dev/null
             mkvmerge --version             >/dev/null
-            SvtAv1EncApp     --version     >/dev/null
-            SvtAv1EncApp-hdr --version     >/dev/null
-            vmaf             --version     >/dev/null
+            SvtAv1EncApp           --version >/dev/null
+            SvtAv1EncApp-hdr       --version >/dev/null
+            SvtAv1EncApp-essential --version >/dev/null
+            vmaf                   --version >/dev/null
             ffmsindex 2>&1 | grep -qi usage
             FFVship --list-gpu             >/dev/null
             [ "$(avet --version)" = "avet $AVET_VERSION" ]

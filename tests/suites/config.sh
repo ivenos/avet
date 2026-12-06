@@ -205,7 +205,7 @@ assert_log_contains "avet.scale must be at least 64"
 assert_dir_not_exists "$O/.avet_test"
 
 # a key or value only the encoder checks marks the file failed until encode.toml is edited
-for encoder in svt-av1 svt-av1-hdr; do
+for encoder in svt-av1 svt-av1-hdr svt-av1-essential; do
     I="$WORKDIR/13-$encoder/in"
     O="$WORKDIR/13-$encoder/out"
     mkdir -p "$I/p" "$O"

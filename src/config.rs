@@ -28,6 +28,7 @@ pub struct Config {
 pub enum Encoder {
     SvtAv1,
     SvtAv1Hdr,
+    SvtAv1Essential,
 }
 
 #[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq)]
@@ -542,6 +543,11 @@ impl Config {
                 "avet.dv cannot be combined with avet.bit_depth = 8: AV1 Dolby Vision is 10-bit only"
             );
         }
+        if self.encoder == Some(Encoder::SvtAv1Essential) && self.avet.bit_depth == Some(8) {
+            bail!(
+                "encoder = \"svt-av1-essential\" cannot be combined with avet.bit_depth = 8: it encodes 10-bit only"
+            );
+        }
         // A zero edge reads as "keep the input size" to ffmpeg.
         if let Some(h) = self.avet.scale
             && h < 64
@@ -708,6 +714,15 @@ impl Config {
         }
         args
     }
+
+    pub fn target_bit_depth(&self) -> Option<u8> {
+        // SVT-AV1-Essential encodes 8-bit input as 10-bit, and vmaf won't compare 8-bit with 10-bit.
+        if self.encoder == Some(Encoder::SvtAv1Essential) {
+            Some(10)
+        } else {
+            self.avet.bit_depth
+        }
+    }
 }
 
 /// Containers store ISO 639-2 codes, so an `en` would drop nearly every tagged track.
@@ -821,6 +836,20 @@ mod tests {
         cfg_with_bit_depth(Some(8)).validate().unwrap();
         cfg_with_bit_depth(Some(10)).validate().unwrap();
         cfg_with_bit_depth(None).validate().unwrap();
+    }
+
+    #[test]
+    fn svt_av1_essential_gets_10_bit_and_refuses_8() {
+        let essential = |d| Config {
+            encoder: Some(Encoder::SvtAv1Essential),
+            ..cfg_with_bit_depth(d)
+        };
+        assert_eq!(essential(None).target_bit_depth(), Some(10));
+        assert_eq!(essential(Some(10)).target_bit_depth(), Some(10));
+        let err = essential(Some(8)).validate().unwrap_err().to_string();
+        assert!(err.contains("svt-av1-essential"), "{err}");
+        assert_eq!(cfg_with_bit_depth(None).target_bit_depth(), None);
+        assert_eq!(cfg_with_bit_depth(Some(8)).target_bit_depth(), Some(8));
     }
 
     #[test]
@@ -1434,6 +1463,7 @@ mod tests {
     fn every_documented_value_of_an_enum_key_is_accepted() {
         for t in [
             "encoder = \"svt-av1-hdr\"",
+            "encoder = \"svt-av1-essential\"",
             "[avet]\nvideo = \"copy\"",
             "encoder = \"svt-av1\"\n[subtitles]\nmode = \"strip\"",
             "encoder = \"svt-av1\"\n[scene_detection]\nspeed = \"fast\"",

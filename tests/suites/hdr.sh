@@ -67,12 +67,13 @@ assert_log_not_contains "HDR:"
 assert_file_nonempty "$O/test.mkv"
 
 # Dolby Vision 8.1 + HDR10+: both carried per frame, across chunks and a crop
-I="$WORKDIR/6/in"
-O="$WORKDIR/6/out"
-mkdir -p "$I/p" "$O"
-cp "$FIXTURES_DIR/dv81_hdr10plus.mkv" "$I/p/test.mkv"
-cat >"$I/p/encode.toml" <<'EOF'
-encoder = "svt-av1"
+for encoder in svt-av1 svt-av1-essential; do
+    I="$WORKDIR/6-$encoder/in"
+    O="$WORKDIR/6-$encoder/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/dv81_hdr10plus.mkv" "$I/p/test.mkv"
+    cat >"$I/p/encode.toml" <<EOF
+encoder = "$encoder"
 [encoder_params]
 preset = 12
 crf    = 50
@@ -82,18 +83,23 @@ crop = true
 [scene_detection]
 extra_split = 24
 EOF
-run_avet "$I" "$O" "$O/test.mkv" 120 || fail "DV 8.1 + HDR10+: no output"
-assert_log_contains "HDR: Dolby Vision profile 8 (carried as AV1 profile 10)"
-assert_log_contains "encoding: 2 chunks,"
-assert_video_frames "$O/test.mkv" 48
-assert_video_height "$O/test.mkv" 280
-assert_dovi_record "$O/test.mkv" "10,1"
-assert_frames_with_side_data "$O/test.mkv" "Dolby Vision Metadata" 48
-assert_hdr10plus_matches "$O/test.mkv" "$FIXTURES_DIR/dv81_hdr10plus.mkv"
-assert_color_transfer "$O/test.mkv" "smpte2084"
-# mkvmerge copies frame 0's metadata OBUs into av1C; avet removes them again.
-extradata=$(ffprobe -v error "$O/test.mkv" -select_streams v:0 -show_entries stream=extradata_size -of default=nw=1:nk=1)
-[ "${extradata:-999}" -lt 100 ] || fail "av1C still carries frame metadata: $extradata bytes"
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "$encoder: DV 8.1 + HDR10+: no output"
+    assert_log_contains "HDR: Dolby Vision profile 8 (carried as AV1 profile 10)"
+    assert_log_contains "encoding: 2 chunks,"
+    assert_video_frames "$O/test.mkv" 48
+    assert_video_height "$O/test.mkv" 280
+    assert_dovi_record "$O/test.mkv" "10,1"
+    assert_frames_with_side_data "$O/test.mkv" "Dolby Vision Metadata" 48
+    assert_hdr10plus_matches "$O/test.mkv" "$FIXTURES_DIR/dv81_hdr10plus.mkv"
+    assert_color_transfer "$O/test.mkv" "smpte2084"
+    case "$encoder" in
+    svt-av1-essential) assert_log_contains "luminance-qp-bias=0" ;;
+    *) assert_log_not_contains "luminance-qp-bias" ;;
+    esac
+    # mkvmerge copies frame 0's metadata OBUs into av1C; avet removes them again.
+    extradata=$(ffprobe -v error "$O/test.mkv" -select_streams v:0 -show_entries stream=extradata_size -of default=nw=1:nk=1)
+    [ "${extradata:-999}" -lt 100 ] || fail "$encoder: av1C still carries frame metadata: $extradata bytes"
+done
 
 # Same source without dv, scaled: HDR10+ stays, the RPU does not
 I="$WORKDIR/7/in"

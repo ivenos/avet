@@ -22,7 +22,7 @@ assert_everything_but_video_kept() {
     assert_decodes_cleanly "$out"
 }
 
-for encoder in svt-av1 svt-av1-hdr; do
+for encoder in svt-av1 svt-av1-hdr svt-av1-essential; do
     # ten chunks or more: nothing lost, doubled, reordered or shifted anywhere
     I="$WORKDIR/$encoder/in"
     O="$WORKDIR/$encoder/out"
@@ -46,14 +46,17 @@ EOF
     assert_everything_but_video_kept "$O/test.mkv"
     assert_keyframes_at_chunks "$O/test.mkv" "$O/.avet_test/scenes.json"
     assert_log_not_contains " WARN "
+    assert_log_not_contains "luminance-qp-bias"
     assert_seeks_land_on_frames "$O/test.mkv"
     # The source is archived, not rewritten.
     assert_same_bytes "$I/processed/test.mkv" "$SRC"
 done
 
-[ "$(packet_hashes "$WORKDIR/svt-av1/out/test.mkv" v:0)" \
-    != "$(packet_hashes "$WORKDIR/svt-av1-hdr/out/test.mkv" v:0)" ] ||
-    fail "svt-av1 and svt-av1-hdr produced the same bitstream - both ran the same binary"
+for fork in svt-av1-hdr svt-av1-essential; do
+    [ "$(packet_hashes "$WORKDIR/svt-av1/out/test.mkv" v:0)" \
+        != "$(packet_hashes "$WORKDIR/$fork/out/test.mkv" v:0)" ] ||
+        fail "svt-av1 and $fork produced the same bitstream - both ran the same binary"
+done
 
 # video = copy: the video stream comes through bit for bit
 I="$WORKDIR/copy/in"

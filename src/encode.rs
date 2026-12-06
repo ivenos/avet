@@ -692,6 +692,7 @@ fn encoder_binary(enc: Encoder) -> &'static str {
     match enc {
         Encoder::SvtAv1 => "SvtAv1EncApp",
         Encoder::SvtAv1Hdr => "SvtAv1EncApp-hdr",
+        Encoder::SvtAv1Essential => "SvtAv1EncApp-essential",
     }
 }
 
@@ -752,6 +753,12 @@ pub fn merged_encoder_args(config: &Config, opts: &EncodeOptions) -> Vec<String>
         args.extend_from_slice(&["--keyint".into(), keyint.to_string()]);
     }
 
+    args.extend(
+        essential_hdr_args(config, &opts.hdr_args)
+            .into_iter()
+            .flatten(),
+    );
+
     let cpus = std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| allowed_cpus(&s));
@@ -765,6 +772,17 @@ fn single_cpu_args(config: &Config, cpus: Option<usize>) -> Option<[String; 2]> 
         && config.encoder == Some(Encoder::SvtAv1)
         && !config.encoder_params.contains_key("lp"))
     .then(|| ["--lp".into(), "1".into()])
+}
+
+/// SVT-AV1-Essential turns its luminance QP bias off for HDR only on a source it reads itself.
+fn essential_hdr_args(config: &Config, hdr_args: &[String]) -> Option<[String; 2]> {
+    let hdr = matches!(
+        arg_value(hdr_args, "--transfer-characteristics"),
+        Some("16" | "18")
+    ) || arg_value(hdr_args, "--mastering-display").is_some();
+    (hdr && config.encoder == Some(Encoder::SvtAv1Essential)
+        && !config.encoder_params.contains_key("luminance-qp-bias"))
+    .then(|| ["--luminance-qp-bias".into(), "0".into()])
 }
 
 /// The affinity mask SVT-AV1 sizes itself by; unlike `available_parallelism`, no cgroup quota.
@@ -989,6 +1007,60 @@ mod tests {
         assert_eq!(allowed_cpus(&status("0-23")), Some(24));
         assert_eq!(allowed_cpus(&status("0,2,4-7")), Some(6));
         assert_eq!(allowed_cpus("Name:\tavet\n"), None);
+    }
+
+    #[test]
+    fn svt_av1_essential_turns_its_luminance_bias_off_for_hdr_as_on_a_source_it_reads_itself() {
+        let tags = |pairs: &[(&str, &str)]| -> Vec<String> {
+            pairs
+                .iter()
+                .flat_map(|(k, v)| [k.to_string(), v.to_string()])
+                .collect()
+        };
+        let essential = |encoder_params| Config {
+            encoder: Some(Encoder::SvtAv1Essential),
+            ..cfg(encoder_params)
+        };
+        let pq = tags(&[("--transfer-characteristics", "16")]);
+        let hlg = tags(&[("--transfer-characteristics", "18")]);
+        let mastered = tags(&[
+            ("--transfer-characteristics", "1"),
+            (
+                "--mastering-display",
+                "G(0.17,0.797)B(0.131,0.046)R(0.708,0.292)WP(0.3127,0.329)L(1000,0.0001)",
+            ),
+        ]);
+        let sdr = tags(&[("--transfer-characteristics", "1")]);
+        let off = Some(["--luminance-qp-bias".to_string(), "0".to_string()]);
+
+        assert_eq!(essential_hdr_args(&essential(params(&[])), &pq), off);
+        assert_eq!(essential_hdr_args(&essential(params(&[])), &hlg), off);
+        assert_eq!(essential_hdr_args(&essential(params(&[])), &mastered), off);
+        assert_eq!(essential_hdr_args(&essential(params(&[])), &sdr), None);
+        assert_eq!(essential_hdr_args(&essential(params(&[])), &[]), None);
+        assert_eq!(
+            essential_hdr_args(&essential(params(&[("luminance-qp-bias", 20)])), &pq),
+            None
+        );
+        assert_eq!(essential_hdr_args(&cfg(params(&[])), &pq), None);
+
+        let opts = EncodeOptions {
+            hdr_args: pq,
+            fps_num: 24,
+            fps_den: 1,
+            ..Default::default()
+        };
+        let merged = merged_encoder_args(&essential(params(&[("luminance-qp-bias", 20)])), &opts);
+        assert_eq!(arg_value(&merged, "--luminance-qp-bias"), Some("20"));
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|a| *a == "--luminance-qp-bias")
+                .count(),
+            1
+        );
+        let merged = merged_encoder_args(&essential(params(&[])), &opts);
+        assert_eq!(arg_value(&merged, "--luminance-qp-bias"), Some("0"));
     }
 
     #[test]
