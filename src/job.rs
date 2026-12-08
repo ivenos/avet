@@ -192,7 +192,7 @@ fn run_encode(
     if linear_decode {
         tracing::info!("[{stem}] FFMS2 cannot seek in this source: decoding it from the start");
     }
-    for note in ffms2::conversion_notes(&video_source.decoded, config.avet.bit_depth) {
+    for note in ffms2::conversion_notes(&video_source.decoded, config.target_bit_depth()) {
         tracing::info!("[{stem}] {note}");
     }
     let video_info = video_source.info.clone();
@@ -2565,11 +2565,14 @@ fn discard_file(path: &Path, temp: &TempDir) -> Result<()> {
     }
 }
 
-/// Size and mtime have to hold still for 3 s: NFS caches attributes for `acregmin`,
-/// so a shorter look at the size alone reads the same value twice.
+/// Size and mtime are checked every 3 s: NFS caches attributes for `acregmin`, so a
+/// shorter look at the size alone reads the same value twice.
 fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
     const TIMEOUT_SECS: u64 = 300;
-    const INTERVAL_SECS: u64 = 3;
+    let interval_ms: u64 = std::env::var("AVET_STABLE_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3000);
 
     let missing = || {
         anyhow::Error::new(Transient)
@@ -2590,7 +2593,7 @@ fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
     let mut unchanged = 0;
 
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(INTERVAL_SECS));
+        std::thread::sleep(std::time::Duration::from_millis(interval_ms));
         if ATTEMPTS.stopping() {
             return Ok(false);
         }

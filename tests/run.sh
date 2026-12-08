@@ -12,6 +12,8 @@ export VERBOSE=0
 
 NO_BUILD=0
 FILTER=""
+FIXTURES_FROM=""
+DURATIONS="${XDG_CACHE_HOME:-$HOME/.cache}/avet-tests/durations"
 JOBS=$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) / 2))
 [ "$JOBS" -ge 1 ] || JOBS=1
 
@@ -19,6 +21,14 @@ while [ $# -gt 0 ]; do
     case "$1" in
     --no-build) NO_BUILD=1 ;;
     --verbose) export VERBOSE=1 ;;
+    --fixtures)
+        FIXTURES_FROM="${2:-}"
+        [ -d "$FIXTURES_FROM" ] || {
+            printf "ERROR: --fixtures needs a folder, got '%s'\n" "$FIXTURES_FROM" >&2
+            exit 2
+        }
+        shift
+        ;;
     -j)
         JOBS="${2:-}"
         [ $# -lt 2 ] || shift
@@ -26,11 +36,13 @@ while [ $# -gt 0 ]; do
     -h | --help)
         cat <<'EOF'
 Builds the Docker images, generates fixtures in a temp dir, runs all test
-cases. The fixtures directory is automatically removed on exit.
+cases. The fixtures directory is automatically removed on exit. The suites
+that took longest in the last run start first.
 
 Usage:
   ./tests/run.sh                    full run: build + fixtures + tests
   ./tests/run.sh --no-build         reuse existing images
+  ./tests/run.sh --fixtures DIR     copy the fixtures from DIR instead of generating them
   ./tests/run.sh --verbose          print container logs on failure
   ./tests/run.sh -j 4               run at most 4 suites at once (default: half the CPU cores)
   ./tests/run.sh audio              filter: only tests matching "audio"
@@ -98,8 +110,13 @@ trap 'rm -rf "$FIXTURES_DIR" "$RESULTS"; docker rm -f $(docker ps -aq --filter "
 trap 'exit 130' INT TERM
 export FIXTURES_DIR RESULTS CASES_DIR GREEN RED NC AVET_TEST_RUN
 
-printf "\n=== Generating fixtures ===\n"
-sh "$SCRIPT_DIR/fixtures.sh" || exit 1
+if [ -n "$FIXTURES_FROM" ]; then
+    printf "\n=== Copying fixtures from %s ===\n" "$FIXTURES_FROM"
+    cp -Rp "$FIXTURES_FROM/." "$FIXTURES_DIR" || exit 1
+else
+    printf "\n=== Generating fixtures ===\n"
+    sh "$SCRIPT_DIR/fixtures.sh" || exit 1
+fi
 
 SKIP=0
 for case_script in "$CASES_DIR"/*.sh; do
@@ -112,6 +129,11 @@ for case_script in "$CASES_DIR"/*.sh; do
     fi
 done >"$RESULTS/suites"
 
+while read -r name; do
+    secs=$(awk -v n="$name" '$1 == n { print $2 }' "$DURATIONS" 2>/dev/null)
+    echo "${secs:-999999} $name"
+done <"$RESULTS/suites" | sort -k1,1rn -k2,2 | cut -d ' ' -f 2 >"$RESULTS/order"
+
 printf "\n=== avet Integration Test Suite (%s at once) ===\n\n" "$JOBS"
 
 xargs -P "$JOBS" -I {} sh -c '
@@ -120,8 +142,13 @@ xargs -P "$JOBS" -I {} sh -c '
     sh "$CASES_DIR/$1.sh" > "$RESULTS/$1.out" 2>&1
     echo $? > "$RESULTS/$1.rc"
     if [ "$(cat "$RESULTS/$1.rc")" -eq 0 ]; then result="${GREEN}PASS${NC}"; else result="${RED}FAIL${NC}"; fi
-    printf "  %-40s%b %4ss\n" "$1" "$result" "$(( $(date +%s) - start ))"
-' _ {} <"$RESULTS/suites"
+    secs=$(( $(date +%s) - start ))
+    echo "$1 $secs" > "$RESULTS/$1.secs"
+    printf "  %-40s%b %4ss\n" "$1" "$result" "$secs"
+' _ {} <"$RESULTS/order"
+
+cat "$RESULTS"/*.secs "$DURATIONS" 2>/dev/null | awk '!seen[$1]++' >"$RESULTS/durations"
+mkdir -p "${DURATIONS%/*}" && mv "$RESULTS/durations" "$DURATIONS"
 
 PASS=0
 FAIL=0

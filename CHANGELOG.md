@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Target quality with `max_cambi` keeps its pipe in a private temp folder, so another user on the machine can't make it fail.
 
+### Changed
+
+- The Docker image is about 100 MB smaller.
+
 ### Fixed
 
 - An `encode.toml` that isn't a regular file no longer stops avet for every profile.

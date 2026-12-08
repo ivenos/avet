@@ -210,8 +210,28 @@ RUN --mount=type=cache,target=/root/.cargo/registry,id=cargo-registry-${TARGETAR
 FROM ubuntu:24.04 AS runtime
 
 ARG MKVTOOLNIX_VERSION
+ARG TARGETARCH
 # A new version invalidates the cached apt layer below.
 ARG AVET_VERSION
+
+# libegl1 depends on Mesa's EGL driver, which no Vulkan driver loads.
+RUN printf 'path-exclude=%s\n' \
+        '/usr/lib/*/libgallium-*.so' \
+        '/usr/lib/*/libEGL_mesa.so*' \
+        '/usr/share/glvnd/egl_vendor.d/50_mesa.json' \
+        '/usr/lib/*/gbm/dri_gbm.so' \
+        '/usr/lib/*/libvulkan_gfxstream.so' \
+        '/usr/share/vulkan/icd.d/gfxstream_vk_icd.json' \
+        '/usr/bin/mkvpropedit' \
+        '/usr/bin/bluray_dump' \
+        '/usr/bin/hevcc_dump' \
+        '/usr/bin/xyzvc_dump' \
+        '/usr/bin/ebml_validator' \
+        >/etc/dpkg/dpkg.cfg.d/avet && \
+    if [ "$TARGETARCH" = "amd64" ]; then \
+        printf 'path-exclude=%s\n' '/usr/lib/*/libvulkan_asahi.so' '/usr/share/vulkan/icd.d/asahi_icd.json' \
+            >>/etc/dpkg/dpkg.cfg.d/avet; \
+    fi
 
 # NVIDIA's Vulkan driver loads libEGL, libX11 and libXext from the image.
 RUN apt-get update && \

@@ -21,9 +21,9 @@ setup() { # NAME [PROFILE]
 setup rescan
 start_avet "$I" "$O" 2
 wait_for_log "no jobs" 30 || fail "rescan: avet never reported an idle scan"
-cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/first.mkv"
+cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/.first.mkv" && mv "$I/p/.first.mkv" "$I/p/first.mkv"
 wait_for_file "$O/first.mkv" 180 || fail "rescan: the file added after the first scan was never encoded"
-cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/second.mkv"
+cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/.second.mkv" && mv "$I/p/.second.mkv" "$I/p/second.mkv"
 wait_for_file "$O/second.mkv" 180 || fail "rescan: the second file was never encoded"
 wait_for_log "[second] done" 60 || fail "rescan: second never finished"
 kill_avet
@@ -48,7 +48,7 @@ assert_file_exists "$I/p/alpha.mkv"
 
 # a copy still running is waited out, and the whole file is encoded
 setup growing 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n'
-start_avet "$I" "$O" 2
+TEST_STABLE_INTERVAL_MS='' start_avet "$I" "$O" 2
 wait_for_log "no jobs" 30 || fail "growing: avet never reported an idle scan"
 # Keeps growing until avet has said it noticed, so a descheduled container cannot miss
 # the whole window and encode a file that was never growing for it.
@@ -59,20 +59,29 @@ wait_for_log "no jobs" 30 || fail "growing: avet never reported an idle scan"
         n=$((n + 1))
         sleep 1
     done
-    cp "$FIXTURES_DIR/pattern.mkv" "$I/p/test.mkv"
+    size=$(wc -c <"$FIXTURES_DIR/pattern.mkv")
+    part=$((size / 5 + 1))
+    head -c "$part" "$FIXTURES_DIR/pattern.mkv" >"$I/p/.test.mkv"
+    mv "$I/p/.test.mkv" "$I/p/test.mkv"
+    # Each pause is longer than one 3 s interval of avet and shorter than two.
+    for k in 1 2 3 4; do
+        sleep 4
+        tail -c +$((k * part + 1)) "$FIXTURES_DIR/pattern.mkv" | head -c "$part" >>"$I/p/test.mkv"
+    done
 ) &
 wait_for_log "still being written" 90 || fail "growing: avet did not wait for the copy"
 touch "$WORKDIR/growing.done"
 wait
 wait_for_file "$O/test.mkv" 180 || fail "growing: never encoded after the copy finished"
 kill_avet
+assert_log_not_contains "job failed"
 # A fragment would encode and mux just as happily, only shorter.
 assert_video_frames "$O/test.mkv" 240
 assert_frames_match "$O/test.mkv" "$FIXTURES_DIR/pattern.mkv"
 
 # a signal while a copy is still running starts no encode
 setup waiting
-start_avet "$I" "$O" 2
+TEST_STABLE_INTERVAL_MS='' start_avet "$I" "$O" 2
 wait_for_log "no jobs" 30 || fail "waiting: avet never reported an idle scan"
 (
     n=0
@@ -207,7 +216,7 @@ setup full 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 5\n'
 start_avet "$I" "$O" 5 --tmpfs /full:size=8m,mode=1777 -e OUTPUT_DIR=/full "$TEST_IMAGE"
 wait_for_log "no jobs" 30 || fail "full: avet never reported an idle scan"
 docker exec "$AVET_CID" sh -c 'dd if=/dev/zero of=/full/filler bs=1024 count=$(( $(df -k /full | awk "NR == 2 { print \$4 }") - 64 )) 2>/dev/null'
-cp "$FIXTURES_DIR/pattern.mkv" "$I/p/test.mkv"
+cp "$FIXTURES_DIR/pattern.mkv" "$I/p/.test.mkv" && mv "$I/p/.test.mkv" "$I/p/test.mkv"
 wait_for_log "is the disk full?" 120 || fail "full: no chunk ran out of space"
 docker exec "$AVET_CID" rm /full/filler
 wait_for_log "[test] done" 120 || fail "full: the job did not finish once there was space"

@@ -12,3 +12,4 @@ Reopen one of these with a case it gets wrong, not with a preference.
 | ADR-0006 | A language code is checked for its form, not against a list of languages. | 2026-11-30 | |
 | ADR-0007 | Target quality measures CVVDP as its floor and CAMBI against banding. VMAF scores and `luminance-qp-bias` aren't used. | 2026-11-30 | |
 | ADR-0008 | avet doesn't tune the encoder, its threads or the number of parallel chunks, even where a measurement shows a gain. Encoder settings beyond each encoder's own defaults are up to the user, in `[encoder_params]`. A default that an encoder picks only from a source it reads itself, such as `luminance-qp-bias = 0` for HDR in SVT-AV1-Essential, avet passes on. | 2026-12-06 | |
+| ADR-0009 | avet waits until a new file keeps its size and modification time for 6 s, checked every 3 s. `AVET_STABLE_INTERVAL_MS` shortens the interval only for the test suites. | 2026-12-08 | |

@@ -140,6 +140,21 @@ run_avet "$I" "$O" "$O/test.mkv" 120 || fail "bit_depth matching: no output"
 assert_video_pix_fmt "$O/test.mkv" "yuv420p"
 assert_log_not_contains "bit-depth conversion"
 
+# SVT-AV1-Essential turns 8-bit into 10-bit without bit_depth, and the log says so
+I="$WORKDIR/12/in"
+O="$WORKDIR/12/out"
+mkdir -p "$I/p" "$O"
+cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/test.mkv"
+cat >"$I/p/encode.toml" <<'EOF'
+encoder = "svt-av1-essential"
+[encoder_params]
+preset = 12
+crf    = 50
+EOF
+run_avet "$I" "$O" "$O/test.mkv" 120 || fail "essential 8-bit: no output"
+assert_video_pix_fmt "$O/test.mkv" "yuv420p10le"
+assert_log_contains "[test] bit-depth conversion: 8-bit to 10-bit"
+
 # video = copy: video kept, only audio re-encoded, no encoder needed
 I="$WORKDIR/9/in"
 O="$WORKDIR/9/out"

@@ -22,6 +22,15 @@ awk -v readme="$README" -v dir="$DIR" '
         gsub(/^[ \t]+|[ \t]+$/, "", s)
         return s
     }
+    function day(s,    year, month, last) {
+        if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) return 0
+        year = substr(s, 1, 4) + 0
+        month = substr(s, 6, 2) + 0
+        if (month < 1 || month > 12) return 0
+        last = substr("312831303130313130313031", 2 * month - 1, 2) + 0
+        if (month == 2 && year % 4 == 0 && (year % 100 || year % 400 == 0)) last = 29
+        return substr(s, 9, 2) + 0 >= 1 && substr(s, 9, 2) + 0 <= last
+    }
     function unquote(s) {
         s = trim(s)
         if (s ~ /^".*"$/ || s ~ /^\047.*\047$/) s = substr(s, 2, length(s) - 2)
@@ -61,6 +70,7 @@ awk -v readme="$README" -v dir="$DIR" '
         id = trim(cell[2])
         decision = trim(cell[3])
         date = trim(cell[4])
+        source = trim(cell[5])
         gsub(/\001/, "|", decision)
         if (decision == "") err(readme, FNR, "a row has no decision")
         if (id !~ /^ADR-[0-9][0-9][0-9][0-9]$/) {
@@ -72,8 +82,9 @@ awk -v readme="$README" -v dir="$DIR" '
         if (id > last) last = id
         line[id] = FNR
         rdate[id] = date
-        if (date !~ /^[0-9][0-9][0-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/)
-            err(readme, FNR, "the date of " id " is not of the form 2026-01-31")
+        if (!day(date)) err(readme, FNR, "the date of " id " is not a day such as 2026-01-31")
+        if (source != "" && source !~ /^\[[^]]+\]\(https:\/\/[^ )]+\)(, \[[^]]+\]\(https:\/\/[^ )]+\))*$/)
+            err(readme, FNR, "the source of " id " is not a link with the full URL of an issue or pull request")
         if (decision ~ /^Replaced by ADR-[0-9][0-9][0-9][0-9]\./) {
             replaced[id] = substr(decision, 13, 8)
             decision = trim(substr(decision, 22))

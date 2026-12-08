@@ -6,6 +6,7 @@
 #   TEST_PROCESSED  Host folder mounted as /input/processed
 #   TEST_RUST_LOG   RUST_LOG of avet (default: info)
 #   TEST_SOFTWARE_GPU  Passes AVET_SOFTWARE_GPU=1
+#   TEST_STABLE_INTERVAL_MS  AVET_STABLE_INTERVAL_MS of avet (default: 500), empty for its own interval
 #   TEST_SCENE_REPAIR  The case expects avet to repair its scene list
 #   FIXTURES_DIR    Path to the fixtures run.sh generates
 
@@ -75,6 +76,7 @@ run_avet() {
         -e POLL_INTERVAL=999999 \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
         "${TEST_IMAGE}")
 
     local elapsed=0 failed_line
@@ -137,6 +139,7 @@ run_avet_timed() { # INPUT OUTPUT WAIT_S LOG_PATTERN
         -e POLL_INTERVAL=999999 \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
         "${TEST_IMAGE}")
 
     local elapsed=0
@@ -169,6 +172,7 @@ start_avet() { # INPUT OUTPUT [POLL_INTERVAL [DOCKER_ARG... IMAGE [ARG...]]]
         -e POLL_INTERVAL="$poll" \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
         "$@")
 }
 

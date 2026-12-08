@@ -59,6 +59,7 @@ cargo fmt --check              # formatting
 cargo test --locked            # unit tests
 ./tests/run.sh                 # build the images, then run tests/suites/
 ./tests/run.sh --no-build      # reuse the existing images
+./tests/run.sh --fixtures DIR  # copy the fixtures from DIR instead of generating them
 ./tests/run.sh -j 4            # at most 4 suites at once, half the CPU cores by default
 ./tests/run.sh audio           # only suites matching "audio"
 ./tests/run.sh --verbose       # print the container logs of a failed suite
@@ -74,6 +75,7 @@ cargo test --locked            # unit tests
 - Output avet reads from a tool gets a check in `tests/suites/tools.sh`.
 - A case whose source makes avet repair its scene list sets `TEST_SCENE_REPAIR=1`.
 - `TEST_SOFTWARE_GPU=1` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device. `target_quality.sh` runs the search that way.
+- avet in the suites checks every 0.5 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=500`. A case that tests the wait for a copy sets `TEST_STABLE_INTERVAL_MS=''` to keep avet's own interval.
 - `tests/local/` is gitignored for trying the image on your own samples.
 - A new case takes a `$WORKDIR/<n>` number no other case in its suite uses.
 - Slow a suite down with `TEST_CPUS`, not `TEST_CPUSET`.
@@ -83,7 +85,7 @@ cargo test --locked            # unit tests
 
 - Rust 2024, formatted with rustfmt.
 - Formatters run with their defaults and `.editorconfig`, and CI checks the formatting.
-- Shell scripts pass `shellcheck -S warning $(git ls-files '*.sh')` and `shfmt -d $(git ls-files '*.sh')`.
+- Shell scripts pass [ShellCheck](https://www.shellcheck.net/) and [shfmt](https://github.com/mvdan/sh): `shellcheck -S warning $(git ls-files '*.sh')` and `shfmt -d $(git ls-files '*.sh')`.
 - `rust-version` is 1.95, and CI checks that the code builds with it.
 - American English in code, comments, tests and docs.
 - Errors are `anyhow::Result` with a `.context()` naming the failed step. A failed job must never stop the scan loop.
@@ -192,7 +194,7 @@ Fixed
 - CI fails while one of these versions differs between the image and the AppImage.
 - Pinned sources use release tags. Only a rolling-release source such as SVT-AV1-HDR pins a commit.
 - MKVToolNix in the image and the AppImage comes from mkvtoolnix.download, not from Ubuntu.
-- Renovate opens the bumps and the fixes for known vulnerabilities. Dependabot stays off.
+- [Renovate](https://docs.renovatebot.com/) opens the bumps and the fixes for known vulnerabilities. [Dependabot](https://docs.github.com/en/code-security/dependabot) stays off.
 - Renovate merges every update on its own once CI passes, except for these, which the maintainer merges:
   - major updates, other than those of GitHub Actions and of tools that only build or test
   - updates of the base image, other than patches

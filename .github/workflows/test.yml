@@ -169,13 +169,21 @@ jobs:
             [ "$(avet --version)" = "avet $AVET_VERSION" ]
           '
 
-      - name: Upload test images
+      - name: Generate fixtures
+        run: |
+          docker load -i "$RUNNER_TEMP/avet-fixture-tools.tar"
+          mkdir "$RUNNER_TEMP/fixtures"
+          FIXTURES_DIR="$RUNNER_TEMP/fixtures" TEST_IMAGE=avet:test TOOLS_IMAGE=avet:fixture-tools sh tests/fixtures.sh
+          tar -C "$RUNNER_TEMP/fixtures" --zstd -cf "$RUNNER_TEMP/fixtures.tar.zst" .
+
+      - name: Upload test images and fixtures
         uses: actions/upload-artifact@v7
         with:
-          name: avet-test-image-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
+          name: avet-test-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/avet-test.tar
             ${{ runner.temp }}/avet-fixture-tools.tar
+            ${{ runner.temp }}/fixtures.tar.zst
           if-no-files-found: error
           retention-days: 1
 
@@ -200,10 +208,10 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
 
-      - name: Download test images
+      - name: Download test images and fixtures
         uses: actions/download-artifact@v8
         with:
-          name: avet-test-image-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
+          name: avet-test-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
           path: ${{ runner.temp }}
 
       - name: Load test images
@@ -214,4 +222,7 @@ jobs:
       - name: Run integration tests
         env:
           SUITE: ${{ matrix.suite }}
-        run: ./tests/run.sh --no-build --verbose "$SUITE"
+        run: |
+          mkdir "$RUNNER_TEMP/fixtures"
+          tar -C "$RUNNER_TEMP/fixtures" --zstd -xf "$RUNNER_TEMP/fixtures.tar.zst"
+          ./tests/run.sh --no-build --verbose --fixtures "$RUNNER_TEMP/fixtures" "$SUITE"
