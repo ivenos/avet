@@ -82,25 +82,6 @@ jobs:
       - name: Check
         run: cargo check --locked --all-targets
 
-  suites:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      list: ${{ steps.suites.outputs.list }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-
-      - name: List suites
-        id: suites
-        run: |
-          list=$(find tests/suites -name '*.sh' -printf '%f\n' | sed 's/\.sh$//' | sort | jq -Rsc 'split("\n")[:-1]')
-          # An empty matrix skips the job, and a skipped job counts as passed below.
-          [ "$list" != "[]" ] || { echo "::error::no test suites found"; exit 1; }
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-
   image:
     name: image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -160,6 +141,7 @@ jobs:
             ffmpeg   -hide_banner -version >/dev/null
             ffprobe  -hide_banner -version >/dev/null
             mkvmerge --version             >/dev/null
+            mkvpropedit --version          >/dev/null
             SvtAv1EncApp           --version >/dev/null
             SvtAv1EncApp-hdr       --version >/dev/null
             SvtAv1EncApp-essential --version >/dev/null
@@ -188,14 +170,14 @@ jobs:
           retention-days: 1
 
   integration:
-    name: integration (${{ matrix.suite }}, ${{ matrix.arch }})
+    name: integration (${{ matrix.shard }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [suites, image]
+    needs: image
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.suites.outputs.list) }}
+        shard: ["1/4", "2/4", "3/4", "4/4"]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -221,8 +203,8 @@ jobs:
 
       - name: Run integration tests
         env:
-          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
         run: |
           mkdir "$RUNNER_TEMP/fixtures"
           tar -C "$RUNNER_TEMP/fixtures" --zstd -xf "$RUNNER_TEMP/fixtures.tar.zst"
-          ./tests/run.sh --no-build --verbose --fixtures "$RUNNER_TEMP/fixtures" "$SUITE"
+          ./tests/run.sh --no-build --verbose --fixtures "$RUNNER_TEMP/fixtures" --shard "$SHARD" -j 8

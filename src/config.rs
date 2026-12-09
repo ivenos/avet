@@ -58,6 +58,8 @@ pub struct AvetConfig {
     pub bit_depth: Option<u8>,
     #[serde(default)]
     pub keep_temp: bool,
+    #[serde(default)]
+    pub provenance: bool,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -69,6 +71,8 @@ pub struct SubtitleConfig {
     #[serde(default)]
     #[cfg_attr(test, schemars(inner(regex(pattern = LANGUAGE_CODE))))]
     pub language_whitelist: Vec<String>,
+    #[cfg_attr(test, schemars(regex(pattern = SUBTITLE_TITLE)))]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default, PartialEq, Clone, Copy)]
@@ -97,6 +101,8 @@ pub struct AudioConfig {
     pub lossless: Option<AudioProfile>,
     #[serde(default)]
     pub codec_rules: HashMap<String, AudioProfile>,
+    #[cfg_attr(test, schemars(regex(pattern = AUDIO_TITLE)))]
+    pub title: Option<String>,
 }
 
 /// Override whose unset fields inherit from [audio].
@@ -126,6 +132,12 @@ pub enum Bitrate {
 /// The bases `validate_languages` takes.
 #[cfg(test)]
 const LANGUAGE_CODE: &str = r"^\s*[A-Za-z]{3}([-_][\s\S]*)?\s*$";
+
+/// The templates `crate::title::check` takes.
+#[cfg(test)]
+const AUDIO_TITLE: &str = r"^([^{}]|\{(format|channels|codec|flags|title)\})*$";
+#[cfg(test)]
+const SUBTITLE_TITLE: &str = r"^([^{}]|\{(format|flags|title)\})*$";
 
 /// What `parse_bitrate` reads as 1000 bit/s or more.
 #[cfg(test)]
@@ -681,6 +693,23 @@ impl Config {
             ),
         ] {
             validate_languages(key, whitelist)?;
+        }
+        for (key, template, placeholders) in [
+            (
+                "audio.title",
+                &self.audio.title,
+                crate::title::AUDIO_PLACEHOLDERS,
+            ),
+            (
+                "subtitles.title",
+                &self.subtitles.title,
+                crate::title::SUBTITLE_PLACEHOLDERS,
+            ),
+        ] {
+            if let Some(template) = template {
+                crate::title::check(template, placeholders)
+                    .map_err(|e| anyhow::anyhow!("{key} \"{template}\" {e}"))?;
+            }
         }
         validate_audio(
             "audio",
@@ -1267,6 +1296,33 @@ mod tests {
                 err.contains(&format!("{section}.language_whitelist")),
                 "{bad}: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn a_title_template_takes_only_the_placeholders_of_its_table() {
+        let profile = |section: &str, template: &str| {
+            format!("encoder = \"svt-av1\"\n[{section}]\ntitle = {template:?}\n")
+        };
+        for (section, good) in [
+            ("audio", "{format} {channels} ({codec})"),
+            ("audio", "{title} ({codec}, {flags})"),
+            ("subtitles", "{format} ({flags})"),
+            ("subtitles", ""),
+        ] {
+            Config::from_str_for_test(&profile(section, good))
+                .unwrap_or_else(|e| panic!("{good}: {e:#}"));
+        }
+        for (section, bad) in [
+            ("audio", "{format} {language}"),
+            ("audio", "{format"),
+            ("subtitles", "{codec}"),
+            ("subtitles", "{format}}"),
+        ] {
+            let err = Config::from_str_for_test(&profile(section, bad))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("{section}.title")), "{bad}: {err}");
         }
     }
 

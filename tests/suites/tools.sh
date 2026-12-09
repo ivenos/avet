@@ -168,4 +168,24 @@ code=$(tool sh -c 'ffmpeg -nostdin -hide_banner -loglevel quiet -re -f lavfi -i 
 empty=$(ffprobe -v error -select_streams s:0 -show_entries packet=size -of csv=p=0 "$FIXTURES_DIR/subs_text.mp4" | head -n 1 | tr -d ,)
 [ "$empty" = 2 ] || fail "mov_text: the empty sample has $empty bytes, avet reads 2"
 
+# the encoders: the first line of --version, which provenance names the encoder by
+for encoder in SvtAv1EncApp SvtAv1EncApp-hdr SvtAv1EncApp-essential; do
+    line=$(tool "$encoder" --version 2>/dev/null | head -n 1)
+    printf '%s\n' "$line" | grep -qE '^SVT-AV1[^ ]* v[^ ]+ \([a-z]+\)$' ||
+        fail "$encoder --version: the first line '$line' is not '<name> v<version> (<build>)'"
+done
+
+# mkvpropedit: track:aN counts audio tracks in ffprobe's order, and an argument with @ in front names an option file
+$FF -f lavfi -i "testsrc2=size=64x64:rate=24" -f lavfi -i "sine=frequency=440" -f lavfi -i "sine=frequency=880" \
+    -t 1 -map 0:v -map 1:a -map 2:a -c:v ffv1 -c:a flac -metadata:s:a:0 title=First "$W/titles.mkv"
+tool mkvpropedit --ui-language en_US "$W/titles.mkv" --edit track:a2 --set name=Second --edit track:a1 --delete name >/dev/null ||
+    fail "mkvpropedit: could not edit the titles"
+[ "$(stream_value "$W/titles.mkv" a:0 stream_tags=title)" = - ] || fail "mkvpropedit: --delete name kept the first title"
+[ "$(stream_value "$W/titles.mkv" a:1 stream_tags=title)" = Second ] || fail "mkvpropedit: track:a2 is not the second audio track"
+cp "$W/titles.mkv" "$W/@titles.mkv"
+tool sh -c "cd '$W' && mkvpropedit @titles.mkv --edit track:a1 --set name=X" >/dev/null 2>&1 &&
+    fail "mkvpropedit: @titles.mkv was read as a file to edit"
+tool sh -c "cd '$W' && mkvpropedit ./@titles.mkv --edit track:a1 --set name=X" >/dev/null ||
+    fail "mkvpropedit: ./@titles.mkv was not read as a file to edit"
+
 test_done

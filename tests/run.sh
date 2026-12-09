@@ -13,9 +13,9 @@ export VERBOSE=0
 NO_BUILD=0
 FILTER=""
 FIXTURES_FROM=""
-DURATIONS="${XDG_CACHE_HOME:-$HOME/.cache}/avet-tests/durations"
-JOBS=$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2) / 2))
-[ "$JOBS" -ge 1 ] || JOBS=1
+SHARD=""
+CASE=""
+JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -33,18 +33,28 @@ while [ $# -gt 0 ]; do
         JOBS="${2:-}"
         [ $# -lt 2 ] || shift
         ;;
+    --shard)
+        SHARD="${2:-}"
+        [ $# -lt 2 ] || shift
+        ;;
+    --case)
+        CASE="${2:-}"
+        [ $# -lt 2 ] || shift
+        ;;
     -h | --help)
         cat <<'EOF'
 Builds the Docker images, generates fixtures in a temp dir, runs all test
-cases. The fixtures directory is automatically removed on exit. The suites
-that took longest in the last run start first.
+cases. The fixtures directory is automatically removed on exit. All suites
+start at once and share the slots for their cases.
 
 Usage:
   ./tests/run.sh                    full run: build + fixtures + tests
   ./tests/run.sh --no-build         reuse existing images
   ./tests/run.sh --fixtures DIR     copy the fixtures from DIR instead of generating them
   ./tests/run.sh --verbose          print container logs on failure
-  ./tests/run.sh -j 4               run at most 4 suites at once (default: half the CPU cores)
+  ./tests/run.sh -j 4               run at most 4 cases at once (default: one per CPU core)
+  ./tests/run.sh --shard 2/4        run only the second of four equal shares of the cases
+  ./tests/run.sh --case case_cut    run only case_cut, in the suites that have it
   ./tests/run.sh audio              filter: only tests matching "audio"
 
 Environment:
@@ -75,6 +85,29 @@ case "$JOBS" in
     ;;
 esac
 
+case "$CASE" in
+*[!A-Za-z0-9_]*)
+    printf "ERROR: --case needs the name of a case function, got '%s'\n" "$CASE" >&2
+    exit 2
+    ;;
+esac
+
+SHARD_N=1
+SHARDS=1
+if [ -n "$SHARD" ]; then
+    SHARD_N=${SHARD%%/*}
+    SHARDS=${SHARD#*/}
+    case "$SHARD_N:$SHARDS:$SHARD" in
+    [1-9]*:[1-9]*:*/*) ;;
+    *) SHARDS=0 ;;
+    esac
+    case "$SHARD_N$SHARDS" in *[!0-9]*) SHARDS=0 ;; esac
+    if [ "$SHARDS" -eq 0 ] || [ "$SHARD_N" -gt "$SHARDS" ]; then
+        printf "ERROR: --shard needs N/K with 1 <= N <= K, got '%s'\n" "$SHARD" >&2
+        exit 2
+    fi
+fi
+
 GREEN='\033[0;32m'
 RED='\033[0;31m'
 YELLOW='\033[0;33m'
@@ -82,6 +115,11 @@ NC='\033[0m'
 
 if [ -n "$FILTER" ] && ! ls "$CASES_DIR" | sed -n 's/\.sh$//p' | grep -qF "$FILTER"; then
     printf "${RED}ERROR:${NC} filter '%s' matches no suite\n" "$FILTER"
+    exit 2
+fi
+
+if [ -n "$CASE" ] && ! grep -q "^$CASE() {" "$CASES_DIR"/*.sh; then
+    printf "${RED}ERROR:${NC} no suite has a case '%s'\n" "$CASE"
     exit 2
 fi
 
@@ -124,31 +162,39 @@ for case_script in "$CASES_DIR"/*.sh; do
     name=$(basename "$case_script" .sh)
     if [ -n "$FILTER" ] && ! echo "$name" | grep -qF "$FILTER"; then
         SKIP=$((SKIP + 1))
+    elif [ -n "$CASE" ] && ! grep -q "^$CASE() {" "$case_script"; then
+        SKIP=$((SKIP + 1))
+    elif ! grep -q '^ *spawn ' "$case_script" &&
+        [ $(($(printf %s "$name" | cksum | cut -d' ' -f1) % SHARDS + 1)) -ne "$SHARD_N" ]; then
+        SKIP=$((SKIP + 1))
     else
         echo "$name"
     fi
 done >"$RESULTS/suites"
 
-while read -r name; do
-    secs=$(awk -v n="$name" '$1 == n { print $2 }' "$DURATIONS" 2>/dev/null)
-    echo "${secs:-999999} $name"
-done <"$RESULTS/suites" | sort -k1,1rn -k2,2 | cut -d ' ' -f 2 >"$RESULTS/order"
+AVET_TEST_SLOTS="$RESULTS/slots"
+mkfifo "$AVET_TEST_SLOTS" || exit 1
+exec 9<>"$AVET_TEST_SLOTS"
+i=0
+while [ "$i" -lt "$JOBS" ]; do
+    echo >&9
+    i=$((i + 1))
+done
+AVET_TEST_SHARD=$SHARD
+AVET_TEST_CASE=$CASE
+export AVET_TEST_SLOTS AVET_TEST_SHARD AVET_TEST_CASE
 
-printf "\n=== avet Integration Test Suite (%s at once) ===\n\n" "$JOBS"
+printf "\n=== avet Integration Test Suite (%s cases at once) ===\n\n" "$JOBS"
 
-xargs -P "$JOBS" -I {} sh -c '
+xargs -P 0 -I {} sh -c '
     trap "exit 130" INT TERM
     start=$(date +%s)
     sh "$CASES_DIR/$1.sh" > "$RESULTS/$1.out" 2>&1
     echo $? > "$RESULTS/$1.rc"
     if [ "$(cat "$RESULTS/$1.rc")" -eq 0 ]; then result="${GREEN}PASS${NC}"; else result="${RED}FAIL${NC}"; fi
     secs=$(( $(date +%s) - start ))
-    echo "$1 $secs" > "$RESULTS/$1.secs"
     printf "  %-40s%b %4ss\n" "$1" "$result" "$secs"
-' _ {} <"$RESULTS/order"
-
-cat "$RESULTS"/*.secs "$DURATIONS" 2>/dev/null | awk '!seen[$1]++' >"$RESULTS/durations"
-mkdir -p "${DURATIONS%/*}" && mv "$RESULTS/durations" "$DURATIONS"
+' _ {} <"$RESULTS/suites"
 
 PASS=0
 FAIL=0

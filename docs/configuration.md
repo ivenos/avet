@@ -33,6 +33,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `keyint` | `false` | `true`, `false` | Keyframe about every 5 s |
 | `dv` | `false` | `true`, `false` | Carry Dolby Vision as AV1 profile 10 |
 | `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
+| `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
 
 - `scale` counts the height before rotation. Taller sources are scaled down with Lanczos.
 - `keyint` in `[encoder_params]` wins over `keyint`.
@@ -42,6 +43,8 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
+- `provenance` writes the Matroska tags `ENCODER`, `ENCODER_SETTINGS` and `SOURCE`, and `QUALITY` with `[target_quality]`. Copied tracks get none.
+- `ENCODER` names avet's version and the encoder with its version, such as `SVT-AV1 v4.3.1` or `libopus 1.4`. `SOURCE` holds the source's format and file name.
 
 ## `[audio]`
 
@@ -52,12 +55,23 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `bitrate` | - | `"192k"`, or a table per layout | Required for lossy codecs |
 | `options` | `{}` | table, e.g. `{ compression_level = 12 }` | Extra per-track encoder options |
 | `language_whitelist` | `[]` | ISO 639-2 codes, e.g. `["eng"]` | Keep only these languages. Empty keeps all |
+| `title` | - | text with placeholders, e.g. `"{format} {channels} ({codec})"` | Title of every audio track. Unset keeps the source title |
 
 - A `bitrate` table takes `mono`, `stereo`, `3.0`, `quad`, `5.0`, `5.1`, `6.1`, `7.1` and `default`. A layout missing without `default` gets the encoder's own bitrate.
 - The whitelist matches both spellings (`deu` and `ger`). Tracks without a language or tagged `und` are always kept. The log names each track it leaves out.
 - A whitelist that matches no audio track keeps all of them, with a warning.
 - Language tags keep their region and script, such as `pt-BR` or `zh-Hant`.
-- Re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
+- Without `title`, re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
+- `title` takes `{format}`, `{channels}`, `{codec}`, `{flags}` and `{title}`.
+- `{format}` is the source format, such as `Dolby Digital Plus Atmos`, `DTS-HD Master Audio` or `HE-AAC`.
+- `{channels}` is the layout written, such as `2.0`, `5.1` or `7.1.4`.
+- `{codec}` is the codec avet encodes to, such as `Opus`. It is empty for a copied track.
+- `{flags}` lists `Commentary` and `Audio Description`. They come from the track's flags or from the words commentary, description and descriptive in its title.
+- `{title}` is the source title without the codec an earlier encode added.
+- A group in parentheses that comes out empty is left out with the space before it. `{format} {channels} ({codec})` gives `Dolby Digital Plus 5.1` for a copied track and `Dolby Digital Plus 5.1 (Opus)` for an encoded one.
+- Empty items of a comma list in parentheses are left out.
+- A title that is only a group in parentheses loses them: `{title} ({codec})` gives `Opus` for a source without a title.
+- A title that comes out empty removes the track's title.
 - Copied Blu-ray LPCM is stored as PCM, copied LATM AAC from DVB-T2 as plain AAC.
 - Copied audio that Matroska has no codec ID for is stored as PCM.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
@@ -88,10 +102,14 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 |---|---|---|---|
 | `mode` | `"copy"` | `"copy"`, `"strip"` | Keep or drop subtitle tracks |
 | `language_whitelist` | `[]` | as in `[audio]` | Keep only these languages. Empty keeps all |
+| `title` | - | text with placeholders, e.g. `"{format} ({flags})"` | Title of every subtitle track. Unset keeps the source title |
 
 - A whitelist that matches no subtitle track leaves the output without subtitles, with a warning.
 - Chapters are always kept.
 - MP4 text subtitles become SRT. Tracks Matroska cannot hold, such as TTML, are skipped.
+- `title` takes `{format}`, `{flags}` and `{title}`, with the rules of `[audio]`.
+- `{format}` is the format written, such as `SRT`, `ASS`, `PGS` or `VobSub`.
+- `{flags}` lists `Forced`, `SDH` and `Commentary`. They come from the track's flags or from the words forced, SDH, CC and commentary in its title.
 
 ## `[scene_detection]`
 
@@ -135,4 +153,5 @@ jod = 9.5
 - CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames, measured without film grain.
 - A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
+- A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

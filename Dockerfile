@@ -222,7 +222,6 @@ RUN printf 'path-exclude=%s\n' \
         '/usr/lib/*/gbm/dri_gbm.so' \
         '/usr/lib/*/libvulkan_gfxstream.so' \
         '/usr/share/vulkan/icd.d/gfxstream_vk_icd.json' \
-        '/usr/bin/mkvpropedit' \
         '/usr/bin/bluray_dump' \
         '/usr/bin/hevcc_dump' \
         '/usr/bin/xyzvc_dump' \

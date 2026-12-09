@@ -489,6 +489,17 @@ fn output_shape(decoded: &PixelFormat, opts: OpenOpts) -> (u8, PixelSubsampling)
     (depth, subsampling)
 }
 
+pub fn output_depth(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> u8 {
+    output_shape(
+        decoded,
+        OpenOpts {
+            target_bit_depth,
+            keep_subsampling: false,
+        },
+    )
+    .0
+}
+
 pub fn conversion_notes(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> Vec<String> {
     let (depth, subsampling) = output_shape(
         decoded,

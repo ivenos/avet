@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -123,13 +124,21 @@ struct FfprobeStream {
     #[serde(default)]
     id: Option<String>,
     #[serde(default)]
+    bit_rate: Option<String>,
+    #[serde(default)]
     tags: FfprobeTags,
+    #[serde(default)]
+    disposition: FfprobeDisposition,
 }
 
 #[derive(Deserialize, Default)]
 struct FfprobeTags {
     language: Option<String>,
     title: Option<String>,
+    #[serde(rename = "BPS")]
+    bps: Option<String>,
+    #[serde(rename = "BPS-eng")]
+    bps_eng: Option<String>,
 }
 
 struct AudioTrack {
@@ -146,6 +155,8 @@ struct AudioTrack {
     stream_id: Option<String>,
     language: Option<String>,
     title: Option<String>,
+    bit_rate: Option<u64>,
+    disposition: crate::title::Disposition,
 }
 
 struct AudioCodecs {
@@ -289,7 +300,7 @@ fn is_lossless(codec_name: &str, profile: Option<&str>, lossless: &HashSet<Strin
     codec_name.starts_with("pcm_") || lossless.contains(codec_name)
 }
 
-fn codec_display(codec: &str) -> &str {
+pub(crate) fn codec_display(codec: &str) -> &str {
     match codec {
         "libopus" | "opus" => "Opus",
         "flac" => "FLAC",
@@ -320,6 +331,15 @@ struct FfprobeDisposition {
 }
 
 impl FfprobeDisposition {
+    fn flags(&self) -> crate::title::Disposition {
+        crate::title::Disposition {
+            forced: self.forced != 0,
+            hearing_impaired: self.hearing_impaired != 0,
+            comment: self.comment != 0,
+            visual_impaired: self.visual_impaired != 0,
+        }
+    }
+
     fn to_mkvmerge_flags(&self, tid: usize) -> Vec<String> {
         let t = tid.to_string();
         let yn = |v: i32| if v != 0 { "yes" } else { "no" };
@@ -413,7 +433,7 @@ fn probe_audio_tracks(
     let parsed: FfprobeOutput = crate::ext::ffprobe_json(
         &[options, STREAMS_ONLY, &["-v", "error",
           "-show_entries",
-          "stream=codec_type,id,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding:stream_tags=language,title",
+          "stream=codec_type,id,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,BPS,BPS-eng:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
           "-of", "json"]].concat(),
         source_file,
     )?;
@@ -446,6 +466,11 @@ fn probe_audio_tracks(
             stream_id: s.id,
             language: s.tags.language,
             title: s.tags.title,
+            bit_rate: [s.bit_rate, s.tags.bps, s.tags.bps_eng]
+                .into_iter()
+                .flatten()
+                .find_map(|b| b.parse().ok()),
+            disposition: s.disposition.flags(),
         })
         .collect();
     Ok((tracks, untyped))
@@ -786,7 +811,7 @@ fn whole_packets_within(skip: f64, samples: impl Iterator<Item = Option<f64>>) -
     count
 }
 
-fn channel_names(layout: &str) -> Option<Vec<&str>> {
+pub(crate) fn channel_names(layout: &str) -> Option<Vec<&str>> {
     let layout = layout
         .split_once(" channels (")
         .and_then(|(_, names)| names.strip_suffix(')'))
@@ -928,7 +953,7 @@ fn fold_unplaced(source: &[&str]) -> Option<String> {
 }
 
 /// Drops the trailing "(Marker)" an earlier encode added.
-fn strip_codec_marker<'a>(title: &'a str, marker: &str) -> &'a str {
+pub(crate) fn strip_codec_marker<'a>(title: &'a str, marker: &str) -> &'a str {
     title
         .strip_suffix(')')
         .and_then(|t| t.strip_suffix(marker))
@@ -957,11 +982,15 @@ enum Action {
 struct PlannedTrack {
     audio_index: usize,
     codec_name: String,
+    profile: Option<String>,
     channels: Option<u32>,
     channel_layout: Option<String>,
+    sample_rate: u32,
     bits_per_raw_sample: u32,
+    bit_rate: Option<u64>,
     language: Option<String>,
     title: Option<String>,
+    named: Option<String>,
     lossless: bool,
     action: Action,
 }
@@ -1199,14 +1228,22 @@ pub fn plan(source_file: &Path, config: &AudioConfig, stem: &str) -> Result<Audi
                 layout,
             }
         };
+        let named = config
+            .title
+            .as_deref()
+            .map(|template| track_title(template, &track, &action));
         planned.push(PlannedTrack {
             audio_index: track.audio_index,
             codec_name: track.codec_name,
+            profile: track.profile,
             channels: track.channels,
             channel_layout: track.channel_layout,
+            sample_rate: track.sample_rate,
             bits_per_raw_sample: track.bits_per_raw_sample,
+            bit_rate: track.bit_rate,
             language: track.language,
             title: track.title,
+            named,
             lossless,
             action,
         });
@@ -1237,6 +1274,57 @@ impl AudioPlan {
             .filter_map(|t| match t.action {
                 Action::FromSource { id } => Some((t.audio_index, id)),
                 _ => None,
+            })
+            .collect()
+    }
+
+    pub fn provenance(&self, source_name: &str) -> Vec<(usize, crate::provenance::Tags)> {
+        self.extracted()
+            .iter()
+            .enumerate()
+            .filter_map(|(tid, t)| {
+                let Action::Encode {
+                    codec,
+                    bitrate,
+                    options,
+                    ..
+                } = &t.action
+                else {
+                    return None;
+                };
+                let written = crate::title::channels(
+                    written_layout(t.channel_layout.as_deref(), &t.action),
+                    t.channels,
+                );
+                let settings: Vec<String> = bitrate
+                    .iter()
+                    .filter_map(|b| crate::config::parse_bitrate(b).ok())
+                    .map(crate::provenance::kbps)
+                    .chain(options.iter().map(|(k, v)| format!("{k}={v}")))
+                    .chain(Some(written).filter(|w| !w.is_empty()))
+                    .collect();
+                let mut format = source_label(&t.codec_name, t.profile.as_deref());
+                let channels = crate::title::channels(t.channel_layout.as_deref(), t.channels);
+                if !channels.is_empty() {
+                    format = format!("{format} {channels}");
+                }
+                let source: Vec<String> = std::iter::once(format)
+                    .chain(t.bit_rate.map(crate::provenance::kbps))
+                    .chain((t.sample_rate > 0).then(|| crate::provenance::khz(t.sample_rate)))
+                    .collect();
+                Some((
+                    tid,
+                    crate::provenance::Tags {
+                        encoder: format!(
+                            "avet {}, {}",
+                            crate::VERSION,
+                            crate::provenance::audio_encoder(codec)
+                        ),
+                        settings: settings.join(" / "),
+                        quality: None,
+                        source: format!("{} / {source_name}", source.join(", ")),
+                    },
+                ))
             })
             .collect()
     }
@@ -1550,6 +1638,59 @@ fn encoded_title(title: Option<&str>, marker: &str) -> String {
             }
         }
         _ => marker.to_string(),
+    }
+}
+
+fn written_layout<'a>(layout: Option<&'a str>, action: &'a Action) -> Option<&'a str> {
+    match action {
+        Action::Encode {
+            layout: Some((name, _)),
+            ..
+        } => Some(name),
+        _ => layout,
+    }
+}
+
+fn track_title(template: &str, track: &AudioTrack, action: &Action) -> String {
+    let source = track.title.as_deref().map(str::trim).unwrap_or_default();
+    let (codec, title) = match action {
+        Action::Encode { codec, .. } => {
+            let marker = codec_display(codec);
+            (marker, strip_codec_marker(source, marker))
+        }
+        _ => ("", source),
+    };
+    let channels = crate::title::channels(
+        written_layout(track.channel_layout.as_deref(), action),
+        track.channels,
+    );
+    let flags = crate::title::flags(
+        crate::title::Kind::Audio,
+        track.disposition,
+        track.title.as_deref(),
+    );
+    crate::title::expand(
+        template,
+        &[
+            (
+                "format",
+                &crate::title::audio_format(&track.codec_name, track.profile.as_deref()),
+            ),
+            ("channels", &channels),
+            ("codec", codec),
+            ("flags", &flags),
+            ("title", title),
+        ],
+    )
+}
+
+fn source_label(codec: &str, profile: Option<&str>) -> String {
+    match codec {
+        "dts" => profile.unwrap_or("DTS").to_string(),
+        "truehd" => "TrueHD".into(),
+        c if c.starts_with("pcm_") => "PCM".into(),
+        c if codec_display(c) == c => c.to_uppercase(),
+        c => codec_display(c).to_string(),
     }
 }
 
@@ -1929,6 +2070,7 @@ pub fn mux_final(
         cmd.arg("--timestamps").arg(spec);
     }
     cmd.args(video_args);
+    cmd.args(&sources.video_options);
     cmd.arg(video_path);
 
     if has_tracks {
@@ -1947,6 +2089,7 @@ pub fn mux_final(
                 cmd.arg("--sync").arg(format!("{tid}:{shift}"));
             }
         }
+        cmd.args(&sources.tracks_options);
         cmd.arg(tracks_path);
     }
 
@@ -1978,6 +2121,7 @@ pub fn mux_final(
     if chapter_shift_ms != 0 && has_chapters(source_file)? {
         cmd.arg("--chapter-sync").arg(chapter_shift_ms.to_string());
     }
+    cmd.args(&sources.source_options);
     cmd.arg(source_file);
 
     let out = crate::ext::mkvmerge_output(
@@ -2002,20 +2146,62 @@ pub struct Sources {
     pub source_audio: Vec<(usize, u64)>,
     pub extracted_subtitles: Vec<usize>,
     pub source_subtitles: Vec<(usize, u64)>,
+    pub video_options: Vec<OsString>,
+    pub tracks_options: Vec<OsString>,
+    pub source_options: Vec<OsString>,
     probe: &'static [&'static str],
     stem: String,
 }
 
+fn track_name(id: impl std::fmt::Display, name: &str) -> [OsString; 2] {
+    ["--track-name".into(), format!("{id}:{name}").into()]
+}
+
 impl Sources {
     pub fn new(plan: &AudioPlan, subtitles: &crate::subtitle::SubtitlePlan) -> Self {
+        let extracted = plan.extracted();
+        let mut tracks_options: Vec<OsString> = extracted
+            .iter()
+            .enumerate()
+            .filter_map(|(tid, t)| t.named.as_deref().map(|name| track_name(tid, name)))
+            .flatten()
+            .collect();
+        let mut source_options: Vec<OsString> = plan
+            .tracks
+            .iter()
+            .filter_map(|t| match (&t.action, t.named.as_deref()) {
+                (Action::FromSource { id }, Some(name)) => Some(track_name(id, name)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        for (n, (index, _)) in subtitles.extract.iter().enumerate() {
+            if let Some(name) = subtitles.titles.get(index) {
+                tracks_options.extend(track_name(extracted.len() + n, name));
+            }
+        }
+        for (index, id) in &subtitles.from_source {
+            if let Some(name) = subtitles.titles.get(index) {
+                source_options.extend(track_name(id, name));
+            }
+        }
         Sources {
-            extracted_audio: plan.extracted().iter().map(|t| t.audio_index).collect(),
+            extracted_audio: extracted.iter().map(|t| t.audio_index).collect(),
             source_audio: plan.source_tracks(),
             extracted_subtitles: subtitles.extract.iter().map(|(i, _)| *i).collect(),
             source_subtitles: subtitles.from_source.clone(),
+            video_options: Vec::new(),
+            tracks_options,
+            source_options,
             probe: plan.probe,
             stem: plan.stem.clone(),
         }
+    }
+
+    pub fn add_tags(options: &mut Vec<OsString>, id: usize, path: &Path) {
+        let mut spec = OsString::from(format!("{id}:"));
+        spec.push(path);
+        options.extend(["--tags".into(), spec]);
     }
 
     fn source_args(&self) -> Vec<String> {
@@ -2493,6 +2679,9 @@ mod tests {
             source_audio: vec![(1, 5)],
             extracted_subtitles: vec![0, 2],
             source_subtitles: vec![(1, 7)],
+            video_options: vec![],
+            tracks_options: vec![],
+            source_options: vec![],
             probe: &[],
             stem: String::new(),
         };
@@ -2506,6 +2695,9 @@ mod tests {
             source_audio: vec![(0, 1)],
             extracted_subtitles: vec![],
             source_subtitles: vec![],
+            video_options: vec![],
+            tracks_options: vec![],
+            source_options: vec![],
             probe: &[],
             stem: String::new(),
         };
@@ -2913,6 +3105,8 @@ mod tests {
             stream_id: None,
             language: None,
             title: None,
+            bit_rate: None,
+            disposition: crate::title::Disposition::default(),
         };
         assert_eq!(pcm_codec(&track("s16", 16)), "pcm_s16le");
         assert_eq!(pcm_codec(&track("s16", 0)), "pcm_s16le");
@@ -2927,11 +3121,15 @@ mod tests {
         let track = |audio_index, layout: Option<&str>, channels, action| PlannedTrack {
             audio_index,
             codec_name: "flac".into(),
+            profile: None,
             channels: Some(channels),
             channel_layout: layout.map(str::to_owned),
+            sample_rate: 48000,
             bits_per_raw_sample: 16,
+            bit_rate: None,
             language: Some("eng".into()),
             title: None,
+            named: None,
             lossless: true,
             action,
         };
@@ -3015,5 +3213,177 @@ mod tests {
         assert_eq!(encoded_title(Some("English"), "AAC"), "English (AAC)");
         assert_eq!(encoded_title(Some("AC3"), "Opus"), "AC3 (Opus)");
         assert_eq!(encoded_title(None, "Opus"), "Opus");
+    }
+
+    fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
+        AudioTrack {
+            audio_index: 0,
+            stream_index: 1,
+            codec_name: codec.into(),
+            profile: None,
+            channels: Some(6),
+            channel_layout: Some(layout.into()),
+            sample_rate: 48000,
+            bits_per_raw_sample: 0,
+            sample_fmt: "fltp".into(),
+            initial_padding: 0,
+            stream_id: None,
+            language: Some("eng".into()),
+            title: title.map(str::to_owned),
+            bit_rate: Some(448_000),
+            disposition: crate::title::Disposition::default(),
+        }
+    }
+
+    fn opus_to(layout: &'static str) -> Action {
+        Action::Encode {
+            codec: "libopus".into(),
+            bitrate: Some("320k".into()),
+            options: vec![("compression_level".into(), "10".into())],
+            layout: Some((layout, String::new())),
+        }
+    }
+
+    #[test]
+    fn a_title_template_names_copied_and_encoded_tracks_alike() {
+        let template = crate::title::DEFAULT_AUDIO;
+        let eac3 = source_track("eac3", "5.1(side)", Some("English"));
+        let copy = Action::Copy { preroll: 0 };
+        assert_eq!(
+            track_title(template, &eac3, &copy),
+            "Dolby Digital Plus 5.1"
+        );
+        assert_eq!(
+            track_title(template, &eac3, &opus_to("5.1")),
+            "Dolby Digital Plus 5.1 (Opus)"
+        );
+        let narrow = source_track("truehd", "2.1", None);
+        assert_eq!(
+            track_title(template, &narrow, &opus_to("5.1")),
+            "Dolby TrueHD 5.1 (Opus)",
+            "the channels are the ones written"
+        );
+        let marked = source_track("eac3", "5.1", Some(" English (Opus) "));
+        assert_eq!(
+            track_title("{title} ({codec})", &marked, &opus_to("5.1")),
+            "English (Opus)"
+        );
+        assert_eq!(
+            track_title("{title} ({codec})", &marked, &copy),
+            "English (Opus)"
+        );
+        assert_eq!(track_title("{codec}", &eac3, &copy), "");
+    }
+
+    #[test]
+    fn only_the_tracks_avet_encodes_get_provenance_tags() {
+        let planned = |audio_index, action| PlannedTrack {
+            audio_index,
+            codec_name: "eac3".into(),
+            profile: None,
+            channels: Some(6),
+            channel_layout: Some("5.1(side)".into()),
+            sample_rate: 48000,
+            bits_per_raw_sample: 0,
+            bit_rate: Some(448_000),
+            language: None,
+            title: None,
+            named: None,
+            lossless: false,
+            action,
+        };
+        let plan = AudioPlan {
+            tracks: vec![
+                planned(0, Action::Copy { preroll: 0 }),
+                planned(1, Action::FromSource { id: 4 }),
+                planned(2, Action::Pcm { codec: "pcm_s16le" }),
+                planned(3, opus_to("5.1")),
+            ],
+            probe: &[],
+            stem: "test".into(),
+        };
+        let tags = plan.provenance("Film & Co.mkv");
+        assert_eq!(tags.len(), 1);
+        let (tid, tags) = &tags[0];
+        assert_eq!(*tid, 2, "the third track ffmpeg extracts");
+        assert_eq!(
+            tags.encoder,
+            format!(
+                "avet {}, {}",
+                crate::VERSION,
+                crate::provenance::audio_encoder("libopus")
+            )
+        );
+        assert!(tags.encoder.contains(", libopus 1."), "{}", tags.encoder);
+        assert_eq!(tags.settings, "320 kb/s / compression_level=10 / 5.1");
+        assert_eq!(tags.source, "E-AC-3 5.1, 448 kb/s, 48 kHz / Film & Co.mkv");
+        assert!(tags.quality.is_none());
+    }
+
+    #[test]
+    fn template_titles_reach_the_track_ids_mkvmerge_reads() {
+        let planned = |audio_index, action, named: &str| PlannedTrack {
+            audio_index,
+            codec_name: "eac3".into(),
+            profile: None,
+            channels: Some(6),
+            channel_layout: None,
+            sample_rate: 48000,
+            bits_per_raw_sample: 0,
+            bit_rate: None,
+            language: None,
+            title: None,
+            named: Some(named.into()),
+            lossless: false,
+            action,
+        };
+        let plan = AudioPlan {
+            tracks: vec![
+                planned(0, opus_to("5.1"), "Dolby Digital Plus 5.1 (Opus)"),
+                planned(1, Action::FromSource { id: 4 }, "AAC 2.0"),
+                planned(2, Action::Copy { preroll: 0 }, ""),
+            ],
+            probe: &[],
+            stem: "test".into(),
+        };
+        let subtitles = crate::subtitle::SubtitlePlan {
+            extract: vec![(0, None), (2, Some("srt"))],
+            from_source: vec![(1, 9)],
+            titles: HashMap::from([
+                (0, "PGS".to_string()),
+                (1, "SRT (Forced)".to_string()),
+                (2, "SRT".to_string()),
+            ]),
+        };
+        let sources = Sources::new(&plan, &subtitles);
+        let text = |options: &[OsString]| {
+            options
+                .iter()
+                .map(|o| o.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            text(&sources.tracks_options),
+            [
+                "--track-name",
+                "0:Dolby Digital Plus 5.1 (Opus)",
+                "--track-name",
+                "1:",
+                "--track-name",
+                "2:PGS",
+                "--track-name",
+                "3:SRT",
+            ]
+        );
+        assert_eq!(
+            text(&sources.source_options),
+            [
+                "--track-name",
+                "4:AAC 2.0",
+                "--track-name",
+                "9:SRT (Forced)"
+            ]
+        );
+        assert!(sources.video_options.is_empty());
     }
 }

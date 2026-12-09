@@ -146,6 +146,7 @@ jobs:
             ffmpeg   -hide_banner -version >/dev/null
             ffprobe  -hide_banner -version >/dev/null
             mkvmerge --version             >/dev/null
+            mkvpropedit --version          >/dev/null
             SvtAv1EncApp           --version >/dev/null
             SvtAv1EncApp-hdr       --version >/dev/null
             SvtAv1EncApp-essential --version >/dev/null
@@ -171,7 +172,7 @@ jobs:
 
   push:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     needs: build
     environment:
       name: release

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::audio::Languages;
@@ -22,6 +23,7 @@ pub struct SubtitlePlan {
     pub extract: Vec<(usize, Option<&'static str>)>,
     /// Stream index and mkvmerge track ID.
     pub from_source: Vec<(usize, u64)>,
+    pub titles: HashMap<usize, String>,
 }
 
 pub fn plan(
@@ -45,10 +47,22 @@ pub fn plan(
         codec_name: Option<String>,
         #[serde(default)]
         tags: Tags,
+        #[serde(default)]
+        disposition: Disposition,
     }
     #[derive(Deserialize, Default)]
     struct Tags {
         language: Option<String>,
+        title: Option<String>,
+    }
+    #[derive(Deserialize, Default)]
+    struct Disposition {
+        #[serde(default)]
+        forced: i32,
+        #[serde(default)]
+        hearing_impaired: i32,
+        #[serde(default)]
+        comment: i32,
     }
 
     let probe: Probe = crate::ext::ffprobe_json(
@@ -61,7 +75,7 @@ pub fn plan(
                 "-select_streams",
                 "s",
                 "-show_entries",
-                "stream=index,id,codec_name:stream_tags=language",
+                "stream=index,id,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired,comment",
                 "-of",
                 "json",
             ],
@@ -92,6 +106,29 @@ pub fn plan(
         }
         languages.push(stream.tags.language.clone().unwrap_or_else(|| "und".into()));
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
+        if let Some(template) = &config.title {
+            let written = match &route(&codec) {
+                Route::ExtractWithFfmpeg(Some(convert)) => convert,
+                _ => codec.as_str(),
+            };
+            let disposition = crate::title::Disposition {
+                forced: stream.disposition.forced != 0,
+                hearing_impaired: stream.disposition.hearing_impaired != 0,
+                comment: stream.disposition.comment != 0,
+                visual_impaired: false,
+            };
+            let source = stream.tags.title.as_deref();
+            let flags = crate::title::flags(crate::title::Kind::Subtitles, disposition, source);
+            let name = crate::title::expand(
+                template,
+                &[
+                    ("format", &crate::title::subtitle_format(written)),
+                    ("flags", &flags),
+                    ("title", source.map(str::trim).unwrap_or_default()),
+                ],
+            );
+            plan.titles.insert(index, name);
+        }
         match route(&codec) {
             Route::ExtractWithFfmpeg(convert) => {
                 let legacy =

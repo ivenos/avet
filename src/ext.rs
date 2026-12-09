@@ -3,15 +3,18 @@ use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const DISK_FULL: [&str; 4] = ["No space left", "ENOSPC", "Disk quota exceeded", "EDQUOT"];
 
 static DISK_FULL_ARGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+static SPAWNING: RwLock<()> = RwLock::new(());
 
 /// Resolves an external CLI tool: sibling of the avet binary first, then PATH.
 pub fn external_bin(name: &str) -> OsString {
@@ -56,7 +59,8 @@ fn sibling_of_exe(file_name: &str) -> Option<PathBuf> {
 
 pub fn spawn(cmd: &mut Command, what: &str) -> Result<Child> {
     note_disk_full_args(cmd);
-    match cmd.spawn() {
+    let _spawning = SPAWNING.read().unwrap_or_else(PoisonError::into_inner);
+    match cmd.process_group(0).spawn() {
         Ok(child) => Ok(child),
         Err(e) if e.kind() == std::io::ErrorKind::ArgumentListTooLong => {
             Err(e).with_context(|| format!("start {what}"))
@@ -78,6 +82,7 @@ pub fn output_with_timeout(cmd: &mut Command, secs: u64, what: &str) -> Result<O
     let stderr = drain(child.stderr.take());
 
     let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut pause = Duration::from_millis(1);
     loop {
         match child
             .try_wait()
@@ -112,7 +117,10 @@ pub fn output_with_timeout(cmd: &mut Command, secs: u64, what: &str) -> Result<O
                     last_output(stderr)
                 )));
             }
-            None => std::thread::sleep(Duration::from_millis(200)),
+            None => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(200));
+            }
         }
     }
 }
@@ -241,7 +249,15 @@ fn out_of_space(message: &str) -> bool {
 
 /// mkvmerge otherwise words its messages in the user's language, and under a locale without UTF-8 drops the non-ASCII bytes of its arguments.
 pub fn mkvmerge() -> Command {
-    let mut cmd = Command::new(external_bin("mkvmerge"));
+    mkvtoolnix("mkvmerge")
+}
+
+pub fn mkvpropedit() -> Command {
+    mkvtoolnix("mkvpropedit")
+}
+
+fn mkvtoolnix(tool: &str) -> Command {
+    let mut cmd = Command::new(external_bin(tool));
     cmd.env("LC_ALL", "C.UTF-8")
         .args(["--ui-language", "en_US"]);
     cmd
@@ -263,6 +279,42 @@ pub fn mkvmerge_output(cmd: &mut Command, secs: u64, what: &str) -> Result<Outpu
 pub fn reap(child: &mut std::process::Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A tool between fork and the switch to its own group would escape the kill.
+pub fn exit_with_tools(code: i32) -> ! {
+    let _no_new_tools = SPAWNING.write().unwrap_or_else(PoisonError::into_inner);
+    unsafe extern "C" {
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    for leader in tool_group_leaders(std::process::id()) {
+        if let Ok(group) = i32::try_from(leader) {
+            unsafe { kill(-group, signal_hook::consts::SIGKILL) };
+        }
+    }
+    std::process::exit(code)
+}
+
+/// Only children not reaped yet: the id of a reaped one may belong to another process by now.
+fn tool_group_leaders(parent: u32) -> Vec<u32> {
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    procs
+        .flatten()
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let (ppid, group) = parent_and_group(&stat)?;
+            (ppid == parent && group == pid).then_some(pid)
+        })
+        .collect()
+}
+
+/// The command name in parentheses may hold spaces and parentheses itself.
+fn parent_and_group(stat: &str) -> Option<(u32, u32)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
 }
 
 fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<Vec<u8>> {
@@ -353,6 +405,19 @@ mod tests {
         assert!(
             err.downcast_ref::<crate::job::Transient>().is_some(),
             "got: {err:#}"
+        );
+    }
+
+    #[test]
+    fn a_quick_tool_returns_without_a_fixed_wait() {
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            output_with_timeout(&mut Command::new("true"), 30, "true").unwrap();
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            t0.elapsed()
         );
     }
 
@@ -681,5 +746,27 @@ mod tests {
         let out = output_with_timeout(Command::new("sh").args(["-c", script]), 30, "sh").unwrap();
         assert!(out.status.success());
         assert_eq!((out.stdout.len(), out.stderr.len()), (1_000_000, 1_000_000));
+    }
+
+    #[test]
+    fn a_started_tool_leads_its_own_group_until_it_is_reaped() {
+        let mut child = spawn(
+            Command::new("sleep").arg("30").stdin(Stdio::null()),
+            "sleep",
+        )
+        .unwrap();
+        let pid = child.id();
+        assert!(tool_group_leaders(std::process::id()).contains(&pid));
+        reap(&mut child);
+        assert!(!tool_group_leaders(std::process::id()).contains(&pid));
+    }
+
+    #[test]
+    fn a_command_name_with_parentheses_does_not_shift_the_stat_fields() {
+        assert_eq!(
+            parent_and_group("42 (a) b (c) S 7 42 42 0 -1"),
+            Some((7, 42))
+        );
+        assert_eq!(parent_and_group("42 (sh) S"), None);
     }
 }

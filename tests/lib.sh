@@ -6,9 +6,12 @@
 #   TEST_PROCESSED  Host folder mounted as /input/processed
 #   TEST_RUST_LOG   RUST_LOG of avet (default: info)
 #   TEST_SOFTWARE_GPU  Passes AVET_SOFTWARE_GPU=1
-#   TEST_STABLE_INTERVAL_MS  AVET_STABLE_INTERVAL_MS of avet (default: 500), empty for its own interval
+#   TEST_STABLE_INTERVAL_MS  AVET_STABLE_INTERVAL_MS of avet (default: 100), empty for its own interval
 #   TEST_SCENE_REPAIR  The case expects avet to repair its scene list
 #   FIXTURES_DIR    Path to the fixtures run.sh generates
+#   AVET_TEST_SLOTS  FIFO of the slots run.sh shares among all suites (default: one slot of its own)
+#   AVET_TEST_SHARD  N/K to run only every K-th case, as run.sh --shard does (default: all cases)
+#   AVET_TEST_CASE  The only case function to run, as run.sh --case does (default: all cases)
 
 TEST_IMAGE="${TEST_IMAGE:-avet:test}"
 # run.sh generates the fixtures and exports this; a suite run on its own has no source
@@ -22,9 +25,29 @@ _FAIL=0
 _ERRORS=""
 _LOGGED=""
 _DONE=0
+_CASES=0
+_IN_CASE=0
+_CASE_DONE=0
+_SHARD=0
+_SHARDS=1
+_SPAWNS=0
+if [ -n "${AVET_TEST_SHARD:-}" ]; then
+    _SHARD=$((${AVET_TEST_SHARD%%/*} - 1))
+    _SHARDS=${AVET_TEST_SHARD#*/}
+    _SPAWNS=$(($(basename "$0" .sh | tr -d '\n' | cksum | cut -d' ' -f1) % _SHARDS))
+fi
 _SCRATCH=$(mktemp -d)
 RUN_LOGS=""
 _ESC=$(printf '\033')
+
+if [ -z "${AVET_TEST_SLOTS:-}" ]; then
+    AVET_TEST_SLOTS="$_SCRATCH/slots"
+    mkfifo "$AVET_TEST_SLOTS"
+    exec 9<>"$AVET_TEST_SLOTS"
+    echo >&9
+else
+    exec 9<>"$AVET_TEST_SLOTS"
+fi
 
 # Every probe runs the image's ffmpeg and mkvtoolnix: a host build of another version
 # reads side data, timestamps and dispositions differently, or not at all.
@@ -60,6 +83,34 @@ test_workdir() {
     mktemp -d -p "$_SCRATCH"
 }
 
+# Runs CASE, a function of the suite, in a subshell of its own once a slot is free.
+spawn() { # CASE [ARG...]
+    command -v "$1" >/dev/null || {
+        fail "spawn: no case function $1"
+        return
+    }
+    [ -z "${AVET_TEST_CASE:-}" ] || [ "$1" = "$AVET_TEST_CASE" ] || return 0
+    _SPAWNS=$((_SPAWNS + 1))
+    [ $((_SPAWNS % _SHARDS)) -eq "$_SHARD" ] || return 0
+    read -r _ <&9
+    _CASES=$((_CASES + 1))
+    (
+        _ERRORS=""
+        _IN_CASE=1
+        _CASE="$*"
+        trap '_case_end '"$_CASES" EXIT
+        trap 'exit 130' INT TERM
+        "$@"
+        _CASE_DONE=1
+    ) &
+}
+
+_case_end() {
+    [ "$_CASE_DONE" -eq 1 ] || fail "$_CASE ended before its last line"
+    printf '%s' "$_ERRORS" >"$_SCRATCH/case.$1"
+    echo >&9
+}
+
 # Returns 0 once EXPECTED_FILE appeared; sets RUN_LOGS.
 run_avet() {
     local input="$1" output="$2" expected="$3" timeout="${4:-120}"
@@ -76,21 +127,23 @@ run_avet() {
         -e POLL_INTERVAL=999999 \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
-        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "${TEST_IMAGE}")
 
-    local elapsed=0 failed_line
+    local ticks=0 failed_line
     # Nothing retries with this poll interval, so a failed job is the end of the run.
     failed_line=$(printf '[%s] job failed' "$(basename "$expected" .mkv)" | tail -n 1)
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$ticks" -lt $((timeout * 5)) ]; do
         # -s, not -e: a zero-byte leftover from an earlier run is not this run's output.
         [ -s "$expected" ] && break
-        docker logs "$cid" 2>&1 | sed "s/${_ESC}\[[0-9;]*m//g" | grep -qF -e "$failed_line" && break
-        local running
-        running=$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null) || running="false"
-        [ "$running" = "false" ] && break
-        sleep 1
-        elapsed=$((elapsed + 1))
+        if [ $((ticks % 5)) -eq 4 ]; then
+            docker logs "$cid" 2>&1 | sed "s/${_ESC}\[[0-9;]*m//g" | grep -qF -e "$failed_line" && break
+            local running
+            running=$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null) || running="false"
+            [ "$running" = "false" ] && break
+        fi
+        sleep 0.2
+        ticks=$((ticks + 1))
     done
 
     # Output file appears at mux time but source is only moved to processed/
@@ -100,14 +153,14 @@ run_avet() {
         stem=$(basename "$expected" .mkv)
         # grep -F reads every line of a pattern as a pattern of its own.
         done_line=$(printf '[%s] done' "$stem" | tail -n 1)
-        while [ "$done_wait" -lt 30 ]; do
+        while [ "$done_wait" -lt 150 ]; do
             docker logs "$cid" 2>&1 | sed "s/${_ESC}\[[0-9;]*m//g" |
                 grep -qF -e "$done_line" && break
-            sleep 1
+            sleep 0.2
             done_wait=$((done_wait + 1))
         done
         # Otherwise the container is killed mid-archive and the suite blames the archiving.
-        [ "$done_wait" -lt 30 ] || fail "run_avet: $stem produced output but never logged done"
+        [ "$done_wait" -lt 150 ] || fail "run_avet: $stem produced output but never logged done"
     fi
 
     RUN_LOGS=$(docker logs "$cid" 2>&1) || true
@@ -139,7 +192,7 @@ run_avet_timed() { # INPUT OUTPUT WAIT_S LOG_PATTERN
         -e POLL_INTERVAL=999999 \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
-        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "${TEST_IMAGE}")
 
     local elapsed=0
@@ -172,7 +225,7 @@ start_avet() { # INPUT OUTPUT [POLL_INTERVAL [DOCKER_ARG... IMAGE [ARG...]]]
         -e POLL_INTERVAL="$poll" \
         -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
-        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-500}" \
+        -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "$@")
 }
 
@@ -1018,15 +1071,33 @@ assert_hdr_static_match() {
     done
 }
 
+# Inside a case it ends just that case.
 test_done() {
+    if [ "$_IN_CASE" -eq 1 ]; then
+        _CASE_DONE=1
+        exit
+    fi
     [ "$_DONE" -eq 0 ] || return 0
     _DONE=1
+    wait
+    local i=1
+    while [ "$i" -le "$_CASES" ]; do
+        [ -f "$_SCRATCH/case.$i" ] || fail "case $i ended without reporting"
+        [ ! -s "$_SCRATCH/case.$i" ] || _FAIL=1
+        i=$((i + 1))
+    done
     docker rm -f "$_TOOLS" >/dev/null 2>&1
-    rm -rf "$_SCRATCH"
     if [ "$_FAIL" -eq 0 ]; then
+        rm -rf "$_SCRATCH"
         exit 0
     fi
     printf "%s" "$_ERRORS"
+    i=1
+    while [ "$i" -le "$_CASES" ]; do
+        cat "$_SCRATCH/case.$i" 2>/dev/null
+        i=$((i + 1))
+    done
+    rm -rf "$_SCRATCH"
     exit 1
 }
 

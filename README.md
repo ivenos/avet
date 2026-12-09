@@ -78,6 +78,16 @@ output/
 - A stopped encode resumes from its last finished chunk.
 - A video that fails for good gets `.avet_<name>/.failed` next to its output file and waits until you change `encode.toml` or delete that file.
 
+`avet retitle` gives the audio and subtitle tracks of finished files new titles from the `title` templates of a profile:
+
+```bash
+docker compose run --rm avet retitle --profile /input/movies /output          # lists the new titles
+docker compose run --rm avet retitle --profile /input/movies --apply /output  # writes them
+```
+
+- Without `--profile`, it uses `{format} {channels} ({codec})` for audio and `{format} ({flags})` for subtitles.
+- `--apply` changes only the titles, in place, without a remux.
+
 How avet handles tracks, colors, failures, file names and signals is described in [docs/processing.md](docs/processing.md).
 
 ## Environment variables

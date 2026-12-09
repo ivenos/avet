@@ -16,6 +16,9 @@
 - Work in progress lives in `.avet_<name>/` next to the output file. Delete it to encode a file from scratch.
 - An `encode.toml` avet cannot read or rejects, a missing GPU, a tool that does not start, a timeout or a full disk is retried: on the next scan, then at doubling intervals of up to 60 scans, and at once after a change of `encode.toml`.
 - Any other failure, such as an option the encoder refuses, writes `.failed`. So does a file during which avet or one of its tools is killed three times in a row. A stop by signal does not count.
-- On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file, on a second signal at once. Started with `nohup`, it ignores `SIGHUP`.
+- On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file. On a second signal it exits at once and ends the tools it started. Started with `nohup`, it ignores `SIGHUP`.
 - A second avet on the same output folder waits until the first one stops.
 - `avet --version` prints the version, and the `avet started` log line names it.
+- `avet retitle` reads only `.mkv` files and skips files and folders whose name starts with a dot.
+- `avet retitle` takes `{format}` of an encoded track from the title an earlier encode left, such as `DD+ 5.1 (Opus)`, by full names and short ones such as `DD+`, `TrueHD` or `DTS-HD MA`. Without a format it knows, the track is named like one that was never encoded, such as `Opus 5.1`.
+- `avet retitle` reports a file it cannot read or change, goes on with the others and exits with 1 at the end.

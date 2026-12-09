@@ -44,7 +44,7 @@ cargo build
 ```
 
 - A distribution's libffms2 lacks `packaging/ffms2-frame-hdr-metadata.patch`. Test Dolby Vision and HDR10+ in the image.
-- Running avet outside the image also needs `ffmpeg`, `ffprobe`, `mkvmerge`, `ffmsindex`, `FFVship`, `vmaf`, `SvtAv1EncApp`, `SvtAv1EncApp-hdr` and `SvtAv1EncApp-essential` on `PATH`. The Docker image bundles all of them:
+- Running avet outside the image also needs `ffmpeg`, `ffprobe`, `mkvmerge`, `mkvpropedit`, `ffmsindex`, `FFVship`, `vmaf`, `SvtAv1EncApp`, `SvtAv1EncApp-hdr` and `SvtAv1EncApp-essential` on `PATH`. The Docker image bundles all of them:
 
 ```bash
 docker build -t avet:test .
@@ -60,8 +60,9 @@ cargo test --locked            # unit tests
 ./tests/run.sh                 # build the images, then run tests/suites/
 ./tests/run.sh --no-build      # reuse the existing images
 ./tests/run.sh --fixtures DIR  # copy the fixtures from DIR instead of generating them
-./tests/run.sh -j 4            # at most 4 suites at once, half the CPU cores by default
+./tests/run.sh -j 4            # at most 4 cases at once, one per CPU core by default
 ./tests/run.sh audio           # only suites matching "audio"
+./tests/run.sh --case case_cut # only case_cut, in the suites that have it
 ./tests/run.sh --verbose       # print the container logs of a failed suite
 ```
 
@@ -71,11 +72,13 @@ cargo test --locked            # unit tests
 - `run.sh` builds the avet image and `tests/tools.Dockerfile`, which adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for the fixtures in `tests/fixtures.sh`.
 - Assertions use the image's own ffmpeg and mkvtoolnix. `tests/suites/selftest.sh` checks that every assertion fails on a broken file.
 - A suite takes its scratch directory from `test_workdir`, ends with `test_done` and sets no EXIT trap of its own.
+- Each case is a function `case_<name>`, started with `spawn`. Cases of all suites run side by side, so a slow case goes first in its suite.
+- Blocks sharing a folder, a file or a variable are one case.
 - `selftest.sh` fails for an assertion of `tests/lib.sh` it never shows failing.
 - Output avet reads from a tool gets a check in `tests/suites/tools.sh`.
 - A case whose source makes avet repair its scene list sets `TEST_SCENE_REPAIR=1`.
 - `TEST_SOFTWARE_GPU=1` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device. `target_quality.sh` runs the search that way.
-- avet in the suites checks every 0.5 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=500`. A case that tests the wait for a copy sets `TEST_STABLE_INTERVAL_MS=''` to keep avet's own interval.
+- avet in the suites checks every 0.1 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=100`. A case that tests the wait for a copy sets `TEST_STABLE_INTERVAL_MS=''` to keep avet's own interval.
 - `tests/local/` is gitignored for trying the image on your own samples.
 - A new case takes a `$WORKDIR/<n>` number no other case in its suite uses.
 - Slow a suite down with `TEST_CPUS`, not `TEST_CPUSET`.
@@ -194,6 +197,7 @@ Fixed
 - CI fails while one of these versions differs between the image and the AppImage.
 - Pinned sources use release tags. Only a rolling-release source such as SVT-AV1-HDR pins a commit.
 - MKVToolNix in the image and the AppImage comes from mkvtoolnix.download, not from Ubuntu.
+- The libraries FFmpeg links, such as libopus and libdav1d, come from Ubuntu. None of them is built from source on its own.
 - [Renovate](https://docs.renovatebot.com/) opens the bumps and the fixes for known vulnerabilities. [Dependabot](https://docs.github.com/en/code-security/dependabot) stays off.
 - Renovate merges every update on its own once CI passes, except for these, which the maintainer merges:
   - major updates, other than those of GitHub Actions and of tools that only build or test

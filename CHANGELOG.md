@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - The Docker image is about 100 MB smaller.
+- Ctrl+C in a terminal lets the current file finish, like `SIGTERM`. A second Ctrl+C stops at once.
+- Each job spends a few seconds less on the steps before and after the encode.
 
 ### Fixed
 
@@ -28,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An empty `INPUT_DIR` or `OUTPUT_DIR` uses the default folder instead of the working directory.
 - avet refuses to start when `OUTPUT_DIR` is a folder under `INPUT_DIR` mounted a second time, instead of encoding its own output again and again.
 - A damaged resume state no longer marks a video `.failed`, avet starts that part over.
+- A second stop signal also ends the encoders and other tools avet started, when it runs outside a container.
+- Target quality measures a chunk once more when FFVship crashes, instead of marking the video `.failed`.
 - A job resumed with more CPUs than it started on keeps its finished chunks.
 - Target quality works on full-range sources.
 - Target quality scores a chunk whose frames change size correctly when it measures it after a restart.
@@ -40,5 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First release.
 - SVT-AV1-Essential as a third encoder, with `encoder = "svt-av1-essential"`.
+- `title` in `[audio]` and `[subtitles]` names every track from a template, such as `"{format} {channels} ({codec})"`.
+- `provenance = true` in `[avet]` writes how each encoded track was made into its tags.
+- `avet retitle` gives finished files new track titles without encoding them again.
 
 [Unreleased]: https://github.com/ivenos/avet/commits/main

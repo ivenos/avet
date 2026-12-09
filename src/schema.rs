@@ -156,7 +156,14 @@ fn clean(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(clean),
         Value::Object(map) => {
-            map.values_mut().for_each(clean);
+            for (key, value) in map.iter_mut() {
+                match value {
+                    Value::Object(properties) if key == "properties" => {
+                        properties.values_mut().for_each(clean)
+                    }
+                    value => clean(value),
+                }
+            }
             for key in ["description", "title", "format"] {
                 map.remove(key);
             }
@@ -709,6 +716,23 @@ fn the_schema_takes_the_values_validate_takes() {
             cases.push((vec!["encoder_params", key], v));
         }
     }
+    for v in [
+        json!("{format} {channels} ({codec})"),
+        json!("{title} ({codec}, {flags})"),
+        json!("Plain (text), with [brackets]"),
+        json!(""),
+        json!("{format} {language}"),
+        json!("{form}"),
+        json!("{format"),
+        json!("format}"),
+        json!("{}"),
+        json!("{{format}}"),
+        json!(5),
+    ] {
+        cases.push((vec!["audio", "title"], v.clone()));
+        cases.push((vec!["subtitles", "title"], v));
+    }
+    cases.push((vec!["subtitles", "title"], json!("{format} ({flags})")));
     for name in schema["properties"]
         .as_object()
         .unwrap()

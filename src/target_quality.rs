@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashMap;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -762,6 +763,7 @@ fn score(
             frames: scene.frame_count(),
             display_model,
             gpu_id: ctx.gpu_id,
+            stem: ctx.stem,
             tag,
         })
     };
@@ -1011,6 +1013,7 @@ struct MeasureOpts<'a> {
     source_height: u32,
     display_model: DisplayModel,
     gpu_id: u32,
+    stem: &'a str,
     /// Unique suffix for the per-measurement json file.
     tag: &'a str,
 }
@@ -1082,7 +1085,22 @@ fn measure(m: &MeasureOpts) -> Result<(f64, Option<(Reading, Reading)>)> {
         .arg(&json);
 
     // A wedged GPU takes the worker with it, and nothing above would notice.
-    let out = crate::ext::output_with_timeout(&mut cmd, 1800 + m.frames, "FFVship")?;
+    let mut out = crate::ext::output_with_timeout(&mut cmd, 1800 + m.frames, "FFVship")?;
+    // FFVship now and then fails glibc's heap check, and the same measurement runs again cleanly.
+    if out.status.signal() == Some(signal_hook::consts::SIGABRT) {
+        let said = crate::ext::tail(&String::from_utf8_lossy(&out.stderr), 5);
+        tracing::warn!(
+            "[{}] FFVship aborted, measuring once more{}",
+            m.stem,
+            if said.is_empty() {
+                String::new()
+            } else {
+                format!(":\n{said}")
+            }
+        );
+        create_score_file(&json)?;
+        out = crate::ext::output_with_timeout(&mut cmd, 1800 + m.frames, "FFVship")?;
+    }
     if !out.status.success() {
         return Err(gpu_error(
             "FFVship",
@@ -2608,6 +2626,7 @@ mod tests {
             source_height: 1080,
             display_model: display_model_for(1920, 940, (1920, 940), &[]),
             gpu_id: 1,
+            stem: "film",
             tag: "00003_28",
         };
         let pair = |args: &[String], flag: &str| {

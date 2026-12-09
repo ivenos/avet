@@ -696,6 +696,26 @@ fn encoder_binary(enc: Encoder) -> &'static str {
     }
 }
 
+/// The encoders print `--version` as "SVT-AV1-HDR v4.3.1-1-gcbc32996 (release)" on the first line.
+pub fn encoder_version(enc: Encoder) -> String {
+    let name = encoder_binary(enc);
+    let mut cmd = std::process::Command::new(external_bin(name));
+    cmd.arg("--version");
+    crate::ext::output_with_timeout(&mut cmd, 60, &format!("{name} --version"))
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = text.lines().next()?.trim();
+            let line = match line.rsplit_once(" (") {
+                Some((version, build)) if build.ends_with(')') => version,
+                _ => line,
+            };
+            Some(line.trim().to_string()).filter(|l| !l.is_empty())
+        })
+        .unwrap_or_else(|| name.to_string())
+}
+
 pub fn arg_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2)
         .find(|w| w[0] == flag)

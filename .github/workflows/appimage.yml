@@ -247,6 +247,7 @@ jobs:
           cp /usr/local/bin/ffmpeg                 "$APPDIR/usr/bin/"
           cp /usr/local/bin/ffprobe                "$APPDIR/usr/bin/"
           cp "$(command -v mkvmerge)"              "$APPDIR/usr/bin/"
+          cp "$(command -v mkvpropedit)"           "$APPDIR/usr/bin/"
           cp /usr/local/bin/FFVship                "$APPDIR/usr/bin/"
           cp /usr/local/bin/vmaf                   "$APPDIR/usr/bin/"
 
@@ -304,6 +305,7 @@ jobs:
             "$BIN/ffmpeg"                 -hide_banner -version >/dev/null
             "$BIN/ffprobe"                -hide_banner -version >/dev/null
             "$BIN/mkvmerge"               --version | grep -q "^mkvmerge v$MKVTOOLNIX_VERSION "
+            "$BIN/mkvpropedit"            --version | grep -q "^mkvpropedit v$MKVTOOLNIX_VERSION "
             "$BIN/SvtAv1EncApp"           --version             >/dev/null
             "$BIN/SvtAv1EncApp-hdr"       --version             >/dev/null
             "$BIN/SvtAv1EncApp-essential" --version             >/dev/null

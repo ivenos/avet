@@ -195,6 +195,8 @@ fn run_encode(
     for note in ffms2::conversion_notes(&video_source.decoded, config.target_bit_depth()) {
         tracing::info!("[{stem}] {note}");
     }
+    let input_depth = ffms2::output_depth(&video_source.decoded, config.target_bit_depth());
+    let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
     let subsampling = video_source.decoded.subsampling;
     drop(video_source);
@@ -707,6 +709,70 @@ fn run_encode(
     if let Some(cache) = &wctx.crf_cache {
         details.extend(tq_summary(cache, &scenes));
     }
+    let tags = if config.avet.provenance {
+        let (profile, bit_rate) =
+            crate::provenance::probe_video(&job.source_file).unwrap_or_else(|e| {
+                tracing::warn!("[{stem}] provenance leaves out profile and bitrate: {e:#}");
+                (None, None)
+            });
+        let crfs = wctx.crf_cache.as_ref().map(|cache| {
+            let mut crfs: Vec<f64> = scenes
+                .iter()
+                .filter_map(|s| cache.get(&s.padded_index()))
+                .collect();
+            crfs.sort_by(f64::total_cmp);
+            crfs
+        });
+        let quality = match (&config.target_quality, &wctx.crf_cache, &crfs) {
+            (Some(tq), Some(cache), Some(crfs)) => {
+                let jods: Vec<f64> = scenes
+                    .iter()
+                    .filter_map(|s| cache.jod(&s.padded_index()))
+                    .collect();
+                Some(crate::provenance::quality(tq, crfs, &jods, scenes.len()))
+            }
+            _ => None,
+        };
+        let encoder = config
+            .encoder
+            .context("encoder is required when video is encoded")?;
+        let deinterlace = deinterlace.map(|order| format!("{order:?}").to_lowercase());
+        Some(crate::provenance::Tags {
+            encoder: format!(
+                "avet {}, {}",
+                crate::VERSION,
+                encode::encoder_version(encoder)
+            ),
+            settings: crate::provenance::video_settings(&crate::provenance::VideoSettings {
+                args: &merged_args,
+                auto_keyint: auto_keyint.is_some(),
+                input_depth,
+                crop: encode_opts.crop.map(|c| (c.w, c.h, c.x, c.y)),
+                scale: scale_target,
+                deinterlace: deinterlace.as_deref(),
+                crfs: crfs.as_deref(),
+            }),
+            quality,
+            source: crate::provenance::video_source(&crate::provenance::VideoSource {
+                codec: &source_video.codec,
+                profile: profile.as_deref(),
+                bit_depth: source_depth,
+                width: video_info.width,
+                height: video_info.height,
+                fps: (fps_num, fps_den),
+                hdr_type: &hdr.hdr_type,
+                primaries: hdr.color_primaries,
+                bit_rate,
+                file_name: &job
+                    .source_file
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy(),
+            }),
+        })
+    } else {
+        None
+    };
 
     tracing::info!("[{stem}] merging chunks");
     // Inside the temp dir, so a failure here leaves nothing stranded next to the output.
@@ -744,6 +810,7 @@ fn run_encode(
         chapter_shift_ms: -source_video.chapter_start_ms,
         remove: true,
         expected_frames: Some(total_frames),
+        tags,
     };
     finalize(
         job,
@@ -1037,6 +1104,8 @@ struct MuxVideo<'a> {
     remove: bool,
     /// Frames the finished file has to hold; None for `video = copy`.
     expected_frames: Option<u64>,
+    /// None for `video = copy` and without `avet.provenance`.
+    tags: Option<crate::provenance::Tags>,
 }
 
 fn finalize(
@@ -1075,6 +1144,24 @@ fn finalize(
     {
         return Err(e).with_context(|| format!("remove {}", temp.mux_path.display()));
     }
+    let mut sources = audio::Sources::new(audio_plan, subtitles);
+    if config.avet.provenance {
+        let name = job
+            .source_file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if let Some(tags) = &video.tags {
+            let path = temp.path.join("tags_video.xml");
+            tags.write(&path)?;
+            audio::Sources::add_tags(&mut sources.video_options, 0, &path);
+        }
+        for (tid, tags) in audio_plan.provenance(&name) {
+            let path = temp.path.join(format!("tags_audio_{tid}.xml"));
+            tags.write(&path)?;
+            audio::Sources::add_tags(&mut sources.tracks_options, tid, &path);
+        }
+    }
     let from_tracks = audio::mux_final(
         video.path,
         &video.args,
@@ -1085,7 +1172,7 @@ fn finalize(
         languages.video(),
         video.source_shift_ms,
         video.chapter_shift_ms,
-        &audio::Sources::new(audio_plan, subtitles),
+        &sources,
         &temp.mux_path,
     )?;
     if video.expected_frames.is_none() {
@@ -2144,6 +2231,7 @@ fn run_copy(
         chapter_shift_ms,
         remove: false,
         expected_frames: None,
+        tags: None,
     };
     finalize(
         job,

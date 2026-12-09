@@ -10,13 +10,16 @@ mod hevc;
 mod interlace;
 mod job;
 mod mkv;
+mod provenance;
 mod resume;
+mod retitle;
 mod scanner;
 mod scene;
 #[cfg(test)]
 mod schema;
 mod subtitle;
 mod target_quality;
+mod title;
 mod workers;
 
 use anyhow::{Context, Result};
@@ -37,13 +40,31 @@ const VERSION: &str = match option_env!("AVET_VERSION") {
     _ => "dev",
 };
 
-const USAGE: &str = "usage: avet [--version | --help]\nIt watches INPUT_DIR (./input) and writes to OUTPUT_DIR (./output).";
+const USAGE: &str = "usage: avet [--version | --help]
+       avet retitle [--profile PROFILE] [--apply] PATH...
+avet watches INPUT_DIR (./input) and writes to OUTPUT_DIR (./output).
+avet retitle names the audio and subtitle tracks of the .mkv files in PATH by the title templates of PROFILE, a profile folder or its encode.toml, or by the default ones. It prints each new title and writes it with --apply.";
+
+enum Invocation {
+    Watch,
+    Reply(String),
+    Retitle(retitle::Options),
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let Some(reply) = reply(&args)? {
-        println!("{reply}");
-        return Ok(());
+    match invocation(&args)? {
+        Invocation::Watch => {}
+        Invocation::Reply(reply) => {
+            println!("{reply}");
+            return Ok(());
+        }
+        Invocation::Retitle(options) => {
+            if !retitle::run(&options)? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
     }
     init_logging();
     let default_hook = std::panic::take_hook();
@@ -140,15 +161,18 @@ fn main() -> Result<()> {
     }
 }
 
-fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
+fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
     match args {
-        [] => Ok(None),
-        [a] if a == "--version" || a == "-V" => Ok(Some(format!("avet {VERSION}"))),
-        [a] if a == "--help" || a == "-h" => Ok(Some(USAGE.into())),
+        [] => Ok(Invocation::Watch),
+        [a] if a == "--version" || a == "-V" => Ok(Invocation::Reply(format!("avet {VERSION}"))),
+        [a] if a == "--help" || a == "-h" => Ok(Invocation::Reply(USAGE.into())),
+        [a, rest @ ..] if a == "retitle" => retitle::Options::parse(rest)
+            .map(Invocation::Retitle)
+            .map_err(|e| anyhow::anyhow!("{e}\n{USAGE}")),
         _ => {
             let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
             anyhow::bail!(
-                "avet takes no argument other than --version or --help, got: {}\n{USAGE}",
+                "avet takes no argument other than --version, --help or retitle, got: {}\n{USAGE}",
                 args.join(" ")
             );
         }
@@ -181,7 +205,7 @@ fn shutdown_signal() -> Arc<AtomicBool> {
         for _ in signals.forever() {
             if set.swap(true, Ordering::Relaxed) {
                 tracing::warn!("second signal - stopping now, the current file stays unfinished");
-                std::process::exit(130);
+                ext::exit_with_tools(130);
             }
             job::ATTEMPTS.stop_requested();
             tracing::info!("signal received - finishing the current job, then stopping");
@@ -624,6 +648,14 @@ mod tests {
         }
     }
 
+    fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
+        Ok(match invocation(args)? {
+            Invocation::Reply(reply) => Some(reply),
+            Invocation::Watch => None,
+            Invocation::Retitle(options) => Some(format!("retitle {options:?}")),
+        })
+    }
+
     #[test]
     fn an_argument_that_is_not_utf8_is_refused_like_any_unknown_one() {
         use std::os::unix::ffi::OsStringExt;
@@ -638,6 +670,23 @@ mod tests {
         );
         assert_eq!(reply(&["--help".into()]).unwrap().as_deref(), Some(USAGE));
         assert_eq!(reply(&[]).unwrap(), None);
+    }
+
+    #[test]
+    fn retitle_is_the_one_subcommand_and_takes_paths_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let file = std::ffi::OsString::from_vec(b"film\xff.mkv".to_vec());
+        match invocation(&["retitle".into(), "--apply".into(), file.clone()]).unwrap() {
+            Invocation::Retitle(options) => {
+                assert!(options.apply);
+                assert_eq!(options.paths, [std::path::PathBuf::from(file)]);
+            }
+            _ => panic!("retitle was not recognized"),
+        }
+        let err = invocation(&["retitle".into()]).err().unwrap().to_string();
+        assert!(err.contains("usage:"), "{err}");
+        assert!(reply(&["--help".into(), "retitle".into()]).is_err());
+        assert!(reply(&["Retitle".into(), "a.mkv".into()]).is_err());
     }
 
     #[test]
