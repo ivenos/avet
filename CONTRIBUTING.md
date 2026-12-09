@@ -67,6 +67,7 @@ cargo test --locked            # unit tests
 ```
 
 - A failure proptest finds becomes a named unit test. `proptest-regressions/` is gitignored.
+- Unit tests of a module live in a file of their own, those of `src/job.rs` in `src/job/tests.rs`.
 - A change to the target quality search in `next_probe` keeps `the_measured_curves_are_solved_no_worse_than_before` passing.
 - The integration suites test the binary inside the image. Rebuild it after a change.
 - `run.sh` builds the avet image and `tests/tools.Dockerfile`, which adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for the fixtures in `tests/fixtures.sh`.
