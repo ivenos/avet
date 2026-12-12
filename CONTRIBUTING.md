@@ -201,7 +201,7 @@ Fixed
 - The libraries FFmpeg links, such as libopus and libdav1d, come from Ubuntu. None of them is built from source on its own.
 - [Renovate](https://docs.renovatebot.com/) opens the bumps and the fixes for known vulnerabilities. [Dependabot](https://docs.github.com/en/code-security/dependabot) stays off.
 - Renovate merges every update on its own once CI passes, except for these, which the maintainer merges:
-  - major updates, other than those of GitHub Actions and of tools that only build or test
+  - major updates, other than those of [GitHub Actions](https://docs.github.com/en/actions) and of tools that only build or test
   - updates of the base image, other than patches
   - updates of actions that only a release runs
   - a package that replaces another

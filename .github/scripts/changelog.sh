@@ -297,7 +297,7 @@ check() {
             entries++
             if (index($0, "**Breaking:**") && index($0, "- **Breaking:** ") != 1) fail(NR, "**Breaking:** starts the entry")
             else if (index($0, "**Breaking:**") && type != "Changed" && type != "Removed") fail(NR, "a breaking change goes under Changed or Removed")
-            if ($0 ~ /\360|\342(\206|\207|\214\232|\214\233|\217|\227\275|\227\276|[\230-\237]|\244|\245|\254|\255)|\357\270\217/) fail(NR, "no emojis or arrows, versions take ->")
+            if ($0 ~ /\360|\342(\206|\207|\214\232|\214\233|\217|\227\275|\227\276|[\230-\237]|\244|\245|\254|\255|\256|\257)|\357\270\217/) fail(NR, "no emojis or arrows, versions take ->")
         }
         END {
             if (unreleased) finish()
