@@ -328,6 +328,7 @@ impl Reference {
     }
 
     fn write_file(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Self> {
+        crate::status::phase("preparing", "reference".into());
         let reference = Reference(ctx.temp_dir.join(format!(
             "{}{}.mkv",
             Self::PREFIX,
@@ -406,9 +407,10 @@ pub fn solve_chunk_crf(
     let mut resized = None;
 
     solve(ctx.tq, seed_crf(ctx.config, lo, hi), &mut |crf| {
-        let probe = probe_once(ctx, scene, crf, reference, &mut resized)?;
         n += 1;
-        tracing::info!(
+        crate::status::phase("probing", format!("{n}/{} · crf {crf}", ctx.tq.max_probes));
+        let probe = probe_once(ctx, scene, crf, reference, &mut resized)?;
+        tracing::debug!(
             "[{}] chunk {key} probe {n}/{} crf {crf} gives {}, {:.0}% size",
             ctx.stem,
             ctx.tq.max_probes,
@@ -490,6 +492,7 @@ fn probe_once(
         preset: Some(ctx.tq.probe_preset),
     };
     let from_reference = |reference: &Reference| {
+        crate::status::encoder_writes(&probe, false);
         encode::encode_reference(
             reference.path(),
             scene,
@@ -501,16 +504,7 @@ fn probe_once(
     };
     let size_bytes = match reference.or(resized.as_ref()) {
         Some(reference) => from_reference(reference),
-        None => encode::encode_chunk(
-            ctx.source,
-            ctx.index,
-            scene,
-            &probe,
-            ctx.config,
-            &probe_opts(ctx),
-            overrides,
-        )
-        .and_then(|size| {
+        None => encode_probe(ctx, scene, &probe, overrides).and_then(|size| {
             *resized = Reference::after_resized_read(ctx, scene)?;
             resized.as_ref().map_or(Ok(size), from_reference)
         }),
@@ -550,6 +544,24 @@ fn probe_once(
         cambi,
         size_pct,
     })
+}
+
+fn encode_probe(
+    ctx: &ProbeContext,
+    scene: &SceneEntry,
+    probe: &Path,
+    overrides: encode::EncodeOverrides,
+) -> Result<u64> {
+    crate::status::encoder_writes(probe, false);
+    encode::encode_chunk(
+        ctx.source,
+        ctx.index,
+        scene,
+        probe,
+        ctx.config,
+        &probe_opts(ctx),
+        overrides,
+    )
 }
 
 /// A probe read against the source itself has to look to FFVship like the source does.
@@ -749,6 +761,7 @@ fn score(
     reference: Option<&Reference>,
 ) -> Result<Score> {
     let _gpu = ctx.gpu_lock.lock().unwrap();
+    crate::status::phase("measuring", "CVVDP".into());
     let measured = |display_model| {
         measure(&MeasureOpts {
             distorted,
@@ -1188,6 +1201,7 @@ fn measure_cambi(
     reference: Option<&Reference>,
 ) -> Result<Cambi> {
     let timeout_secs = 1800 + scene.frame_count();
+    crate::status::phase("measuring", "CAMBI".into());
 
     // Not in the temp dir: a share without Unix extensions has no FIFOs.
     let fifo = Fifo::create(&std::env::temp_dir(), &format!("cambi_{tag}.y4m"))?;

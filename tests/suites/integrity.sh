@@ -181,6 +181,27 @@ case_lasting_size_change() {
 }
 spawn case_lasting_size_change
 
+letterboxed() { # PICTURE PAD OFFSET FILE
+    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=s=$1:r=24:d=2,pad=$2:black" \
+        -c:v libx264 -preset veryfast -bf 3 -pix_fmt yuv420p -x264-params keyint=100:repeat-headers=1 \
+        -f mpegts -output_ts_offset "$3" "$4"
+}
+
+# a lasting size change with crop = true: cropdetect and scene detection see the frames at the size FFMS2 scales them to
+case_lasting_size_change_cropped() {
+    I="$WORKDIR/511/in"
+    O="$WORKDIR/511/out"
+    mkdir -p "$I/p" "$O"
+    letterboxed 640x272 640:360:0:44 0 "$WORKDIR/511/a.ts"
+    letterboxed 320x136 320:180:0:22 2 "$WORKDIR/511/b.ts"
+    cat "$WORKDIR/511/a.ts" "$WORKDIR/511/b.ts" >"$I/p/test.ts"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 40\n[avet]\ncrop = true\n' >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "lasting size change, cropped: no output"
+    assert_video_frames "$O/test.mkv" 96
+    assert_video_height "$O/test.mkv" 272
+}
+spawn case_lasting_size_change_cropped
+
 format_segment() { # COLOR SECONDS PIX_FMT OFFSET FILE
     ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "color=$1:s=1280x720:r=24:d=$2" \
         -c:v libx264 -preset veryfast -bf 3 -refs 3 -pix_fmt "$3" \

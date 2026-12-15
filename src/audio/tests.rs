@@ -611,6 +611,30 @@ fn codec_marker_is_not_stacked_on_reencode() {
 }
 
 #[test]
+fn a_codec_marker_among_other_words_in_parentheses_is_taken_out_alone() {
+    assert_eq!(
+        strip_codec_marker("Deutsch DD 5.1 (Opus, Commentary)", "Opus"),
+        "Deutsch DD 5.1 (Commentary)"
+    );
+    assert_eq!(
+        strip_codec_marker("Deutsch DD 5.1 (Commentary, Opus)", "Opus"),
+        "Deutsch DD 5.1 (Commentary)"
+    );
+    assert_eq!(
+        strip_codec_marker("(Opus, Commentary)", "Opus"),
+        "(Commentary)"
+    );
+    assert_eq!(
+        strip_codec_marker("Deutsch (Opus Mix, Commentary)", "Opus"),
+        "Deutsch (Opus Mix, Commentary)"
+    );
+    assert_eq!(
+        encoded_title(Some("Deutsch (Opus, Commentary)"), "Opus"),
+        "Deutsch (Commentary) (Opus)"
+    );
+}
+
+#[test]
 fn a_title_that_is_only_the_codec_name_is_not_doubled() {
     assert_eq!(encoded_title(Some("AAC"), "AAC"), "AAC");
     assert_eq!(encoded_title(Some("aac"), "AAC"), "AAC");

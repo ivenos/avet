@@ -953,12 +953,24 @@ fn fold_unplaced(source: &[&str]) -> Option<String> {
 }
 
 /// Drops the trailing "(Marker)" an earlier encode added.
-pub(crate) fn strip_codec_marker<'a>(title: &'a str, marker: &str) -> &'a str {
-    title
-        .strip_suffix(')')
-        .and_then(|t| t.strip_suffix(marker))
-        .and_then(|t| t.strip_suffix('('))
-        .map_or(title, str::trim_end)
+pub(crate) fn strip_codec_marker(title: &str, marker: &str) -> String {
+    let Some((before, group)) = title.strip_suffix(')').and_then(|t| t.rsplit_once('(')) else {
+        return title.to_string();
+    };
+    let items: Vec<&str> = group.split(',').map(str::trim).collect();
+    if !items.contains(&marker) {
+        return title.to_string();
+    }
+    let rest: Vec<&str> = items
+        .into_iter()
+        .filter(|item| !item.is_empty() && *item != marker)
+        .collect();
+    let before = before.trim_end();
+    match (before.is_empty(), rest.is_empty()) {
+        (_, true) => before.to_string(),
+        (true, false) => format!("({})", rest.join(", ")),
+        (false, false) => format!("{before} ({})", rest.join(", ")),
+    }
 }
 
 enum Action {
@@ -1658,7 +1670,7 @@ fn track_title(template: &str, track: &AudioTrack, action: &Action) -> String {
             let marker = codec_display(codec);
             (marker, strip_codec_marker(source, marker))
         }
-        _ => ("", source),
+        _ => ("", source.to_string()),
     };
     let channels = crate::title::channels(
         written_layout(track.channel_layout.as_deref(), action),
@@ -1679,7 +1691,7 @@ fn track_title(template: &str, track: &AudioTrack, action: &Action) -> String {
             ("channels", &channels),
             ("codec", codec),
             ("flags", &flags),
-            ("title", title),
+            ("title", &title),
         ],
     )
 }

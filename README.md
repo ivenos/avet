@@ -11,6 +11,8 @@
 
 avet watches a folder and automatically turns every video in it into AV1. Audio, subtitles, chapters and HDR are carried over, and each folder directly inside the watched folder can have its own settings.
 
+<img alt="The status view of avet while it encodes a film with four workers" src=".github/assets/status.avif">
+
 </div>
 
 ---
@@ -29,23 +31,7 @@ avet watches a folder and automatically turns every video in it into AV1. Audio,
 
 ## Installation
 
-```yaml
-services:
-  avet:
-    image: ivenos/avet:dev
-    user: "1000:1000"
-    volumes:
-      - ./input:/input
-      - ./output:/output
-    restart: unless-stopped
-```
-
-- Create `input/` and `output/` before the first start, owned by `user`. Docker creates missing ones owned by root.
-- On a host with SELinux, such as Fedora or openSUSE, add `security_opt: [label=disable]`.
-- `[target_quality]` needs a GPU. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
-- For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
-- `docker compose pull` gets the newest build.
-- `docker compose stop` ends avet after 10 s, or after `stop_grace_period`.
+avet comes as a Docker image. How to set it up with [Docker Compose](https://docs.docker.com/compose/), on a host with SELinux and with a GPU is described in [docs/docker.md](docs/docker.md).
 
 ## Usage
 
@@ -78,15 +64,23 @@ output/
 - A stopped encode resumes from its last finished chunk.
 - A video that fails for good gets `.avet_<name>/.failed` next to its output file and waits until you change `encode.toml` or delete that file.
 
+`avet status` shows what avet is doing: the file it encodes with its progress, every worker, the files that wait and the files finished since the start.
+
+- The view redraws until `q` or Ctrl+C. With its output piped or redirected, it prints the current state once.
+- It reads the `OUTPUT_DIR` of the running avet.
+- avet started in a terminal shows this view itself, below its log lines. `STATUS_VIEW=0` turns that off.
+
 `avet retitle` gives the audio and subtitle tracks of finished files new titles from the `title` templates of a profile:
 
 ```bash
-docker compose run --rm avet retitle --profile /input/movies /output          # lists the new titles
-docker compose run --rm avet retitle --profile /input/movies --apply /output  # writes them
+avet retitle --profile input/movies output          # lists the new titles
+avet retitle --profile input/movies --apply output  # writes them
 ```
 
-- Without `--profile`, it uses `{format} {channels} ({codec})` for audio and `{format} ({flags})` for subtitles.
+- Without `--profile`, it uses `{format} {channels} ({codec}, {flags})` for audio and `{format} ({flags})` for subtitles.
 - `--apply` changes only the titles, in place, without a remux.
+
+How to run both commands in Docker is described in [docs/docker.md](docs/docker.md#commands).
 
 How avet handles tracks, colors, failures, file names and signals is described in [docs/processing.md](docs/processing.md).
 
@@ -94,10 +88,12 @@ How avet handles tracks, colors, failures, file names and signals is described i
 
 | Variable | Default | Description |
 |---|---|---|
-| `INPUT_DIR` | `./input`, `/input` in the image | Input directory |
-| `OUTPUT_DIR` | `./output`, `/output` in the image | Output directory, not inside `INPUT_DIR` |
+| `INPUT_DIR` | `./input` | Input directory |
+| `OUTPUT_DIR` | `./output` | Output directory, not inside `INPUT_DIR` |
 | `POLL_INTERVAL` | `60` | Seconds between scans |
-| `RUST_LOG` | `info` | Log level, e.g. `avet=debug` |
+| `RUST_LOG` | `info` | Log level. `info` logs what avet finds and decides for each file, warnings, a progress line every 5 minutes and the result. `avet=debug` adds every step and every probe |
+| `STATUS_VIEW` | `1` | `1` shows the status view when avet is started in a terminal, `0` keeps the plain log |
+| `NOTIFY_URL` | - | Address of an [Apprise API](https://github.com/caronc/apprise-api), such as `http://apprise:8000/notify/avet`. avet sends it a message when a file is done or gets `.failed`, and logs a warning when that fails |
 | `LOG_NAME_LENGTH` | - | Cuts the file name in brackets in front of each log line to this many characters, e.g. `30`. The line that starts a job also shows the full path |
 
 ## Configuration

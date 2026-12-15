@@ -125,7 +125,7 @@ case_retitle() {
     $FF -i "$FIXTURES_DIR/sdr_named_audio.mkv" -i "$FIXTURES_DIR/sdr_subtitles.mkv" \
         -map 0:v -map 0:a -map 1:a -map 1:s:0 -c:v copy -c:s copy \
         -filter:a:0 aformat=channel_layouts=5.1 -c:a:0 libopus -mapping_family:a:0 1 -b:a:0 256k -c:a:1 libopus -b:a:1 64k \
-        -metadata:s:a:0 "title=Deutsch Dolby Digital 5.1 (Opus)" -metadata:s:a:1 title=Opus -disposition:s:0 forced "$R/a.mkv" ||
+        -metadata:s:a:0 "title=Deutsch Dolby Digital 5.1 (Opus)" -metadata:s:a:1 title=Opus -disposition:a:0 comment -disposition:s:0 forced "$R/a.mkv" ||
         fail "retitle: could not build a.mkv"
     cp "$R/a.mkv" "$R/.avet_old/a.mkv"
     cp "$FIXTURES_DIR/sdr_named_audio.mkv" "$R/sub/c.mkv"
@@ -137,7 +137,7 @@ case_retitle() {
             -v "$R:/data:z" "$TEST_IMAGE" retitle "$@" 2>"$WORKDIR/5/stderr"
     }
     expected='/data/a.mkv
-  audio track 0: "Deutsch Dolby Digital 5.1 (Opus)" -> "Dolby Digital 5.1 (Opus)"
+  audio track 0: "Deutsch Dolby Digital 5.1 (Opus)" -> "Dolby Digital 5.1 (Opus, Commentary)"
   audio track 1: "Opus" -> "Opus 1.0"
   subtitle track 0: no title -> "SRT (Forced)"
 /data/sub/c.mkv
@@ -152,7 +152,7 @@ $expected"
     applied=$(retitle --apply /data) && fail "retitle --apply: exit code 0 although bad.mkv could not be read"
     [ "$applied" = "$expected" ] || fail "retitle --apply: listed
 $applied"
-    assert_stream_value "$R/a.mkv" a:0 stream_tags=title "Dolby Digital 5.1 (Opus)"
+    assert_stream_value "$R/a.mkv" a:0 stream_tags=title "Dolby Digital 5.1 (Opus, Commentary)"
     assert_stream_value "$R/a.mkv" a:1 stream_tags=title "Opus 1.0"
     assert_stream_value "$R/a.mkv" s:0 stream_tags=title "SRT (Forced)"
     assert_stream_value "$R/sub/c.mkv" a:0 stream_tags=title "Dolby Digital 5.1"
@@ -163,9 +163,47 @@ $applied"
     profiled=$(retitle --profile /data/profile --apply /data/a.mkv) || fail "retitle --profile: exit code $?"
     [ "$profiled" = '/data/a.mkv
   subtitle track 0: "SRT (Forced)" -> "Forced"' ] || fail "retitle --profile: listed $profiled"
-    assert_stream_value "$R/a.mkv" a:0 stream_tags=title "Dolby Digital 5.1 (Opus)"
+    assert_stream_value "$R/a.mkv" a:0 stream_tags=title "Dolby Digital 5.1 (Opus, Commentary)"
     assert_stream_value "$R/a.mkv" s:0 stream_tags=title "Forced"
 }
 spawn case_retitle
+
+# retitle --apply writes a relative path that starts with @, which mkvpropedit would read as a file of options
+case_retitle_at() {
+    R="$WORKDIR/6"
+    mkdir -p "$R"
+    cp "$FIXTURES_DIR/sdr_named_audio.mkv" "$R/@film.mkv"
+    docker run --rm --label "avet-test-tools=${AVET_TEST_RUN:-$$}" --user "$(id -u):$(id -g)" \
+        -v "$R:/data:z" -w /data "$TEST_IMAGE" retitle --apply @film.mkv >/dev/null ||
+        fail "retitle @film.mkv: exit code $?"
+    assert_stream_value "$R/@film.mkv" a:0 stream_tags=title "Dolby Digital 5.1"
+}
+spawn case_retitle_at
+
+# retitle --apply leaves a file alone on a disk too full to write its track headers anew
+case_retitle_full_disk() {
+    out=$(docker run --rm --label "avet-test-tools=${AVET_TEST_RUN:-$$}" --user "$(id -u):$(id -g)" \
+        --tmpfs "/data:size=2m,uid=$(id -u),gid=$(id -g)" --entrypoint sh "$TEST_IMAGE" -c '
+        cd /tmp
+        FF="ffmpeg -nostdin -hide_banner -loglevel error"
+        $FF -f lavfi -i testsrc2=size=64x36:rate=25 -f lavfi -i sine -t 1 -c:v libx264 \
+            -filter:a aformat=channel_layouts=5.1 -c:a eac3 v.mkv || exit 9
+        printf "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n" >s.ass
+        i=0
+        while [ $i -lt 40 ]; do
+            printf "Style: Sign%02d,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n" $i >>s.ass
+            i=$((i + 1))
+        done
+        printf "\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.10,0:00:00.50,Sign00,Hi\n" >>s.ass
+        $FF -i v.mkv -i s.ass -i s.ass -map 0 -map 1 -map 2 -c copy -disposition:s:1 forced /data/a.mkv || exit 9
+        md5sum </data/a.mkv >before
+        cat /dev/zero >/data/fill 2>/dev/null
+        avet retitle --apply /data/a.mkv >/dev/null 2>&1 && echo "exit code 0"
+        md5sum </data/a.mkv | cmp -s - before || echo "the file changed"
+        rm /data/fill
+        ffprobe -v error -show_entries stream=index -of csv=p=0 /data/a.mkv | wc -l' 2>&1)
+    [ "$out" = 4 ] || fail "retitle on a full disk: $out"
+}
+spawn case_retitle_full_disk
 
 test_done

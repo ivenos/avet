@@ -242,6 +242,21 @@ fn flags_come_in_a_fixed_order_from_dispositions_and_title_words() {
     assert_eq!(flags(Kind::Subtitles, none, Some("Unforced")), "");
 }
 
+#[test]
+fn a_flag_word_after_non_no_or_not_is_no_flag() {
+    let none = Disposition::default();
+    assert_eq!(
+        flags(Kind::Subtitles, none, Some("English (Non-Forced)")),
+        ""
+    );
+    assert_eq!(flags(Kind::Subtitles, none, Some("English (no SDH)")), "");
+    assert_eq!(flags(Kind::Subtitles, none, Some("Not forced")), "");
+    assert_eq!(
+        flags(Kind::Subtitles, none, Some("Forced, not SDH")),
+        "Forced"
+    );
+}
+
 fn opus(title: &str) -> String {
     retitle(
         DEFAULT_AUDIO,
@@ -320,6 +335,35 @@ fn retitle_reads_an_earlier_encode_from_the_codec_at_the_end_of_the_title() {
 }
 
 #[test]
+fn a_flagged_track_keeps_its_source_format_when_retitled_again() {
+    let commentary = |title| {
+        retitle(
+            DEFAULT_AUDIO,
+            &Track {
+                kind: Kind::Audio,
+                codec: "opus",
+                profile: None,
+                layout: Some("5.1"),
+                channels: Some(6),
+                title: Some(title),
+                disposition: Disposition {
+                    comment: true,
+                    ..Default::default()
+                },
+            },
+        )
+    };
+    let first = commentary("Deutsch DD 5.1 (Opus)");
+    assert_eq!(first, "Dolby Digital 5.1 (Opus, Commentary)");
+    assert_eq!(commentary(&first), first);
+    assert_eq!(
+        opus("Dolby Digital 5.1 (Commentary, Opus)"),
+        "Dolby Digital 5.1 (Opus, Commentary)"
+    );
+    assert_eq!(opus("English Commentary (Opus)"), "Opus 5.1 (Commentary)");
+}
+
+#[test]
 fn retitle_names_a_copied_track_by_its_own_codec() {
     let track = |codec, profile, title| Track {
         kind: Kind::Audio,
@@ -338,7 +382,7 @@ fn retitle_names_a_copied_track_by_its_own_codec() {
             DEFAULT_AUDIO,
             &track("eac3", None, Some("Dolby Digital Plus 5.1"))
         ),
-        "Dolby Digital Plus 5.1"
+        "Dolby Digital Plus 5.1 (Commentary)"
     );
     assert_eq!(
         retitle(

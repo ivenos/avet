@@ -63,6 +63,51 @@ fn a_frame_cut_off_by_a_full_disk_is_not_counted() {
 }
 
 #[test]
+fn a_file_still_being_written_is_counted_on_from_the_last_whole_frame() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("00001.ivf");
+    let tu = [obu(TD, &[]), obu(OBU_FRAME, &[0x10, 0xAA, 0xBB])].concat();
+    let data = ivf(&[tu.clone(), tu.clone(), tu.clone()]);
+    let frame = 12 + tu.len();
+    let mut counter = IvfFrames::default();
+
+    assert!(counter.read(&path).is_err(), "not created yet");
+    for (written, frames) in [
+        (32, 0),
+        (32 + 5, 0),
+        (32 + frame - 1, 0),
+        (32 + frame, 1),
+        (32 + frame + 12, 1),
+        (32 + 2 * frame, 2),
+        (32 + 3 * frame - 1, 2),
+    ] {
+        std::fs::write(&path, &data[..written]).unwrap();
+        assert_eq!(counter.read(&path).unwrap(), frames, "{written} bytes");
+        assert_eq!(
+            counter.read(&path).unwrap(),
+            frames,
+            "{written} bytes again"
+        );
+    }
+
+    let mut grown = data.clone();
+    grown[32..32 + 2 * frame].fill(0xFF);
+    std::fs::write(&path, &grown).unwrap();
+    assert_eq!(
+        counter.read(&path).unwrap(),
+        3,
+        "read on, not from the start"
+    );
+    assert_eq!(ivf_frame_count(&path).unwrap(), 0);
+
+    let mut early = IvfFrames::default();
+    std::fs::write(&path, &data[..20]).unwrap();
+    assert!(early.read(&path).is_err(), "half a file header");
+    std::fs::write(&path, &data).unwrap();
+    assert_eq!(early.read(&path).unwrap(), 3);
+}
+
+#[test]
 fn leb128_round_trips_multi_byte_sizes() {
     for value in [0usize, 127, 128, 300, 1 << 20] {
         let mut buf = Vec::new();

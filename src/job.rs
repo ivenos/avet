@@ -102,7 +102,10 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
     let config = Config::from_file(&job.encode_toml).context(Transient)?;
     // Before indexing and scene detection, which a setup without a GPU would pay every scan.
     let gpu = match &config.target_quality {
-        Some(_) => Some(target_quality::ensure_available().context(Transient)?),
+        Some(_) => {
+            let _doing = crate::status::doing("checking the GPU");
+            Some(target_quality::ensure_available().context(Transient)?)
+        }
         None => None,
     };
 
@@ -149,6 +152,7 @@ fn run_encode(
     temp: &TempDir,
     started: Instant,
 ) -> Result<()> {
+    crate::status::activity("reading the source");
     let audio_plan = audio::plan(&job.source_file, &config.audio, stem)?;
     for line in audio_plan.summary_lines() {
         tracing::info!("[{stem}] audio {line}");
@@ -171,6 +175,7 @@ fn run_encode(
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
     let mut source_timestamps = video_source.timestamps_ms()?;
     let transport_packets = if source_video.container == "mpegts" {
+        let _doing = crate::status::doing("reading packet times");
         transport_stream_packets(&job.source_file)?
     } else {
         Vec::new()
@@ -298,7 +303,8 @@ fn run_encode(
     let mut hdr_args = hdr.encoder_args();
 
     let hdr10plus_frames = if dynamic_hdr.hdr10plus && hevc_source {
-        tracing::info!("[{stem}] HDR10+: reading it from the bitstream");
+        tracing::debug!("[{stem}] HDR10+: reading it from the bitstream");
+        let _doing = crate::status::doing("reading HDR10+ metadata");
         match crate::hevc::hdr10plus_frames(&video_file, &temp.hdr10plus_path) {
             Ok(frames) if frames.len() == video_info.num_frames as usize => Some(frames),
             Ok(frames) => {
@@ -322,10 +328,20 @@ fn run_encode(
     };
 
     let duration_secs = video_info.num_frames as f64 / fps;
-    crate::hdr::refuse_changing_colors(&video_file, duration_secs)?;
+    {
+        let _doing = crate::status::doing("checking the colors");
+        crate::hdr::refuse_changing_colors(&video_file, duration_secs)?;
+    }
     let visible = source_video.visible(video_info.width, video_info.height);
     let crop_str: Option<String> = if config.avet.crop {
-        crate::crop::detect(&video_file, duration_secs, &temp.crop_cache, stem, visible)?
+        crate::crop::detect(
+            &video_file,
+            duration_secs,
+            &temp.crop_cache,
+            stem,
+            (video_info.width, video_info.height),
+            visible,
+        )?
     } else {
         None
     };
@@ -370,6 +386,20 @@ fn run_encode(
         .map(|(_, h)| h)
         .or(crop.map(|c| c.h))
         .unwrap_or(video_info.height);
+    let output_width = scale_target
+        .map(|(w, _)| w)
+        .or(crop.map(|c| c.w))
+        .unwrap_or(video_info.width);
+    crate::status::describe(
+        source_label(
+            video_info.height,
+            deinterlace.is_some(),
+            &source_video.codec,
+            &hdr.hdr_type,
+            hdr.dv_profile,
+        ),
+        output_label(output_width, output_height, config),
+    );
     let tags: Vec<String> = hdr_args
         .iter()
         .cloned()
@@ -423,10 +453,11 @@ fn run_encode(
     // Non-empty, not just present: the fingerprint keeps a crash leftover alive forever.
     let have_scenes = std::fs::metadata(&temp.scenes_path).is_ok_and(|m| m.len() > 0);
     let scenes: Vec<SceneEntry> = if have_scenes {
-        tracing::info!("[{stem}] reusing scenes.json");
+        tracing::debug!("[{stem}] reusing scenes.json");
         crate::resume::read_scenes(&temp.scenes_path)?
     } else {
-        tracing::info!("[{stem}] scene detection");
+        tracing::debug!("[{stem}] scene detection");
+        let _doing = crate::status::doing("detecting scenes");
         let mut scenes = scene::detect(
             &video_file,
             &config.scene_detection,
@@ -598,6 +629,7 @@ fn run_encode(
     );
 
     let source_byte_index = if config.target_quality.is_some() {
+        let _doing = crate::status::doing("reading packet sizes");
         probe_source_byte_index(&video_file, ffms2_frames, stem)?
     } else {
         Vec::new()
@@ -608,6 +640,14 @@ fn run_encode(
         let chunk_key = s.padded_index();
         done.is_done(&chunk_key, &temp.chunk_path(&chunk_key), s.frame_count())
     });
+    let resumed_bytes: u64 = {
+        let state = done.state.lock().unwrap();
+        resumed
+            .iter()
+            .filter_map(|s| state.chunks.get(&s.padded_index()))
+            .map(|chunk| chunk.size_bytes)
+            .sum()
+    };
     for scene in &resumed {
         tracing::debug!("[{stem}] chunk {} already done", scene.padded_index());
     }
@@ -653,6 +693,16 @@ fn run_encode(
         cancel: AtomicBool::new(false),
     };
 
+    crate::status::encoding(
+        total_chunks,
+        total_frames,
+        crate::status::Resumed {
+            chunks: resumed.len(),
+            frames: resumed_frames,
+            bytes: resumed_bytes,
+        },
+        num_workers,
+    );
     let queue = Mutex::new(
         unmeasured
             .into_iter()
@@ -660,9 +710,11 @@ fn run_encode(
             .chain(pending.into_iter().map(|s| (s, true))),
     );
     let first_err = Mutex::new(None);
+    let started_workers = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..num_workers {
             s.spawn(|| {
+                crate::status::worker(started_workers.fetch_add(1, Ordering::Relaxed));
                 loop {
                     if wctx.cancel.load(Ordering::Relaxed) {
                         break;
@@ -685,6 +737,7 @@ fn run_encode(
                                 crate::panic_message(&*panic)
                             ))
                         });
+                    crate::status::idle();
                     if let Err(e) = result {
                         wctx.cancel.store(true, Ordering::Relaxed);
                         first_err.lock().unwrap().get_or_insert(e);
@@ -774,7 +827,7 @@ fn run_encode(
         None
     };
 
-    tracing::info!("[{stem}] merging chunks");
+    tracing::debug!("[{stem}] merging chunks");
     // Inside the temp dir, so a failure here leaves nothing stranded next to the output.
     let video_only = temp.video_path.clone();
     let chunk_paths: Vec<PathBuf> = scenes
@@ -789,7 +842,7 @@ fn run_encode(
         );
     }
 
-    tracing::info!("[{stem}] processing audio");
+    tracing::debug!("[{stem}] processing audio");
     let mut video_args = crate::hdr::mkvmerge_color_args(&merged_args, 0);
     if chroma_center {
         video_args.extend(["--chroma-siting".into(), "0:2,2".into()]);
@@ -823,6 +876,45 @@ fn run_encode(
         started,
         &details,
     )
+}
+
+fn source_label(
+    height: u32,
+    interlaced: bool,
+    codec: &str,
+    hdr_type: &str,
+    dv_profile: Option<u32>,
+) -> String {
+    let scan = if interlaced { 'i' } else { 'p' };
+    let hdr = match dv_profile {
+        Some(profile) => format!("DV {profile}"),
+        None => hdr_type.to_owned(),
+    };
+    format!(
+        "{height}{scan} {} {hdr}",
+        crate::provenance::video_codec(codec)
+    )
+}
+
+fn output_label(width: u32, height: u32, config: &Config) -> String {
+    let mut label = format!("AV1 {width}×{height}");
+    match &config.target_quality {
+        Some(tq) => {
+            label.push_str(&format!(" · JOD ≥ {}", tq.jod));
+            if let Some(cambi) = tq.max_cambi {
+                label.push_str(&format!(" · CAMBI ≤ {cambi}"));
+            }
+            if let Some(diff) = tq.max_cambi_diff {
+                label.push_str(&format!(" · CAMBI ≤ +{diff}"));
+            }
+        }
+        None => {
+            if let Some(crf) = encode::arg_value(&config.encoder_args(), "--crf") {
+                label.push_str(&format!(" · crf {crf}"));
+            }
+        }
+    }
+    label
 }
 
 fn tq_summary(cache: &CrfCache, scenes: &[SceneEntry]) -> Option<String> {
@@ -1120,6 +1212,7 @@ fn finalize(
     details: &[String],
 ) -> Result<()> {
     let stem = job.stem();
+    crate::status::step(crate::status::Step::Audio);
     audio::extract(
         &job.source_file,
         &temp.tracks_path,
@@ -1137,7 +1230,8 @@ fn finalize(
     }
 
     // Into the temp dir first: the next scan reads a half-written output as "already done".
-    tracing::info!("[{stem}] muxing to {}", final_output.display());
+    crate::status::step(crate::status::Step::Mux);
+    tracing::debug!("[{stem}] muxing to {}", final_output.display());
     // mkvmerge writes through an existing file, and a stopped publish leaves this name on the output.
     if let Err(e) = std::fs::remove_file(&temp.mux_path)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -1191,7 +1285,8 @@ fn finalize(
         let _ = std::fs::remove_file(video.path);
     }
 
-    tracing::info!("[{stem}] validating output");
+    crate::status::step(crate::status::Step::Check);
+    tracing::debug!("[{stem}] validating output");
     encode::validate_output(&temp.mux_path, video.expected_frames)?;
     if video.expected_frames.is_none() {
         encode::validate_copied_video(&temp.mux_path, &job.source_file)?;
@@ -1241,15 +1336,15 @@ fn finalize(
             format_size(source_bytes)
         );
     }
-    tracing::info!(
-        "[{stem}] done: {}",
-        done_summary(
-            source_bytes,
-            output_bytes,
-            started.elapsed().as_secs(),
-            details
-        )
+    crate::status::finished(source_bytes, output_bytes, started.elapsed().as_secs());
+    let summary = done_summary(
+        source_bytes,
+        output_bytes,
+        started.elapsed().as_secs(),
+        details,
     );
+    tracing::info!("[{stem}] done: {summary}");
+    crate::notify::finished(&job.name(), &summary);
     Ok(())
 }
 
@@ -1311,7 +1406,7 @@ fn done_summary(source_bytes: u64, output_bytes: u64, secs: u64, details: &[Stri
     summary
 }
 
-fn format_size(bytes: u64) -> String {
+pub fn format_size(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
     if mb < 1024.0 {
         format!("{mb:.1} MB")
@@ -1320,7 +1415,7 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
-fn format_duration(secs: u64) -> String {
+pub fn format_duration(secs: u64) -> String {
     match (secs / 3600, secs / 60 % 60, secs % 60) {
         (0, 0, s) => format!("{s}s"),
         (0, m, s) => format!("{m}m{s:02}s"),
@@ -1331,7 +1426,7 @@ fn format_duration(secs: u64) -> String {
 /// An index from another FFMS2 or FFmpeg build no longer opens; indexing again keeps the chunks.
 fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<ffms2::VideoSource> {
     if index.exists() {
-        tracing::info!("[{stem}] reusing existing index");
+        tracing::debug!("[{stem}] reusing existing index");
         match ffms2::VideoSource::open(video_file, index, ffms2::OpenOpts::default()) {
             Ok(vs) => return Ok(vs),
             Err(e) => {
@@ -1339,9 +1434,10 @@ fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<ffms2::Vi
             }
         }
     }
-    tracing::info!("[{stem}] indexing");
+    tracing::debug!("[{stem}] indexing");
+    let _doing = crate::status::doing("indexing");
     ffms2::run_ffmsindex(video_file, index)?;
-    tracing::info!("[{stem}] indexing done");
+    tracing::debug!("[{stem}] indexing done");
     ffms2::VideoSource::open(video_file, index, ffms2::OpenOpts::default())
 }
 
@@ -1395,6 +1491,7 @@ fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<Pa
 }
 
 fn matroska_copy(source: &Path, temp: &TempDir) -> Result<PathBuf> {
+    let _doing = crate::status::doing("remuxing the video");
     let _ = std::fs::remove_file(&temp.index_path);
     let part = temp.remux_path.with_extension("mkv.part");
     let mut cmd = std::process::Command::new(crate::ext::external_bin("ffmpeg"));
@@ -1764,6 +1861,7 @@ fn free_path(path: &Path) -> Result<PathBuf> {
 fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
     let chunk_key = scene.padded_index();
     let scene_frames = scene.frame_count();
+    crate::status::chunk(scene.index + 1, scene_frames);
     let reference = probe_context(w)
         .map(|ctx| target_quality::Reference::write(&ctx, scene))
         .transpose()?
@@ -1775,6 +1873,14 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         preset: None,
     };
     let chunk = w.temp.chunk_path(&chunk_key);
+    let crf = crf_override
+        .map(|crf| crf.to_string())
+        .or_else(|| encode::arg_value(&w.config.encoder_args(), "--crf").map(str::to_owned));
+    crate::status::phase(
+        "encoding",
+        crf.map_or_else(String::new, |crf| format!("crf {crf}")),
+    );
+    crate::status::encoder_writes(&chunk, true);
     let t0 = std::time::Instant::now();
     let size_bytes = match &reference {
         // Dolby Vision and HDR10+ come with the source's own frames, so those are read again.
@@ -1811,6 +1917,7 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         record_measured(w, &ctx, scene, &chunk, reference.as_ref())?;
     }
 
+    crate::status::chunk_done(scene_frames, size_bytes);
     let n_chunks = w.completed_chunks.fetch_add(1, Ordering::Relaxed) + 1;
     let n_frames = w
         .completed_frames
@@ -1825,7 +1932,7 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
     } else {
         String::new()
     };
-    tracing::info!(
+    tracing::debug!(
         "[{}] chunk {n_chunks}/{} - {pct}% - {enc_fps:.1} fps - {:.1} MB{eta}",
         w.stem,
         w.total_chunks,
@@ -1838,7 +1945,8 @@ fn measure_finished(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
     let Some(ctx) = probe_context(w) else {
         return Ok(());
     };
-    tracing::info!(
+    crate::status::chunk(scene.index + 1, scene.frame_count());
+    tracing::debug!(
         "[{}] chunk {} already done, measuring it",
         w.stem,
         scene.padded_index()
@@ -2118,6 +2226,7 @@ pub fn handle_failure(
         || source_moved
         || is_transient(err)
         || !mark_failed(job, &temp, stem, err, profile);
+    crate::status::failed(&reason(err), retried);
     // Still loud - a typo in encode.toml has to be seen - but not a verdict on the file.
     if retried {
         let wait = if shutting_down {
@@ -2133,6 +2242,7 @@ pub fn handle_failure(
     } else {
         RETRIES.clear(job);
         tracing::error!("[{stem}] job failed - source kept, temp dir preserved\n{err:#}");
+        crate::notify::failed(&job.name(), &reason(err));
     }
 }
 
@@ -2190,6 +2300,7 @@ fn run_copy(
     temp: &TempDir,
     started: Instant,
 ) -> Result<()> {
+    crate::status::copying();
     let ignored = ignored_video_opts(&config.avet);
     if !ignored.is_empty() {
         tracing::warn!("[{stem}] video = copy: ignoring {}", ignored.join(", "));
@@ -2207,8 +2318,12 @@ fn run_copy(
         stem,
     )?;
 
-    tracing::info!("[{stem}] copy video, processing audio");
+    tracing::debug!("[{stem}] copy video, processing audio");
     let source_video = probe_source_video(&job.source_file)?;
+    crate::status::describe(
+        crate::provenance::video_codec(&source_video.codec),
+        "video copied".into(),
+    );
     let (source_shift_ms, chapter_shift_ms) = (
         -source_video.matroska_start_ms,
         -source_video.chapter_start_ms,
@@ -2456,18 +2571,20 @@ fn compute_output_params(
         (tw, th)
     });
 
-    let scene_vf = build_scene_vf(src_crop, deinterlace, scale_target);
+    let scene_vf = build_scene_vf((src_w, src_h), src_crop, deinterlace, scale_target);
 
     (scale_target, src_crop, scene_vf)
 }
 
 /// ffmpeg -vf filter for scene detection, in the order the encode pipe applies them.
 fn build_scene_vf(
+    (src_w, src_h): (u32, u32),
     crop: Option<Crop>,
     deinterlace: Option<crate::interlace::FieldOrder>,
     scale_target: Option<(u32, u32)>,
 ) -> Option<String> {
     let filters: Vec<String> = [
+        crop.map(|_| crate::crop::frame_size(src_w, src_h)),
         crop.map(|c| c.to_filter()),
         deinterlace.map(|d| d.filter().to_string()),
         scale_target.map(|(w, h)| format!("scale={w}:{h}")),
@@ -2607,7 +2724,7 @@ fn sweep_probe_leftovers(dir: &Path, stem: &str) {
         }
     }
     if removed > 0 {
-        tracing::info!("[{stem}] removed {removed} leftover probe file(s)");
+        tracing::debug!("[{stem}] removed {removed} leftover probe file(s)");
     }
 }
 
@@ -2677,7 +2794,7 @@ fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
     }
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(TIMEOUT_SECS);
-    let mut announced = false;
+    let mut waiting = None;
     let mut unchanged = 0;
 
     loop {
@@ -2697,9 +2814,9 @@ fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
             }
         } else {
             unchanged = 0;
-            if !announced {
+            if waiting.is_none() {
                 tracing::info!("[{stem}] file is still being written - waiting...");
-                announced = true;
+                waiting = Some(crate::status::doing("waiting for the copy to finish"));
             }
             state = next;
         }
@@ -2983,7 +3100,7 @@ impl SourceVideo {
             .next()
             .context("ffprobe found no video stream")?;
         // ffprobe leaves avg_frame_rate at 0/0 where it cannot average, e.g. a one-picture
-        // MPEG-TS; r_frame_rate is the container's own rate and still there.
+        // MPEG-TS; r_frame_rate is its guess from the timestamps, for H.264 often the field rate.
         let (fps_num, fps_den) = parse_fps(&stream.avg_frame_rate)
             .or_else(|e| parse_fps(&stream.r_frame_rate).map_err(|_| e))
             .context("ffprobe reported no usable frame rate for the source")?;

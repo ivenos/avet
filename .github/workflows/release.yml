@@ -86,8 +86,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.tag.outputs.name }}
           persist-credentials: false
+          ref: ${{ needs.tag.outputs.name }}
 
       - name: Write the release notes
         env:

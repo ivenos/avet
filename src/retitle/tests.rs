@@ -102,3 +102,19 @@ fn a_kind_without_a_template_keeps_its_titles_and_an_empty_title_is_deleted() {
         ["--edit", "track:s1", "--delete", "name"]
     );
 }
+
+#[test]
+fn a_folder_gives_its_linked_files_but_not_its_linked_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, other) = (dir.path().join("lib"), dir.path().join("other"));
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    for file in [lib.join("a.mkv"), lib.join(".b.mkv"), other.join("c.mkv")] {
+        std::fs::write(file, b"").unwrap();
+    }
+    std::os::unix::fs::symlink(other.join("c.mkv"), lib.join("link.mkv")).unwrap();
+    std::os::unix::fs::symlink(&other, lib.join("shelf")).unwrap();
+    let mut files = Vec::new();
+    collect(&lib, &mut files);
+    assert_eq!(files, [lib.join("a.mkv"), lib.join("link.mkv")]);
+}

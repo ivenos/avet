@@ -1,0 +1,46 @@
+# Docker
+
+avet runs as the image `ivenos/avet` from [Docker Hub](https://hub.docker.com/r/ivenos/avet) or `ghcr.io/ivenos/avet`, for amd64 and arm64.
+
+## Compose
+
+```yaml
+services:
+  avet:
+    image: ivenos/avet:dev
+    user: "1000:1000"
+    volumes:
+      - ./input:/input
+      - ./output:/output
+    restart: unless-stopped
+```
+
+- The image needs Docker 23 or newer.
+- Create `input/` and `output/` before the first start, owned by `user`. Docker creates missing ones owned by root.
+- On a host with SELinux, such as Fedora or openSUSE, add `security_opt: [label=disable]`.
+- `[target_quality]` needs a GPU. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
+- For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
+- For notifications, run [Apprise API](https://github.com/caronc/apprise-api) as `caronc/apprise` beside avet, store the services under the key `avet` and set `NOTIFY_URL: http://apprise:8000/notify/avet`.
+- `docker compose pull` gets the newest build.
+- `docker compose stop` ends avet after 10 s, or after `stop_grace_period`.
+
+## Commands
+
+```bash
+docker compose logs -f avet                                                   # follows the log
+docker compose exec avet status                                               # shows the status view
+docker compose run --rm avet retitle --profile /input/movies /output          # lists the new titles
+docker compose run --rm avet retitle --profile /input/movies --apply /output  # writes them
+```
+
+- `status` works with `docker compose exec`, not with `docker compose run`.
+
+## Defaults in the image
+
+| Variable | Value |
+|---|---|
+| `INPUT_DIR` | `/input` |
+| `OUTPUT_DIR` | `/output` |
+| `STATUS_VIEW` | `0` |
+
+The other variables in the [README](../README.md#environment-variables) keep their defaults.

@@ -29,6 +29,13 @@ pub struct Job {
 }
 
 impl Job {
+    pub fn name(&self) -> String {
+        self.rel_dir
+            .join(self.source_file.file_name().unwrap_or_default())
+            .display()
+            .to_string()
+    }
+
     /// Always UTF-8: `find_video_files` filters non-UTF8 names before Jobs are constructed.
     pub fn stem(&self) -> &str {
         self.source_file
@@ -164,8 +171,22 @@ fn drop_name_collisions(jobs: Vec<Job>) -> Vec<Job> {
         .collect()
 }
 
+thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn scan_quietly(input_dir: &Path, output_dir: &Path) -> Result<Vec<Job>> {
+    QUIET.set(true);
+    let jobs = scan(input_dir, output_dir);
+    QUIET.set(false);
+    jobs
+}
+
 pub fn report(message: String) {
     static SEEN: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    if QUIET.get() {
+        return;
+    }
     if SEEN
         .lock()
         .map_or(true, |mut seen| seen.insert(message.clone()))
@@ -271,7 +292,9 @@ fn collect_video_files(dir: &Path, rel: &Path, files: &mut Vec<(PathBuf, PathBuf
                 continue;
             }
             if std::fs::metadata(&path).is_ok_and(|m| m.len() == 0) {
-                tracing::debug!(file = %path.display(), "skip: empty");
+                if !QUIET.get() {
+                    tracing::debug!(file = %path.display(), "skip: empty");
+                }
                 continue;
             }
             files.push((path, rel.to_path_buf()));

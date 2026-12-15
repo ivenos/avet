@@ -97,7 +97,7 @@ fn crop_is_normalized_before_anything_downstream_sees_it() {
     );
     let crop = crop.expect("crop should survive normalization");
     assert_eq!((crop.w, crop.h, crop.x, crop.y), (1920, 800, 0, 140));
-    assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140"));
+    assert_eq!(vf.as_deref(), Some("scale=1920:1080,crop=1920:800:0:140"));
     assert_eq!(scale, None);
 }
 
@@ -222,6 +222,13 @@ fn stream_offsets_are_measured_from_the_container_start() {
         ),
         (24000, 1001, 0, 0)
     );
+}
+
+#[test]
+fn a_source_without_an_average_frame_rate_takes_r_frame_rate() {
+    let one_picture =
+        source_video(r#"{"streams": [{"avg_frame_rate": "0/0", "r_frame_rate": "25/1"}]}"#);
+    assert_eq!((one_picture.fps_num, one_picture.fps_den), (25, 1));
 }
 
 #[test]
@@ -364,7 +371,7 @@ fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
             y: 0
         })
     );
-    assert_eq!(vf.as_deref(), Some("crop=320:180:0:0"));
+    assert_eq!(vf.as_deref(), Some("scale=321:181,crop=320:180:0:0"));
     assert_eq!(scale, None);
 
     assert_eq!(
@@ -401,7 +408,10 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     );
     assert_eq!(crop.map(|c| (c.w, c.h)), Some((1920, 800)));
     assert_eq!(scale, Some((960, 400)));
-    assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140,scale=960:400"));
+    assert_eq!(
+        vf.as_deref(),
+        Some("scale=1920:1080,crop=1920:800:0:140,scale=960:400")
+    );
 
     let tff = Some(crate::interlace::FieldOrder::Tff);
     let (_, _, vf) = compute_output_params(
@@ -415,7 +425,9 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     );
     assert_eq!(
         vf.as_deref(),
-        Some("crop=704:576:8:0,bwdif=mode=send_frame:parity=tff:deint=all,scale=352:288")
+        Some(
+            "scale=720:576,crop=704:576:8:0,bwdif=mode=send_frame:parity=tff:deint=all,scale=352:288"
+        )
     );
 }
 
@@ -655,4 +667,18 @@ fn a_run_of_repeats_pushes_on_only_as_far_as_it_has_to() {
         vfr_timestamps(&ts, 24, 1, "t").expect("variable rate not detected"),
         [0.0, 100.0, 101.0, 102.0, 103.0, 300.0, 400.0]
     );
+}
+
+#[test]
+fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_cropping() {
+    let (_, _, vf) = compute_output_params(
+        640,
+        360,
+        Some("crop=640:272:0:44"),
+        None,
+        None,
+        PixelSubsampling::Yuv420,
+        "t",
+    );
+    assert_eq!(vf.as_deref(), Some("scale=640:360,crop=640:272:0:44"));
 }

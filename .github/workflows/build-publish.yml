@@ -130,7 +130,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           build-args: AVET_VERSION=${{ env.AVET_VERSION }}
           labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,"name=${{ env.GITHUB_IMAGE }},docker.io/${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,"name=${{ env.GITHUB_IMAGE }},docker.io/${{ env.DOCKERHUB_IMAGE }}",push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true,compression=zstd,compression-level=19,force-compression=true
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=${{ matrix.arch }}

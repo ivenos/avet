@@ -10,6 +10,7 @@ mod hevc;
 mod interlace;
 mod job;
 mod mkv;
+mod notify;
 mod provenance;
 mod resume;
 mod retitle;
@@ -17,9 +18,12 @@ mod scanner;
 mod scene;
 #[cfg(test)]
 mod schema;
+mod status;
 mod subtitle;
 mod target_quality;
+mod terminal;
 mod title;
+mod view;
 mod workers;
 
 use anyhow::{Context, Result};
@@ -34,6 +38,8 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::field::{RecordFields, VisitOutput};
 use tracing_subscriber::fmt::FormatFields;
 use tracing_subscriber::fmt::format::{DefaultVisitor, Writer};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 const VERSION: &str = match option_env!("AVET_VERSION") {
     Some(v) if !v.is_empty() => v,
@@ -41,20 +47,25 @@ const VERSION: &str = match option_env!("AVET_VERSION") {
 };
 
 const USAGE: &str = "usage: avet [--version | --help]
+       avet status
        avet retitle [--profile PROFILE] [--apply] PATH...
 avet watches INPUT_DIR (./input) and writes to OUTPUT_DIR (./output).
+avet status shows what the avet running on OUTPUT_DIR is doing, until q or Ctrl+C.
 avet retitle names the audio and subtitle tracks of the .mkv files in PATH by the title templates of PROFILE, a profile folder or its encode.toml, or by the default ones. It prints each new title and writes it with --apply.";
 
 enum Invocation {
     Watch,
+    Status,
     Reply(String),
     Retitle(retitle::Options),
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match invocation(&args)? {
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_default();
+    match invocation(&with_program_name(&program, args.collect()))? {
         Invocation::Watch => {}
+        Invocation::Status => return status::show(&env_path("OUTPUT_DIR", "./output")),
         Invocation::Reply(reply) => {
             println!("{reply}");
             return Ok(());
@@ -77,6 +88,7 @@ fn main() -> Result<()> {
     let input_dir = env_path("INPUT_DIR", "./input");
     let output_dir = env_path("OUTPUT_DIR", "./output");
     let poll_interval = env_u64("POLL_INTERVAL", 60).clamp(1, u32::MAX.into());
+    notify::init(std::env::var("NOTIFY_URL").ok().as_deref());
 
     tracing::info!(
         version = %VERSION,
@@ -98,6 +110,7 @@ fn main() -> Result<()> {
     let Some(_lock) = lock_output(&output_dir, &shutdown)? else {
         return Ok(());
     };
+    let _status = status::start(&input_dir, &output_dir, ctx.poll, shows_view());
 
     loop {
         let scanned = scanner::scan(&input_dir, &output_dir).map(|jobs| {
@@ -108,16 +121,19 @@ fn main() -> Result<()> {
         match scanned {
             Err(e) => tracing::error!("scanner error: {e:#}"),
             Ok(jobs) if jobs.is_empty() => {
+                status::queued(&jobs);
                 tracing::debug!("no jobs - sleeping {poll_interval}s");
             }
             Ok(jobs) => {
-                tracing::info!("{} job(s) queued", jobs.len());
+                tracing::debug!("{} job(s) queued", jobs.len());
+                status::queued(&jobs);
                 for j in &jobs {
                     if shutdown.load(Ordering::Relaxed) {
                         return Ok(());
                     }
                     let stem = j.stem();
                     if j.delivered {
+                        status::dequeue(j);
                         if let Err(e) = job::finish_delivery(j, &ctx) {
                             scanner::report(format!(
                                 "[{stem}] output is in place, but archiving the source failed: {e:#}"
@@ -127,6 +143,7 @@ fn main() -> Result<()> {
                     }
                     let profile = resume::profile_id(&j.encode_toml);
 
+                    status::begin(j);
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         job::run(j, &ctx)
                     }))
@@ -144,6 +161,7 @@ fn main() -> Result<()> {
                             profile.as_deref(),
                         ),
                     }
+                    status::end();
                     if shutdown.load(Ordering::Relaxed) {
                         tracing::info!("stopping after {stem}");
                         return Ok(());
@@ -161,9 +179,28 @@ fn main() -> Result<()> {
     }
 }
 
+/// The image links `status` to avet, for `docker compose exec avet status`.
+fn with_program_name(
+    program: &std::ffi::OsStr,
+    mut args: Vec<std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    if std::path::Path::new(program).file_name() == Some("status".as_ref()) {
+        args.insert(0, "status".into());
+    }
+    args
+}
+
+fn shows_view() -> bool {
+    use std::io::IsTerminal;
+    env_u64("STATUS_VIEW", 1) != 0
+        && std::env::var("TERM").is_ok_and(|term| term != "dumb")
+        && std::io::stdout().is_terminal()
+}
+
 fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
     match args {
         [] => Ok(Invocation::Watch),
+        [a] if a == "status" => Ok(Invocation::Status),
         [a] if a == "--version" || a == "-V" => Ok(Invocation::Reply(format!("avet {VERSION}"))),
         [a] if a == "--help" || a == "-h" => Ok(Invocation::Reply(USAGE.into())),
         [a, rest @ ..] if a == "retitle" => retitle::Options::parse(rest)
@@ -172,7 +209,7 @@ fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
         _ => {
             let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
             anyhow::bail!(
-                "avet takes no argument other than --version, --help or retitle, got: {}\n{USAGE}",
+                "avet takes no argument other than --version, --help, status or retitle, got: {}\n{USAGE}",
                 args.join(" ")
             );
         }
@@ -205,6 +242,7 @@ fn shutdown_signal() -> Arc<AtomicBool> {
         for _ in signals.forever() {
             if set.swap(true, Ordering::Relaxed) {
                 tracing::warn!("second signal - stopping now, the current file stays unfinished");
+                status::stop();
                 ext::exit_with_tools(130);
             }
             job::ATTEMPTS.stop_requested();
@@ -274,11 +312,14 @@ fn init_logging() {
         .as_deref()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&n| n > 0);
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let log = tracing_subscriber::fmt::layer()
         .with_target(false)
         .with_ansi(std::io::stdout().is_terminal())
         .fmt_fields(ShortNames(max))
+        .with_writer(terminal::LogWriter);
+    tracing_subscriber::registry()
+        .with(log.with_filter(filter))
+        .with(status::Warnings.with_filter(tracing_subscriber::filter::LevelFilter::WARN))
         .init();
     if let Some(v) = name_length.filter(|_| max.is_none()) {
         tracing::warn!("LOG_NAME_LENGTH has invalid value {v:?} - logging full names");

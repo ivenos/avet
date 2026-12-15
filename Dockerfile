@@ -271,7 +271,7 @@ COPY --from=builder           /avet                                 /usr/local/b
 COPY --from=vship             /usr/local/bin/FFVship                /usr/local/bin/FFVship
 COPY --from=vship             /usr/local/lib/libvship.so            /usr/local/lib/
 COPY --from=vmaf              /usr/local/bin/vmaf                   /usr/local/bin/vmaf
-RUN ldconfig
+RUN ldconfig && ln -s avet /usr/local/bin/status
 
 COPY LICENSE                                              /usr/share/licenses/avet/LICENSE
 COPY --from=builder           /licenses/avet/crates       /usr/share/licenses/avet/crates
@@ -288,5 +288,6 @@ ENV NVIDIA_DRIVER_CAPABILITIES=graphics,compute,utility
 ENV INPUT_DIR=/input
 ENV OUTPUT_DIR=/output
 ENV POLL_INTERVAL=60
+ENV STATUS_VIEW=0
 
 ENTRYPOINT ["/usr/local/bin/avet"]

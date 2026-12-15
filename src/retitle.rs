@@ -117,7 +117,9 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
         let path = entry.path();
         match entry.file_type() {
             Ok(t) if t.is_dir() => collect(&path, files),
-            Ok(t) if t.is_file() && is_matroska(&path) => files.push(path),
+            Ok(t) if (t.is_file() || (t.is_symlink() && path.is_file())) && is_matroska(&path) => {
+                files.push(path)
+            }
             _ => {}
         }
     }
@@ -247,6 +249,17 @@ fn mkvpropedit_args(changes: &[Change]) -> Vec<String> {
     args
 }
 
+const SPARE_BYTES: u64 = 16 << 20;
+
+fn free_bytes(file: &Path) -> std::io::Result<u64> {
+    let path = std::ffi::CString::new(file.as_os_str().as_encoded_bytes())?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
 fn retitle_file(file: &Path, templates: &Templates, apply: bool) -> Result<()> {
     let probe: Probe = crate::ext::ffprobe_json(
         &[
@@ -265,6 +278,15 @@ fn retitle_file(file: &Path, templates: &Templates, apply: bool) -> Result<()> {
         return Ok(());
     }
     if apply {
+        // mkvpropedit writes the track headers anew at the end of the file when the titles don't
+        // fit in place, and a disk that fills up stops it halfway.
+        let free = free_bytes(file).context("check the free space")?;
+        if free < SPARE_BYTES {
+            bail!(
+                "only {} KiB free on its disk, too little to change the titles safely",
+                free / 1024
+            );
+        }
         // mkvpropedit reads an argument that starts with @ as a file of options.
         let target = if file.is_relative() {
             Path::new(".").join(file)

@@ -55,6 +55,7 @@ pub fn detect(
         return Ok(None);
     }
 
+    let _doing = crate::status::doing("detecting interlacing");
     let mut total = Counts::default();
     for pct in SAMPLED_PERCENTS {
         let seek = (duration_secs * pct as f64 / 100.0) as u64;

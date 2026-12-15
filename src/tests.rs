@@ -152,6 +152,7 @@ fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
     Ok(match invocation(args)? {
         Invocation::Reply(reply) => Some(reply),
         Invocation::Watch => None,
+        Invocation::Status => Some("status".into()),
         Invocation::Retitle(options) => Some(format!("retitle {options:?}")),
     })
 }
@@ -173,7 +174,7 @@ fn an_argument_that_is_not_utf8_is_refused_like_any_unknown_one() {
 }
 
 #[test]
-fn retitle_is_the_one_subcommand_and_takes_paths_that_are_not_utf8() {
+fn retitle_takes_paths_that_are_not_utf8() {
     use std::os::unix::ffi::OsStringExt;
     let file = std::ffi::OsString::from_vec(b"film\xff.mkv".to_vec());
     match invocation(&["retitle".into(), "--apply".into(), file.clone()]).unwrap() {
@@ -187,6 +188,24 @@ fn retitle_is_the_one_subcommand_and_takes_paths_that_are_not_utf8() {
     assert!(err.contains("usage:"), "{err}");
     assert!(reply(&["--help".into(), "retitle".into()]).is_err());
     assert!(reply(&["Retitle".into(), "a.mkv".into()]).is_err());
+}
+
+#[test]
+fn status_is_a_subcommand_and_the_name_avet_can_be_started_under() {
+    let run = |program: &str, args: &[&str]| {
+        let args = args.iter().map(std::ffi::OsString::from).collect();
+        reply(&with_program_name(program.as_ref(), args))
+    };
+    assert_eq!(run("avet", &["status"]).unwrap().as_deref(), Some("status"));
+    assert_eq!(
+        run("/usr/local/bin/status", &[]).unwrap().as_deref(),
+        Some("status")
+    );
+    assert_eq!(run("/usr/local/bin/avet", &[]).unwrap(), None);
+    assert_eq!(run("/opt/status/avet", &[]).unwrap(), None);
+    assert!(run("status", &["--version"]).is_err());
+    assert!(run("avet", &["status", "now"]).is_err());
+    assert!(USAGE.contains("avet status"));
 }
 
 #[test]

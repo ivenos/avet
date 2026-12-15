@@ -192,29 +192,44 @@ pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()>
 
 /// Complete frames in an IVF file, read from the frame headers alone.
 pub fn ivf_frame_count(path: &Path) -> Result<u64> {
-    let mut r =
-        BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
-    let len = r
-        .get_ref()
-        .metadata()
-        .with_context(|| format!("stat {}", path.display()))?
-        .len();
-    read_ivf_header(&mut r, path)?;
-    let mut pos = r.stream_position()?;
-    let mut frames = 0;
-    let mut head = [0u8; 12];
-    while pos + 12 <= len {
-        r.read_exact(&mut head)
-            .with_context(|| format!("read {}", path.display()))?;
-        let size = u64::from(u32::from_le_bytes([head[0], head[1], head[2], head[3]]));
-        pos += 12 + size;
-        if pos > len {
-            break;
+    IvfFrames::default().read(path)
+}
+
+#[derive(Default)]
+pub struct IvfFrames {
+    pos: u64,
+    frames: u64,
+}
+
+impl IvfFrames {
+    pub fn read(&mut self, path: &Path) -> Result<u64> {
+        let mut r =
+            BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
+        let len = r
+            .get_ref()
+            .metadata()
+            .with_context(|| format!("stat {}", path.display()))?
+            .len();
+        if self.pos == 0 {
+            read_ivf_header(&mut r, path)?;
+            self.pos = r.stream_position()?;
+        } else {
+            r.seek(SeekFrom::Start(self.pos))?;
         }
-        r.seek_relative(size as i64)?;
-        frames += 1;
+        let mut head = [0u8; 12];
+        while self.pos + 12 <= len {
+            r.read_exact(&mut head)
+                .with_context(|| format!("read {}", path.display()))?;
+            let size = u64::from(u32::from_le_bytes([head[0], head[1], head[2], head[3]]));
+            if self.pos + 12 + size > len {
+                break;
+            }
+            r.seek_relative(size as i64)?;
+            self.pos += 12 + size;
+            self.frames += 1;
+        }
+        Ok(self.frames)
     }
-    Ok(frames)
 }
 
 /// Joins IVF files into one with continuous timestamps; returns the frame count.

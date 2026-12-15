@@ -116,7 +116,7 @@ pub fn khz(rate: u32) -> String {
     format!("{} kHz", decimal(f64::from(rate) / 1000.0, 3))
 }
 
-fn video_codec(codec: &str) -> String {
+pub fn video_codec(codec: &str) -> String {
     match codec {
         "hevc" => "HEVC",
         "h264" => "H.264",

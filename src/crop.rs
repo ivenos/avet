@@ -10,6 +10,7 @@ pub fn detect(
     duration_secs: f64,
     cache_path: &Path,
     stem: &str,
+    frame: (u32, u32),
     visible: Crop,
 ) -> Result<Option<String>> {
     // Read as "no black bars", an unreadable cache would change the fingerprint and discard the chunks.
@@ -46,7 +47,8 @@ pub fn detect(
 
     let (orig_w, orig_h) = (visible.w, visible.h);
 
-    tracing::info!("[{stem}] auto-crop: running cropdetect...");
+    tracing::debug!("[{stem}] auto-crop: running cropdetect...");
+    let _doing = crate::status::doing("detecting crop");
 
     // The keyframes of the whole file catch what the windows miss, such as a film's IMAX scenes.
     let windows =
@@ -55,7 +57,7 @@ pub fn detect(
         let handles: Vec<_> = windows
             .into_iter()
             .chain([None])
-            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek, visible)))
+            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek, frame, visible)))
             .collect();
         handles.into_iter().map(|h| h.join()).collect()
     });
@@ -168,6 +170,7 @@ fn is_bars(c: &Crop, src_w: u32, src_h: u32) -> bool {
 fn run_cropdetect(
     source_file: &Path,
     seek_secs: Option<u64>,
+    (width, height): (u32, u32),
     visible: Crop,
 ) -> Result<Option<Crop>> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
@@ -191,7 +194,11 @@ fn run_cropdetect(
         // 640x352 for a clean 640x360 source.
         .args([
             "-vf",
-            &format!("{},cropdetect=0.094:2:0", visible.to_filter()),
+            &format!(
+                "{},{},cropdetect=0.094:2:0",
+                frame_size(width, height),
+                visible.to_filter()
+            ),
             "-f",
             "null",
             "-",
@@ -217,6 +224,11 @@ fn run_cropdetect(
             Crop::from_str(line[pos..].split_whitespace().next()?)
         })
         .next_back())
+}
+
+/// FFMS2 scales a frame of another size to the first one's; ffmpeg rebuilds its filters for it, and a crop no longer fits.
+pub fn frame_size(width: u32, height: u32) -> String {
+    format!("scale={width}:{height}")
 }
 
 fn cache_result(path: &Path, content: &str, stem: &str) {

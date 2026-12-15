@@ -84,6 +84,8 @@ cargo test --locked            # unit tests
 - A new case takes a `$WORKDIR/<n>` number no other case in its suite uses.
 - Slow a suite down with `TEST_CPUS`, not `TEST_CPUSET`.
 - While `tests/run.sh` runs, leave the suite files and its containers alone.
+- `.github/scripts/screenshots.sh` rebuilds the status view animation in the README from a throwaway avet with generated sample clips. Run it when a change alters what the status view shows.
+- The script needs a GPU for target quality and passes it with `--gpus all`. `GPUS=device=1` picks another one.
 
 ### Code style
 
@@ -188,6 +190,7 @@ Fixed
 - The AppImages and `encode.schema.json` carry a build provenance signed by GitHub too.
 - The git tag is the version. `Cargo.toml` stays at `0.0.0`.
 - A published release is final. Its tag and files can't change.
+- Rebuild the README animation before every release.
 
 ### Dependencies
 

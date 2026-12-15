@@ -76,7 +76,7 @@ pub fn detect(
         Ok(d) => d,
         Err(e) => return abort(ffmpeg, stderr_handle, e),
     };
-    tracing::info!(
+    tracing::debug!(
         "[{stem}] scene detection on {}x{}",
         y4m_dec.get_width(),
         y4m_dec.get_height()

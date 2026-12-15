@@ -4,7 +4,7 @@
 #   TEST_CPUS       CPU share for the avet container, e.g. 0.5 to slow a job down
 #   TEST_CPUSET     CPUs the avet container may run on, e.g. 0 for a single one
 #   TEST_PROCESSED  Host folder mounted as /input/processed
-#   TEST_RUST_LOG   RUST_LOG of avet (default: info)
+#   TEST_RUST_LOG   RUST_LOG of avet (default: avet=debug)
 #   TEST_SOFTWARE_GPU  Passes AVET_SOFTWARE_GPU=1
 #   TEST_STABLE_INTERVAL_MS  AVET_STABLE_INTERVAL_MS of avet (default: 100), empty for its own interval
 #   TEST_SCENE_REPAIR  The case expects avet to repair its scene list
@@ -125,7 +125,7 @@ run_avet() {
         -v "${output}:/output:z" \
         ${TEST_PROCESSED:+-v "${TEST_PROCESSED}:/input/processed:z"} \
         -e POLL_INTERVAL=999999 \
-        -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
+        -e "RUST_LOG=${TEST_RUST_LOG:-avet=debug}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
         -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "${TEST_IMAGE}")
@@ -190,7 +190,7 @@ run_avet_timed() { # INPUT OUTPUT WAIT_S LOG_PATTERN
         -v "${output}:/output:z" \
         ${TEST_PROCESSED:+-v "${TEST_PROCESSED}:/input/processed:z"} \
         -e POLL_INTERVAL=999999 \
-        -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
+        -e "RUST_LOG=${TEST_RUST_LOG:-avet=debug}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
         -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "${TEST_IMAGE}")
@@ -223,7 +223,7 @@ start_avet() { # INPUT OUTPUT [POLL_INTERVAL [DOCKER_ARG... IMAGE [ARG...]]]
         -v "${output}:/output:z" \
         ${TEST_PROCESSED:+-v "${TEST_PROCESSED}:/input/processed:z"} \
         -e POLL_INTERVAL="$poll" \
-        -e "RUST_LOG=${TEST_RUST_LOG:-info}" \
+        -e "RUST_LOG=${TEST_RUST_LOG:-avet=debug}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
         -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
         "$@")

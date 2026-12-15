@@ -52,6 +52,52 @@ case_failing() {
 }
 spawn case_failing
 
+# NOTIFY_URL gets a message for a file that gets .failed and one for a file that is done
+case_notify() {
+    setup notify
+    mkdir -p "$I/p/extra"
+    cp "$FIXTURES_DIR/audio_only.mkv" "$I/p/extra/alpha.mkv"
+    cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/beta.mkv"
+    cat >"$WORKDIR/notify/receiver.pl" <<'PERL'
+use IO::Socket::INET;
+my $server = IO::Socket::INET->new(LocalPort => 8000, Listen => 5, ReuseAddr => 1) or die "listen: $!";
+open(my $out, '>>', $ARGV[0]) or die "open: $!";
+$out->autoflush(1);
+while (my $client = $server->accept) {
+    my ($head, $line, $length) = (scalar <$client>, '', 0);
+    while (defined($line = <$client>) && $line ne "\r\n") {
+        $length = $1 if $line =~ /^content-length:\s*(\d+)/i;
+    }
+    read($client, my $body, $length);
+    print $out "$head$body\n";
+    print $client "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $client;
+}
+PERL
+    receiver=$(docker run -d --label "avet-test-tools=${AVET_TEST_RUN:-$$}" --user "$(id -u):$(id -g)" \
+        -v "$WORKDIR/notify:/n:z" --entrypoint perl "$TEST_IMAGE" /n/receiver.pl /n/received) ||
+        fail "notify: could not start the receiver"
+    ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$receiver")
+    start_avet "$I" "$O" 2 -e "NOTIFY_URL=http://$ip:8000/notify/avet" "$TEST_IMAGE"
+    wait_for_log "[beta] done" 240 || fail "notify: beta never finished"
+    waited=0
+    until grep -q 'is done' "$WORKDIR/notify/received" 2>/dev/null || [ "$waited" -ge 15 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    kill_avet
+    docker rm -f "$receiver" >/dev/null 2>&1
+    received=$(cat "$WORKDIR/notify/received" 2>/dev/null)
+    printf '%s\n' "$received" | grep -q '^POST /notify/avet ' ||
+        fail "notify: no POST to the path of NOTIFY_URL: $received"
+    json=$(printf '%s' "$received" | tr -s ' \n' ' ')
+    printf '%s\n' "$json" | grep -qE '\{ ?"title": ?"avet: extra/alpha\.mkv failed", ?"body": ?"[^"]+", ?"type": ?"failure", ?"format": ?"text" ?\}' ||
+        fail "notify: no failure message for alpha: $received"
+    printf '%s\n' "$json" | grep -qE '\{ ?"title": ?"avet: beta\.mkv is done", ?"body": ?"[^"]* to [^"]* in [^"]*", ?"type": ?"success", ?"format": ?"text" ?\}' ||
+        fail "notify: no success message for beta: $received"
+}
+spawn case_notify
+
 # a copy still running is waited out, and the whole file is encoded
 case_growing() {
     setup growing 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n'
@@ -317,7 +363,7 @@ case_refused() {
     [ -e "$I/p/out" ] && fail "nested: the refused output folder was created"
     start_once "$TEST_IMAGE" --help-me
     [ "$AVET_RC" != 0 ] && [ "$AVET_RC" != 124 ] || fail "argument: avet started anyway (rc $AVET_RC)"
-    assert_log_contains "takes no argument other than --version, --help or retitle, got: --help-me"
+    assert_log_contains "takes no argument other than --version, --help, status or retitle, got: --help-me"
     start_once "$TEST_IMAGE" --version --version
     [ "$AVET_RC" != 0 ] && [ "$AVET_RC" != 124 ] || fail "two arguments: avet took them (rc $AVET_RC)"
     start_once "$TEST_IMAGE" --help

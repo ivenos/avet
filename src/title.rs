@@ -2,7 +2,7 @@ use crate::audio::{channel_names, codec_display, strip_codec_marker};
 
 pub const AUDIO_PLACEHOLDERS: &[&str] = &["format", "channels", "codec", "flags", "title"];
 pub const SUBTITLE_PLACEHOLDERS: &[&str] = &["format", "flags", "title"];
-pub const DEFAULT_AUDIO: &str = "{format} {channels} ({codec})";
+pub const DEFAULT_AUDIO: &str = "{format} {channels} ({codec}, {flags})";
 pub const DEFAULT_SUBTITLES: &str = "{format} ({flags})";
 
 const AUDIO_FORMATS: &[&str] = &[
@@ -296,6 +296,8 @@ const FLAG_WORDS: &[(&str, &str)] = &[
     ("descriptive", "Audio Description"),
 ];
 
+const NEGATIONS: &[&str] = &["non", "no", "not"];
+
 pub fn flags(kind: Kind, disposition: Disposition, title: Option<&str>) -> String {
     let words: Vec<String> = title
         .unwrap_or_default()
@@ -304,9 +306,12 @@ pub fn flags(kind: Kind, disposition: Disposition, title: Option<&str>) -> Strin
         .map(str::to_lowercase)
         .collect();
     let named = |flag: &str| {
-        FLAG_WORDS
-            .iter()
-            .any(|(word, f)| *f == flag && words.iter().any(|w| w == word))
+        FLAG_WORDS.iter().any(|(word, f)| {
+            *f == flag
+                && words.iter().enumerate().any(|(i, w)| {
+                    w == word && (i == 0 || !NEGATIONS.contains(&words[i - 1].as_str()))
+                })
+        })
     };
     let audio = [
         ("Commentary", disposition.comment),
@@ -368,7 +373,7 @@ fn known_channels(text: &str) -> Option<&str> {
         .find(|w| numeric(w))
 }
 
-/// For `avet retitle`: a title ending in "(Opus)" on an Opus track marks an earlier encode.
+/// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode.
 pub fn retitle(template: &str, track: &Track) -> String {
     let title = track.title.map(str::trim).unwrap_or_default();
     let flags = flags(track.kind, track.disposition, track.title);
@@ -384,18 +389,20 @@ pub fn retitle(template: &str, track: &Track) -> String {
     }
     let own = codec_display(track.codec);
     let channels = channels(track.layout, track.channels);
-    let source = title
-        .ends_with(&format!("({own})"))
-        .then(|| strip_codec_marker(title, own))
-        .and_then(|before| Some((known_format(before)?, before)));
+    let before = strip_codec_marker(title, own);
+    let source = if before == title {
+        None
+    } else {
+        known_format(&before)
+    };
     let (format, channels, codec, title) = match source {
-        Some((format, before)) => {
+        Some(format) => {
             let channels = if channels.is_empty() {
-                known_channels(before).unwrap_or_default().to_string()
+                known_channels(&before).unwrap_or_default().to_string()
             } else {
                 channels
             };
-            (format.to_string(), channels, own, before)
+            (format.to_string(), channels, own, before.as_str())
         }
         None => (
             audio_format(track.codec, track.profile),
