@@ -89,6 +89,7 @@ fn crop_is_normalized_before_anything_downstream_sees_it() {
     let (scale, crop, vf) = compute_output_params(
         1920,
         1080,
+        None,
         Some("crop=1920:801:0:141"),
         None,
         None,
@@ -360,8 +361,16 @@ fn an_untagged_hd_source_brought_below_651_lines_is_tagged_as_bt709() {
 
 #[test]
 fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
-    let (scale, crop, vf) =
-        compute_output_params(321, 181, None, None, None, PixelSubsampling::Yuv420, "t");
+    let (scale, crop, vf) = compute_output_params(
+        321,
+        181,
+        None,
+        None,
+        None,
+        None,
+        PixelSubsampling::Yuv420,
+        "t",
+    );
     assert_eq!(
         crop,
         Some(Crop {
@@ -375,7 +384,17 @@ fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
     assert_eq!(scale, None);
 
     assert_eq!(
-        compute_output_params(320, 180, None, None, None, PixelSubsampling::Yuv420, "t").1,
+        compute_output_params(
+            320,
+            180,
+            None,
+            None,
+            None,
+            None,
+            PixelSubsampling::Yuv420,
+            "t"
+        )
+        .1,
         None
     );
 }
@@ -385,6 +404,7 @@ fn crop_larger_than_the_source_is_dropped() {
     let (_, crop, vf) = compute_output_params(
         1280,
         720,
+        None,
         Some("crop=1920:800:0:140"),
         None,
         None,
@@ -400,8 +420,9 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     let (scale, crop, vf) = compute_output_params(
         1920,
         1080,
+        None,
         Some("crop=1920:800:0:140"),
-        Some(400),
+        Some(540),
         None,
         PixelSubsampling::Yuv420,
         "t",
@@ -417,6 +438,7 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     let (_, _, vf) = compute_output_params(
         720,
         576,
+        None,
         Some("crop=704:576:8:0"),
         Some(288),
         tff,
@@ -438,6 +460,7 @@ fn an_interlaced_crop_starts_on_the_next_whole_pair_of_chroma_rows_inside_it() {
         compute_output_params(
             720,
             576,
+            None,
             Some(&format!("crop=720:{h}:0:{y}")),
             None,
             deinterlace,
@@ -460,6 +483,7 @@ fn an_interlaced_crop_without_vertically_subsampled_chroma_keeps_its_rows() {
         let crop = compute_output_params(
             320,
             240,
+            None,
             Some("crop=320:204:0:18"),
             None,
             tff,
@@ -511,6 +535,7 @@ fn scale_above_the_source_height_is_not_an_upscale() {
         1280,
         720,
         None,
+        None,
         Some(1080),
         None,
         PixelSubsampling::Yuv420,
@@ -522,67 +547,52 @@ fn scale_above_the_source_height_is_not_an_upscale() {
 
 #[test]
 fn a_scale_reaches_the_target_height_exactly() {
-    assert_eq!(
-        compute_output_params(
-            3840,
-            2140,
-            None,
-            Some(1080),
-            None,
-            PixelSubsampling::Yuv420,
-            "t"
-        )
-        .0,
-        Some((1938, 1080))
-    );
-    assert_eq!(
-        compute_output_params(
-            1920,
-            804,
-            None,
-            Some(480),
-            None,
-            PixelSubsampling::Yuv420,
-            "t"
-        )
-        .0,
-        Some((1146, 480))
-    );
-    assert_eq!(
-        compute_output_params(
-            320,
-            138,
-            None,
-            Some(88),
-            None,
-            PixelSubsampling::Yuv420,
-            "t"
-        )
-        .0,
-        Some((204, 88))
-    );
-    assert_eq!(
-        compute_output_params(
-            1920,
-            1080,
-            None,
-            Some(721),
-            None,
-            PixelSubsampling::Yuv420,
-            "t"
-        )
-        .0,
-        Some((1280, 720))
-    );
+    assert_eq!(fit_scale(3800, 2140, None, 1080), Some((1918, 1080)));
+    assert_eq!(fit_scale(1420, 804, None, 480), Some((848, 480)));
+    assert_eq!(fit_scale(240, 138, None, 88), Some((152, 88)));
+    assert_eq!(fit_scale(1920, 1080, None, 721), Some((1280, 720)));
     for h in (66..=4320).step_by(2) {
         assert_eq!(
-            compute_output_params(3840, h, None, Some(64), None, PixelSubsampling::Yuv420, "t")
-                .0
-                .map(|s| s.1),
+            fit_scale(h * 16 / 9, h, None, 64).map(|s| s.1),
             Some(64),
             "height {h}"
         );
     }
+}
+
+#[test]
+fn a_picture_wider_than_16_9_fills_the_width_of_the_format() {
+    assert_eq!(fit_scale(3840, 1600, None, 1080), Some((1920, 800)));
+    assert_eq!(fit_scale(3840, 2076, None, 1080), Some((1920, 1038)));
+    assert_eq!(fit_scale(3840, 2156, None, 1080), Some((1920, 1078)));
+    assert_eq!(fit_scale(3840, 1600, None, 720), Some((1280, 534)));
+    assert_eq!(fit_scale(2048, 858, None, 1080), Some((1920, 804)));
+    assert_eq!(fit_scale(2560, 1080, None, 1080), Some((1920, 810)));
+    assert_eq!(fit_scale(1920, 800, None, 1080), None);
+    assert_eq!(fit_scale(3840, 4, None, 64), Some((114, 2)));
+}
+
+#[test]
+fn a_picture_of_16_9_or_narrower_keeps_the_size_its_height_gives_it() {
+    for th in (64..2160).step_by(2) {
+        assert_eq!(
+            fit_scale(3840, 2160, None, th).map(|s| s.1),
+            Some(th),
+            "target {th}"
+        );
+    }
+    assert_eq!(fit_scale(160, 90, None, 64), Some((114, 64)));
+    assert_eq!(fit_scale(2880, 2160, None, 1080), Some((1440, 1080)));
+    assert_eq!(fit_scale(720, 576, Some((64, 45)), 480), Some((600, 480)));
+    assert_eq!(fit_scale(3840, 2160, None, 2160), None);
+}
+
+#[test]
+fn an_anamorphic_picture_counts_the_width_a_player_shows() {
+    assert_eq!(fit_scale(720, 432, Some((64, 45)), 360), Some((450, 270)));
+    assert_eq!(fit_scale(1440, 800, Some((4, 3)), 720), Some((960, 534)));
+    assert_eq!(fit_scale(1440, 800, Some((4, 3)), 1080), None);
+    assert_eq!(fit_scale(1440, 800, Some((0, 1)), 720), Some((1280, 712)));
 }
 
 fn scene(index: usize, start: u64, end: u64) -> SceneEntry {
@@ -674,6 +684,7 @@ fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_crop
     let (_, _, vf) = compute_output_params(
         640,
         360,
+        None,
         Some("crop=640:272:0:44"),
         None,
         None,

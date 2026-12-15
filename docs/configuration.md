@@ -28,14 +28,16 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 |---|---|---|---|
 | `video` | `"encode"` | `"encode"`, `"copy"` | `"copy"` keeps the video and processes only audio and subtitles |
 | `crop` | `false` | `true`, `false` | Remove black bars |
-| `scale` | - | `64` and up | Maximum output height |
+| `scale` | - | `64` and up | Maximum output size as a 16:9 frame of this height, such as `1080` for 1920x1080 |
 | `bit_depth` | - | `8`, `10` | Encoder input bit depth. Unset keeps the source depth, at most 10 |
 | `keyint` | `false` | `true`, `false` | Keyframe about every 5 s |
 | `dv` | `false` | `true`, `false` | Carry Dolby Vision as AV1 profile 10 |
 | `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
 | `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
 
-- `scale` counts the height before rotation. Taller sources are scaled down with Lanczos.
+- `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
+- For anamorphic video, `scale` counts the width a player shows.
+- `scale` counts the frame before rotation. Larger sources are scaled down with Lanczos.
 - `keyint` in `[encoder_params]` wins over `keyint`.
 - `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
 - `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
@@ -148,10 +150,11 @@ jod = 9.5
 | `max_cambi_diff` | - | `0` and up | Maximum CAMBI the encode may add to its input |
 
 - Needs a GPU and `avet.video = "encode"`. Scored against the picture after `avet.scale`.
+- JOD and CAMBI are measured without synthesized film grain.
 - `max_encoded_percent` wins over `jod`: a chunk that would grow past it gets a higher CRF and a warning.
 - The size limit uses the probes' sizes. A finished chunk that still comes out larger is logged too. Without readable packet sizes in the source, the limit is off.
 - CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
-- `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames, measured without film grain.
+- `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
 - A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
 - A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

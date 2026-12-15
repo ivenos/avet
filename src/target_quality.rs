@@ -760,6 +760,8 @@ fn score(
     tag: &str,
     reference: Option<&Reference>,
 ) -> Result<Score> {
+    let grainless = without_grain(ctx, scene, distorted, tag)?;
+    let distorted = grainless.as_ref().map_or(distorted, |g| g.0[0].as_path());
     let _gpu = ctx.gpu_lock.lock().unwrap();
     crate::status::phase("measuring", "CVVDP".into());
     let measured = |display_model| {
@@ -815,6 +817,65 @@ fn score(
     let mismatch = (!source.same_picture(&encoded))
         .then(|| format!("the source as {source} and the encode as {encoded}"));
     Ok(Score { jod, mismatch })
+}
+
+/// The encode without the film grain a player adds on top, which FFVship cannot leave out.
+fn without_grain(
+    ctx: &ProbeContext,
+    scene: &SceneEntry,
+    encode: &Path,
+    tag: &str,
+) -> Result<Option<Cleanup>> {
+    let header = crate::av1::sequence_header(encode)?;
+    if !header.film_grain {
+        return Ok(None);
+    }
+    crate::status::phase("preparing", "decoding without film grain".into());
+    tracing::debug!("[{}] {tag}: measured without its film grain", ctx.stem);
+    let path = ctx.temp_dir.join(format!("grainless_{tag}.mkv"));
+    let grainless = Cleanup(vec![path.clone()]);
+    let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-export_side_data",
+        "film_grain",
+        "-i",
+    ])
+    .arg(encode)
+    .args([
+        "-map",
+        "0:v:0",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "ffv1",
+        "-level",
+        "3",
+        "-g",
+        "1",
+        "-color_range",
+        if header.full_range { "pc" } else { "tv" },
+        "-f",
+        "matroska",
+    ])
+    .arg(&path);
+    let out = crate::ext::output_with_timeout(
+        &mut cmd,
+        1800 + scene.frame_count(),
+        "ffmpeg without film grain",
+    )?;
+    if !out.status.success() {
+        return Err(crate::ext::tool_error(
+            "ffmpeg without film grain",
+            out.status,
+            &String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    Ok(Some(grainless))
 }
 
 #[derive(Debug, Default, PartialEq)]

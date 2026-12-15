@@ -190,6 +190,156 @@ pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()>
         .with_context(|| format!("rename {} to {}", tmp.display(), path.display()))
 }
 
+#[derive(Debug, PartialEq)]
+pub struct SequenceHeader {
+    pub film_grain: bool,
+    pub full_range: bool,
+}
+
+/// The first sequence header of an IVF file.
+pub fn sequence_header(path: &Path) -> Result<SequenceHeader> {
+    let mut r =
+        BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
+    read_ivf_header(&mut r, path)?;
+    while let Some((_, tu)) =
+        read_ivf_frame(&mut r).with_context(|| format!("read {}", path.display()))?
+    {
+        if let Some(obu) = parse_obus(&tu)?
+            .into_iter()
+            .find(|o| o.kind == OBU_SEQUENCE_HEADER)
+        {
+            return parse_sequence_header(obu.payload)
+                .with_context(|| format!("{} has a truncated sequence header", path.display()));
+        }
+    }
+    bail!("{} has no sequence header", path.display())
+}
+
+struct Bits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Bits<'_> {
+    fn f(&mut self, n: u32) -> Option<u64> {
+        let mut value = 0;
+        for _ in 0..n {
+            let byte = self.data.get(self.pos / 8)?;
+            value = (value << 1) | u64::from((byte >> (7 - self.pos % 8)) & 1);
+            self.pos += 1;
+        }
+        Some(value)
+    }
+
+    fn flag(&mut self) -> Option<bool> {
+        self.f(1).map(|b| b == 1)
+    }
+
+    fn uvlc(&mut self) -> Option<()> {
+        let mut leading_zeros = 0;
+        while !self.flag()? {
+            leading_zeros += 1;
+        }
+        if leading_zeros < 32 {
+            self.f(leading_zeros)?;
+        }
+        Some(())
+    }
+}
+
+/// sequence_header_obu() of the AV1 specification, 5.5, read up to its last field.
+fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
+    let mut b = Bits {
+        data: payload,
+        pos: 0,
+    };
+    let profile = b.f(3)?;
+    b.f(1)?;
+    let reduced_still_picture_header = b.flag()?;
+    if reduced_still_picture_header {
+        b.f(5)?;
+    } else {
+        let mut buffer_delay_length = None;
+        if b.flag()? {
+            b.f(64)?;
+            if b.flag()? {
+                b.uvlc()?;
+            }
+            if b.flag()? {
+                buffer_delay_length = Some(b.f(5)? as u32 + 1);
+                b.f(42)?;
+            }
+        }
+        let initial_display_delay_present = b.flag()?;
+        for _ in 0..=b.f(5)? {
+            b.f(12)?;
+            if b.f(5)? > 7 {
+                b.f(1)?;
+            }
+            if let Some(n) = buffer_delay_length
+                && b.flag()?
+            {
+                b.f(2 * n + 1)?;
+            }
+            if initial_display_delay_present && b.flag()? {
+                b.f(4)?;
+            }
+        }
+    }
+    let width_bits = b.f(4)? as u32 + 1;
+    let height_bits = b.f(4)? as u32 + 1;
+    b.f(width_bits + height_bits)?;
+    if !reduced_still_picture_header && b.flag()? {
+        b.f(7)?;
+    }
+    b.f(3)?;
+    if !reduced_still_picture_header {
+        b.f(4)?;
+        let order_hint = b.flag()?;
+        if order_hint {
+            b.f(2)?;
+        }
+        let screen_content_tools = b.flag()? || b.flag()?;
+        if screen_content_tools && !b.flag()? {
+            b.f(1)?;
+        }
+        if order_hint {
+            b.f(3)?;
+        }
+    }
+    b.f(3)?;
+
+    let high_bitdepth = b.flag()?;
+    let twelve_bit = profile == 2 && high_bitdepth && b.flag()?;
+    let mono_chrome = profile != 1 && b.flag()?;
+    let (primaries, transfer, matrix) = if b.flag()? {
+        (b.f(8)?, b.f(8)?, b.f(8)?)
+    } else {
+        (2, 2, 2)
+    };
+    let full_range = if mono_chrome {
+        b.flag()?
+    } else {
+        let srgb = (primaries, transfer, matrix) == (1, 13, 0);
+        let full_range = srgb || b.flag()?;
+        let subsampled_420 = !srgb
+            && match profile {
+                0 => true,
+                1 => false,
+                _ => twelve_bit && b.flag()? && b.flag()?,
+            };
+        if subsampled_420 {
+            b.f(2)?;
+        }
+        let _separate_uv_delta_q = b.f(1)?;
+        full_range
+    };
+    Some(SequenceHeader {
+        film_grain: b.flag()?,
+        full_range,
+    })
+}
+
 /// Complete frames in an IVF file, read from the frame headers alone.
 pub fn ivf_frame_count(path: &Path) -> Result<u64> {
     IvfFrames::default().read(path)

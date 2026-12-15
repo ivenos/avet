@@ -375,6 +375,7 @@ fn run_encode(
     let (scale_target, crop, scene_vf) = compute_output_params(
         video_info.width,
         video_info.height,
+        source_video.sar,
         crop_str.as_deref(),
         config.avet.scale,
         deinterlace,
@@ -2504,6 +2505,7 @@ fn untagged_hd_colors(
 fn compute_output_params(
     src_w: u32,
     src_h: u32,
+    sar: Option<(u32, u32)>,
     crop_str: Option<&str>,
     target_height: Option<u32>,
     deinterlace: Option<crate::interlace::FieldOrder>,
@@ -2563,13 +2565,9 @@ fn compute_output_params(
         None => (src_w, src_h),
     };
 
-    let scale_target: Option<(u32, u32)> = target_height.filter(|&th| eff_h > th).map(|th| {
-        let th = round_down_even(th);
-        let tw = (u64::from(eff_w) * u64::from(th) + u64::from(eff_h) / 2) / u64::from(eff_h);
-        let tw = round_down_even(tw as u32);
-        tracing::info!("[{stem}] auto-scale: {eff_w}x{eff_h} to {tw}x{th}");
-        (tw, th)
-    });
+    let scale_target = target_height
+        .and_then(|th| fit_scale(eff_w, eff_h, sar, th))
+        .inspect(|(tw, th)| tracing::info!("[{stem}] auto-scale: {eff_w}x{eff_h} to {tw}x{th}"));
 
     let scene_vf = build_scene_vf((src_w, src_h), src_crop, deinterlace, scale_target);
 
@@ -2593,6 +2591,30 @@ fn build_scene_vf(
     .flatten()
     .collect();
     (!filters.is_empty()).then(|| filters.join(","))
+}
+
+/// A format such as 1080p is the 16:9 frame of BT.709, and a wider picture fills it at full width.
+fn fit_scale(w: u32, h: u32, sar: Option<(u32, u32)>, target: u32) -> Option<(u32, u32)> {
+    let (n, d) = sar
+        .filter(|&(n, d)| n > 0 && d > 0)
+        .map_or((1, 1), |(n, d)| (u64::from(n), u64::from(d)));
+    let (w64, h64) = (u64::from(w), u64::from(h));
+    let th = round_down_even(target);
+    let by_height = (h > target).then(|| {
+        let tw = (w64 * u64::from(th) + h64 / 2) / h64;
+        (round_down_even(tw as u32), th)
+    });
+    let max_shown_w = (u64::from(th) * 16 + 4) / 9;
+    let wider_than_frame = w64 * n * 9 > h64 * d * 16 && w64 * n > max_shown_w * d;
+    let by_width = wider_than_frame.then(|| {
+        let tw = round_down_even((max_shown_w * d / n) as u32).max(2);
+        let out_h = (h64 * u64::from(tw) + w64) / (2 * w64) * 2;
+        (tw, (out_h as u32).max(2))
+    });
+    match (by_height, by_width) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn round_down_even(v: u32) -> u32 {

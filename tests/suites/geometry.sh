@@ -78,9 +78,9 @@ case_interlaced_422_crop() {
 }
 spawn case_interlaced_422_crop
 
-# crop, then scale what is left
+# crop, then scale what is left: wider than 16:9, it fills the width of the frame
 case_crop_scale() {
-    encode crop_scale pattern_bars.mkv 'crop = true\nscale = 138'
+    encode crop_scale pattern_bars.mkv 'crop = true\nscale = 180'
     # Downscaled chroma planes cost a few dB, still twice what a shifted frame reaches.
     assert_frames_match "$O/test.mkv" "$SRC" "crop=640:276:0:44,scale=320:138:flags=lanczos" 22
 }
@@ -129,6 +129,20 @@ case_anamorphic_scaled() {
     assert_stream_value "$O/test.mkv" v:0 stream=width,height,sample_aspect_ratio,display_aspect_ratio "180 144 64:45 16:9"
 }
 spawn case_anamorphic_scaled
+
+# anamorphic and wider than 16:9 on screen: the frame counts the width a player shows
+case_anamorphic_wide_scaled() {
+    I="$WORKDIR/anamorphic_wide_scaled/in"
+    O="$WORKDIR/anamorphic_wide_scaled/out"
+    mkdir -p "$I/p" "$O"
+    mkvmerge -q -o "$WORKDIR/anamorphic_bars.mkv" --display-dimensions 0:1280x360 "$FIXTURES_DIR/pattern_bars.mkv"
+    cp "$WORKDIR/anamorphic_bars.mkv" "$I/p/test.mkv"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n[avet]\ncrop = true\nscale = 180\n' >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "anamorphic_wide_scaled: no output"
+    assert_stream_value "$O/test.mkv" v:0 stream=width,height,sample_aspect_ratio "160 70 2:1"
+    assert_frames_match "$O/test.mkv" "$WORKDIR/anamorphic_bars.mkv" "crop=640:276:0:44,scale=160:70:flags=lanczos" 22
+}
+spawn case_anamorphic_wide_scaled
 
 # rotation: a phone video still plays upright
 case_rotation() { # DEGREES

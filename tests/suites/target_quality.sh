@@ -158,6 +158,27 @@ case_full_range() {
 }
 spawn case_full_range
 
+# synthesized film grain stays out of the score: with it, crf 10 scores about JOD 9.1, without it 9.9
+$FF -f lavfi -i "testsrc2=size=320x180:rate=24,noise=alls=30:allf=t" -frames:v 24 -pix_fmt yuv420p -c:v ffv1 "$WORKDIR/grainy.mkv"
+case_film_grain() {
+    I="$WORKDIR/film_grain/in"
+    O="$WORKDIR/film_grain/out"
+    mkdir -p "$I/p" "$O"
+    cp "$WORKDIR/grainy.mkv" "$I/p/test.mkv"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\nfilm-grain = 50\n[avet]\nkeep_temp = true\n[target_quality]\njod = 9.5\nmin_crf = 10\nmax_probes = 3\n' >"$I/p/encode.toml"
+    TEST_SOFTWARE_GPU=1 run_avet "$I" "$O" "$O/test.mkv" 600 || fail "film_grain: no output"
+    assert_log_contains "chunk 00001 target crf"
+    assert_log_not_contains "floor unreachable"
+    assert_log_not_contains "two different pictures"
+    JOD=$(printf '%s\n' "$RUN_LOGS" | grep -o 'lowest JOD [0-9.]*' | tail -n 1 | cut -d ' ' -f 3)
+    awk -v jod="${JOD:-0}" 'BEGIN { exit !(jod >= 9.5) }' || fail "film_grain: the finished chunk scored JOD '$JOD'"
+    WITH=$(ffmpeg -nostdin -v error -i "$O/test.mkv" -map 0:v:0 -f md5 -)
+    WITHOUT=$(ffmpeg -nostdin -v error -export_side_data film_grain -i "$O/test.mkv" -map 0:v:0 -f md5 -)
+    [ "$WITH" != "$WITHOUT" ] || fail "film_grain: the output plays without film grain"
+    [ -z "$(find "$O/.avet_test" -maxdepth 1 -name 'grainless_*')" ] || fail "film_grain: grain-free copies were left behind"
+}
+spawn case_film_grain
+
 # an untagged source over 650 rows cropped to fewer: the finished chunk is measured
 case_crop_hd() {
     $FF -f lavfi -i "testsrc2=size=192x536:rate=24" -frames:v 24 -vf "pad=192:720:0:92:black,format=yuv420p" -c:v ffv1 "$WORKDIR/hd_bars.mkv"
