@@ -76,6 +76,21 @@ EOF
 }
 spawn case_downscale
 
+# the image's software Vulkan device decodes no video, so scene detection falls back to the CPU
+case_gpu_fallback() {
+    I="$WORKDIR/13/in"
+    O="$WORKDIR/13/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/gop_vp9.webm" "$I/p/test.webm"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nkeep_temp = true\n' >"$I/p/encode.toml"
+    TEST_SOFTWARE_GPU=1 run_avet "$I" "$O" "$O/test.mkv" 120 || fail "GPU fallback: no output"
+    assert_log_contains "scene detection decodes on llvmpipe"
+    assert_log_contains "could not decode the source, scene detection decodes on the CPU"
+    assert_scenes_cover "$O/.avet_test/scenes.json"
+    assert_video_frames "$O/test.mkv" 240
+}
+spawn case_gpu_fallback
+
 # pre-created scenes.json is reused, detection skipped
 case_scenes_reuse() {
     I="$WORKDIR/4/in"

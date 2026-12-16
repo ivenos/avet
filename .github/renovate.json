@@ -84,6 +84,11 @@
       "automerge": false
     },
     {
+      "description": "FFmpeg n9.1 uses VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, which Vulkan-Headers v1.4.370 dropped.",
+      "matchDepNames": ["Vulkan-Headers"],
+      "allowedVersions": "<v1.4.370"
+    },
+    {
       "description": "Every release counts as major.",
       "matchDepNames": ["MKVToolNix"],
       "automerge": true
@@ -157,6 +162,15 @@
       "depNameTemplate": "FFmpeg",
       "packageNameTemplate": "FFmpeg/FFmpeg",
       "versioningTemplate": "regex:^n(?<major>\\d+)\\.(?<minor>\\d+)(\\.(?<patch>\\d+))?$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)Dockerfile$/", "/^\\.github/workflows/appimage\\.yml$/"],
+      "matchStrings": ["VULKAN_HEADERS_VERSION[=:]\\s*\"?(?<currentValue>v[0-9.]+)\"?"],
+      "datasourceTemplate": "github-tags",
+      "depNameTemplate": "Vulkan-Headers",
+      "packageNameTemplate": "KhronosGroup/Vulkan-Headers",
+      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
     },
     {
       "customType": "regex",

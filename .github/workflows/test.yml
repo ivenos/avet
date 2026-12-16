@@ -27,7 +27,7 @@ jobs:
       - name: The image and the AppImage pin the same versions
         run: |
           ok=1
-          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF SVT_AV1_ESSENTIAL_VERSION FFMS2_VERSION FFMPEG_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
+          for pin in SVT_AV1_VERSION SVT_AV1_HDR_REF SVT_AV1_ESSENTIAL_VERSION FFMS2_VERSION FFMPEG_VERSION VULKAN_HEADERS_VERSION MKVTOOLNIX_VERSION VSHIP_VERSION VMAF_VERSION RUST_VERSION; do
             image=$(sed -n "s/^ARG $pin=//p" Dockerfile)
             appimage=$(sed -n "s/^  $pin: *\"\{0,1\}\([^\" ]*\)\"\{0,1\}\$/\1/p" .github/workflows/appimage.yml)
             [ -n "$image" ] && [ "$image" = "$appimage" ] \

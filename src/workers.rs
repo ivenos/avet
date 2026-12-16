@@ -1,20 +1,29 @@
 use std::path::{Path, PathBuf};
 
-use crate::ffms2::VideoInfo;
-
-pub fn calculate(info: &VideoInfo, stem: &str, threads_per_worker: usize) -> usize {
+pub fn calculate(
+    source: (u32, u32),
+    output: (u32, u32),
+    stem: &str,
+    threads_per_worker: usize,
+) -> usize {
     let cpu_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
     let ram_gb = available_ram_gib();
-    let megapixels = (info.width as f64 * info.height as f64) / 1_000_000.0;
+    let megapixels = |(w, h): (u32, u32)| f64::from(w) * f64::from(h) / 1_000_000.0;
 
     let Split {
         workers,
         by_cpu,
         by_ram,
         ram_per_worker,
-    } = split(cpu_cores, ram_gb, megapixels, threads_per_worker);
+    } = split(
+        cpu_cores,
+        ram_gb,
+        megapixels(source),
+        megapixels(output),
+        threads_per_worker,
+    );
 
     tracing::info!(
         "[{stem}] workers: {workers} \
@@ -32,17 +41,21 @@ struct Split {
     ram_per_worker: f64,
 }
 
-fn split(cpu_cores: usize, ram_gb: f64, megapixels: f64, threads_per_worker: usize) -> Split {
-    const CM_RAM: f64 = 0.3;
-    const ENC_RAM: f64 = 1.2;
+fn split(
+    cpu_cores: usize,
+    ram_gb: f64,
+    source_megapixels: f64,
+    output_megapixels: f64,
+    threads_per_worker: usize,
+) -> Split {
+    // Peak of one worker with SVT-AV1-Essential at preset 0 and target_quality, plus a margin.
+    const BASE_RAM: f64 = 1.0;
+    const DECODE_RAM: f64 = 0.3;
+    const ENCODE_RAM: f64 = 1.7;
 
     let by_cpu = cpu_cores / threads_per_worker;
-    let ram_per_worker = megapixels * (ENC_RAM + CM_RAM);
-    let by_ram = if ram_per_worker > 0.0 {
-        (ram_gb / ram_per_worker).floor() as usize
-    } else {
-        usize::MAX
-    };
+    let ram_per_worker = BASE_RAM + source_megapixels * DECODE_RAM + output_megapixels * ENCODE_RAM;
+    let by_ram = (ram_gb / ram_per_worker).floor() as usize;
     Split {
         workers: by_cpu.min(by_ram).max(1),
         by_cpu,

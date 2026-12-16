@@ -18,7 +18,7 @@ services:
 - The image needs Docker 23 or newer.
 - Create `input/` and `output/` before the first start, owned by `user`. Docker creates missing ones owned by root.
 - On a host with SELinux, such as Fedora or openSUSE, add `security_opt: [label=disable]`.
-- `[target_quality]` needs a GPU. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
+- `[target_quality]` needs a GPU, and scene detection is faster with one. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
 - For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
 - For notifications, run [Apprise API](https://github.com/caronc/apprise-api) as `caronc/apprise` beside avet, store the services under the key `avet` and set `NOTIFY_URL: http://apprise:8000/notify/avet`.
 - `docker compose pull` gets the newest build.

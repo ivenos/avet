@@ -216,7 +216,6 @@ fn run_encode(
         })
         .filter(|&n| n > 0)
         .unwrap_or(6);
-    let num_workers = workers::calculate(&video_info, stem, threads_per_worker);
 
     let fps = fps_num as f64 / fps_den as f64;
 
@@ -391,6 +390,12 @@ fn run_encode(
         .map(|(w, _)| w)
         .or(crop.map(|c| c.w))
         .unwrap_or(video_info.width);
+    let num_workers = workers::calculate(
+        (video_info.width, video_info.height),
+        (output_width, output_height),
+        stem,
+        threads_per_worker,
+    );
     crate::status::describe(
         source_label(
             video_info.height,
@@ -459,10 +464,17 @@ fn run_encode(
     } else {
         tracing::debug!("[{stem}] scene detection");
         let _doing = crate::status::doing("detecting scenes");
+        let gpu_frames = deinterlace.is_none().then_some(scene::GpuFrames {
+            crop,
+            scale: scale_target,
+            subsampling,
+            bit_depth: source_depth,
+        });
         let mut scenes = scene::detect(
             &video_file,
             &config.scene_detection,
             scene_vf.as_deref(),
+            gpu_frames,
             fps,
             stem,
         )?;

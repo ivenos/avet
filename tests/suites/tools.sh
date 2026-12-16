@@ -95,8 +95,17 @@ printf '%s\n' "$gpus" | grep -q 'llvmpipe' || fail "FFVship --list-gpu: the imag
 tool FFVship --gpu-info --gpu-id 0 2>&1 | grep -qx 'Passes Kernel Check: [01]' ||
     fail "FFVship --gpu-info: no 'Passes Kernel Check: <0|1>' line"
 
+# ffmpeg: the Vulkan device listing scene detection picks a GPU from, and what it runs there
+listing=$(tool ffmpeg -nostdin -hide_banner -loglevel verbose -init_hw_device vulkan -f lavfi -i nullsrc -frames:v 1 -f null - 2>&1)
+printf '%s\n' "$listing" | grep -qE '^\[Vulkan @ 0x[0-9a-f]+\] GPU listing:$' ||
+    fail "ffmpeg: no 'GPU listing:' line in: $listing"
+printf '%s\n' "$listing" | grep -qE '^\[Vulkan @ 0x[0-9a-f]+\] +0: llvmpipe .+ \(software\) \(0x[0-9a-f]+\)$' ||
+    fail "ffmpeg: the software device is not listed as '0: llvmpipe ... (software) (0x<id>)' in: $listing"
+tool ffmpeg -hide_banner -hwaccels | grep -qx vulkan || fail "ffmpeg: no vulkan hwaccel"
+tool ffmpeg -hide_banner -filters | grep -qE '^ [.A-Z|]+ scale_vulkan ' || fail "ffmpeg: no scale_vulkan filter"
+
 # FFVship: one cumulative CVVDP score per frame, for the display config target_quality.rs writes
-MODEL='{"avet":{"name":"avet","resolution":[320,240],"colorspace":"sRGB","viewing_distance_meters":0.7472,"diagonal_size_inches":30.000,"max_luminance":200,"contrast":1000,"E_ambient":250,"k_refl":0.005}}'
+MODEL='{"avet":{"name":"avet","resolution":[320,240],"colorspace":"sRGB","viewing_distance_meters":0.7472,"diagonal_size_inches":30.000,"max_luminance":200,"contrast":1000000,"E_ambient":10,"k_refl":0.005}}'
 cvvdp() { # MODEL_KEY GPU_ID -> stderr
     {
         tool FFVship -s "$W/src.mkv" -e "$W/SvtAv1EncApp.ivf" --source-index "$W/src.ffindex" -m CVVDP \

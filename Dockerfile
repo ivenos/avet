@@ -6,6 +6,7 @@ ARG SVT_AV1_HDR_REF=22f52ae624fc9e11fbe8f49ef843c288a57c439a
 ARG SVT_AV1_ESSENTIAL_VERSION=v4.3.1-fgs_hotfix-Essential
 ARG FFMS2_VERSION=5.0
 ARG FFMPEG_VERSION=n9.1
+ARG VULKAN_HEADERS_VERSION=v1.4.369
 ARG MKVTOOLNIX_VERSION=104.0
 ARG VSHIP_VERSION=v5.1.2
 ARG VMAF_VERSION=v3.2.1
@@ -42,7 +43,8 @@ RUN apt-get update && \
         libx265-dev \
         libvpx-dev \
         libsvtav1enc-dev \
-        libvulkan-dev && \
+        libvulkan-dev \
+        glslang-tools && \
     if [ "$TARGETARCH" = "amd64" ]; then apt-get install -y --no-install-recommends nasm; fi && \
     rm -rf /var/lib/apt/lists/*
 
@@ -112,9 +114,13 @@ RUN git clone --depth 1 --branch ${SVT_AV1_ESSENTIAL_VERSION} \
 FROM base AS ffmpeg
 
 ARG FFMPEG_VERSION
+ARG VULKAN_HEADERS_VERSION
 
 # The test suites encode their sources with x264, x265, libvpx and SVT-AV1.
-RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
+# Ubuntu 24.04's Vulkan headers are 1.3.275, and FFmpeg's Vulkan decoding needs 1.3.277.
+RUN git clone --depth 1 --branch ${VULKAN_HEADERS_VERSION} \
+        https://github.com/KhronosGroup/Vulkan-Headers.git /vulkan-headers && \
+    git clone --depth 1 --branch ${FFMPEG_VERSION} \
         https://github.com/FFmpeg/FFmpeg.git /ffmpeg && \
     cd /ffmpeg && \
     ./configure \
@@ -123,12 +129,13 @@ RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
         --disable-doc --disable-ffplay \
         --enable-gpl \
         --enable-libopus --enable-libmp3lame --enable-libvorbis --enable-libdav1d \
-        --enable-libx264 --enable-libx265 --enable-libvpx --enable-libsvtav1 && \
+        --enable-libx264 --enable-libx265 --enable-libvpx --enable-libsvtav1 \
+        --enable-vulkan --extra-cflags=-I/vulkan-headers/include && \
     make -j$(nproc) && \
     make install && \
     ldconfig && \
     install -Dm644 -t /licenses/ffmpeg LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 && \
-    rm -rf /ffmpeg
+    rm -rf /ffmpeg /vulkan-headers
 
 FROM ffmpeg AS ffms2
 

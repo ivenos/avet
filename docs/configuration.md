@@ -124,6 +124,9 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 | `downscale_height` | - | `64` and up | Detect scenes on a copy scaled to this height |
 
 - avet splits the video into chunks at the scene cuts that [av-scenechange](https://github.com/rust-av/av-scenechange) finds.
+- Scene detection decodes the video on a GPU through Vulkan if there is one.
+- The GPU decodes HEVC, AV1 and VP9 in 8 or 10-bit 4:2:0.
+- Interlaced video, other video and video the GPU fails on are decoded on the CPU.
 - `extra_split_sec` counts as at least 24 frames, and is off when it comes to less than half a frame.
 - `extra_split` overrides `extra_split_sec`.
 

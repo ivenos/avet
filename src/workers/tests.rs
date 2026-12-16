@@ -1,41 +1,47 @@
 use super::*;
-use crate::ffms2::{PixelFormat, PixelSubsampling};
 
-fn info(w: u32, h: u32) -> VideoInfo {
-    VideoInfo {
-        width: w,
-        height: h,
-        fps_num: 24,
-        fps_den: 1,
-        sar_num: 1,
-        sar_den: 1,
-        num_frames: 100,
-        pixel_format: PixelFormat {
-            pix_fmt: 0,
-            bit_depth: 10,
-            subsampling: PixelSubsampling::Yuv420,
-        },
-        orientation: Default::default(),
+const HD: f64 = 1920.0 * 1080.0 / 1e6;
+const UHD: f64 = 3840.0 * 2160.0 / 1e6;
+
+#[test]
+fn workers_split_by_cores_and_by_ram_whichever_allows_fewer() {
+    assert_eq!(split(24, 64.0, HD, HD, 6).workers, 4);
+    assert_eq!(split(24, 96.0, UHD, UHD, 6).workers, 4);
+    assert_eq!(split(24, 20.0, UHD, UHD, 6).workers, 1);
+    assert_eq!(split(24, 20.0, HD, HD, 6).workers, 3);
+    assert_eq!(split(2, 64.0, HD, HD, 6).workers, 1);
+    assert_eq!(split(24, 0.5, HD, HD, 6).workers, 1);
+}
+
+#[test]
+fn a_source_scaled_down_gets_the_ram_budget_of_its_output() {
+    const SCOPE_HD: f64 = 1920.0 * 804.0 / 1e6;
+
+    assert_eq!(split(24, 19.0, UHD, SCOPE_HD, 6).workers, 3);
+    assert_eq!(split(24, 19.0, UHD, UHD, 6).workers, 1);
+}
+
+#[test]
+fn the_ram_per_worker_covers_the_peaks_measured_at_preset_0() {
+    // GiB of one worker's processes at once, SVT-AV1-Essential preset 0 with target_quality on 24 threads.
+    let measured = [
+        ((3840, 2160), (1920, 804), 5.08),
+        ((3840, 2160), (3840, 1606), 11.87),
+        ((1920, 804), (1916, 802), 3.48),
+    ];
+    let mp = |(w, h): (u32, u32)| f64::from(w) * f64::from(h) / 1e6;
+    for (source, output, peak) in measured {
+        let estimate = split(24, 64.0, mp(source), mp(output), 6).ram_per_worker;
+        assert!(
+            estimate > peak,
+            "{source:?} -> {output:?}: {estimate:.2} GiB"
+        );
     }
 }
 
 #[test]
-fn workers_split_by_cores_and_by_ram_whichever_allows_fewer() {
-    const HD: f64 = 1920.0 * 1080.0 / 1e6;
-    const UHD: f64 = 3840.0 * 2160.0 / 1e6;
-
-    assert_eq!(split(24, 64.0, HD, 6).workers, 4);
-    assert_eq!(split(24, 64.0, UHD, 6).workers, 4);
-    assert_eq!(split(24, 20.0, UHD, 6).workers, 1);
-    assert_eq!(split(24, 20.0, HD, 6).workers, 4);
-    assert_eq!(split(2, 64.0, HD, 6).workers, 1);
-    assert_eq!(split(24, 0.5, HD, 6).workers, 1);
-}
-
-#[test]
 fn workers_at_least_one() {
-    let i = info(1920, 1080);
-    assert!(calculate(&i, "test", 6) >= 1);
+    assert!(calculate((1920, 1080), (1920, 1080), "test", 6) >= 1);
 }
 
 #[test]

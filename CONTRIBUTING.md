@@ -78,7 +78,7 @@ cargo test --locked            # unit tests
 - `selftest.sh` fails for an assertion of `tests/lib.sh` it never shows failing.
 - Output avet reads from a tool gets a check in `tests/suites/tools.sh`.
 - A case whose source makes avet repair its scene list sets `TEST_SCENE_REPAIR=1`.
-- `TEST_SOFTWARE_GPU=1` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device. `target_quality.sh` runs the search that way.
+- `TEST_SOFTWARE_GPU=1` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device for target quality and scene detection. `target_quality.sh` runs the search that way.
 - avet in the suites checks every 0.1 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=100`. A case that tests the wait for a copy sets `TEST_STABLE_INTERVAL_MS=''` to keep avet's own interval.
 - `tests/local/` is gitignored for trying the image on your own samples.
 - A new case takes a `$WORKDIR/<n>` number no other case in its suite uses.
@@ -195,7 +195,7 @@ Fixed
 ### Dependencies
 
 - `Cargo.lock` is committed and CI builds with `--locked`.
-- The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well.
+- The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well.
 - Both apply `packaging/ffms2-frame-hdr-metadata.patch` to FFMS2.
 - The Ubuntu base image is bumped by hand.
 - CI fails while one of these versions differs between the image and the AppImage.

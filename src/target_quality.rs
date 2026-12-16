@@ -35,18 +35,18 @@ const DISPLAY_INCHES: f64 = 30.0;
 const DISPLAY_DISTANCE_M: &str = "0.7472";
 
 impl DisplayModel {
-    /// Luminance as in Vship's own models. An SDR source measures ~2.5 JOD low against
-    /// an HDR display, so the two are kept apart.
+    /// Peak luminance as in Vship's own models, both in the dark room of its HDR one. An SDR
+    /// source measures ~2.5 JOD low against an HDR display, so the two are kept apart.
     pub fn config_json(&self) -> String {
-        let (colorspace, max_luminance, contrast, ambient) = if self.hdr {
-            ("HDR", "1500", "1000000", "10")
+        let (colorspace, max_luminance) = if self.hdr {
+            ("HDR", "1500")
         } else {
-            ("sRGB", "200", "1000", "250")
+            ("sRGB", "200")
         };
         format!(
             "{{\"{}\":{{\"name\":\"avet\",\"resolution\":[{},{}],\"colorspace\":\"{colorspace}\",\
              \"viewing_distance_meters\":{DISPLAY_DISTANCE_M},\"diagonal_size_inches\":{:.3},\
-             \"max_luminance\":{max_luminance},\"contrast\":{contrast},\"E_ambient\":{ambient},\
+             \"max_luminance\":{max_luminance},\"contrast\":1000000,\"E_ambient\":10,\
              \"k_refl\":0.005}}}}",
             Self::KEY,
             self.width,
@@ -128,8 +128,7 @@ pub fn ensure_available() -> Result<GpuSelection> {
         );
     }
     let devices = list_gpus(&String::from_utf8_lossy(&out.stdout));
-    let software = std::env::var_os("AVET_SOFTWARE_GPU").is_some_and(|v| v == "1");
-    if let Some(g) = first_usable(&devices, software, passes_kernel_check) {
+    if let Some(g) = first_usable(&devices, software_gpu_allowed(), passes_kernel_check) {
         return Ok(g.clone());
     }
     let hardware: Vec<&str> = devices
@@ -148,6 +147,10 @@ pub fn ensure_available() -> Result<GpuSelection> {
         ),
         None => bail!("target_quality requires a GPU, but FFVship found no Vulkan device. {HINT}"),
     }
+}
+
+pub fn software_gpu_allowed() -> bool {
+    std::env::var_os("AVET_SOFTWARE_GPU").is_some_and(|v| v == "1")
 }
 
 fn first_usable(

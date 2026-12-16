@@ -145,6 +145,20 @@ fn the_display_config_carries_the_comparison_resolution() {
 }
 
 #[test]
+fn sdr_is_scored_in_the_dark_room_of_the_hdr_display() {
+    let pq = vec!["--transfer-characteristics".to_string(), "16".to_string()];
+    for config in [
+        display_model_for(1920, 1080, (1920, 1080), &pq).config_json(),
+        display_model_for(1920, 1080, (1920, 1080), &[]).config_json(),
+    ] {
+        assert!(
+            config.contains("\"contrast\":1000000,\"E_ambient\":10,"),
+            "{config}"
+        );
+    }
+}
+
+#[test]
 fn a_crop_keeps_the_pixels_of_the_uncropped_frame() {
     let pitch = |m: DisplayModel| m.diagonal_inches / f64::from(m.width).hypot(f64::from(m.height));
     let full = display_model_for(1920, 1080, (1920, 1080), &[]);
