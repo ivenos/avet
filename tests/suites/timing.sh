@@ -75,6 +75,7 @@ case_fps300() {
     assert_log_contains "encoding at a 1/2 rate"
     assert_frames_match "$O/test.mkv" "$SRC"
     assert_frame_times_match "$O/test.mkv" "$SRC"
+    assert_stream_value "$O/test.mkv" v:0 stream=r_frame_rate 300/1
 }
 spawn case_fps300
 
@@ -280,6 +281,22 @@ case_repeated_timestamp() {
     assert_frame_times_match "$O/test.mkv" "$WORKDIR/202/source.mkv"
 }
 spawn case_repeated_timestamp
+
+# one dropped frame in 23.976 fps keeps the source's frame rate in the track header
+case_dropped_frame_rate() {
+    I="$WORKDIR/214/in"
+    O="$WORKDIR/214/out"
+    mkdir -p "$I/p" "$O"
+    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x180:rate=24000/1001" -frames:v 240 \
+        -vf "select='not(eq(n\,230))'" -fps_mode passthrough -c:v libx264 -preset ultrafast -qp 18 -pix_fmt yuv420p "$I/p/test.mkv"
+    cp "$I/p/test.mkv" "$WORKDIR/214/source.mkv"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 40\n' >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "dropped frame: no output"
+    assert_log_contains "variable frame rate"
+    assert_frame_times_match "$O/test.mkv" "$WORKDIR/214/source.mkv"
+    assert_stream_value "$O/test.mkv" v:0 stream=r_frame_rate 24000/1001
+}
+spawn case_dropped_frame_rate
 
 # AVI with B-frames: the size limit reads the Matroska copy, whose packets all have times
 case_avi_size_limit() {

@@ -156,5 +156,6 @@ jod = 9.5
 - CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
 - A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
+- Encoders spread their bits differently from one preset to the next, so a chunk encoded with `preset` can score a few hundredths of a JOD above or below its probe at `probe_preset` and the same CRF.
 - A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

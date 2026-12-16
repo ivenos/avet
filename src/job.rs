@@ -549,7 +549,7 @@ fn run_encode(
         Some(ts) => {
             tracing::info!("[{stem}] variable frame rate: keeping the source timestamps");
             write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
-            Some(temp.timestamps_path.as_path())
+            Some((temp.timestamps_path.as_path(), (fps_num, fps_den)))
         }
         None if fps_divisor > 1 => {
             tracing::info!(
@@ -558,7 +558,7 @@ fn run_encode(
             let first = shown_timestamps.first().copied().unwrap_or(0.0);
             let ts: Vec<f64> = shown_timestamps.iter().map(|t| t - first).collect();
             write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
-            Some(temp.timestamps_path.as_path())
+            Some((temp.timestamps_path.as_path(), (fps_num, fps_den)))
         }
         None => None,
     };
@@ -1191,8 +1191,8 @@ struct MuxVideo<'a> {
     args: Vec<String>,
     source_shift_ms: i64,
     chapter_shift_ms: i64,
-    /// Timecodes v2 file replacing the encode's constant frame rate.
-    timestamps: Option<&'a Path>,
+    /// Timecodes v2 file replacing the encode's constant frame rate, and the source's frame rate.
+    timestamps: Option<(&'a Path, (u32, u32))>,
     /// Delete `path` after muxing; true only when it is avet's own temp file.
     remove: bool,
     /// Frames the finished file has to hold; None for `video = copy`.
@@ -1260,7 +1260,7 @@ fn finalize(
     let from_tracks = audio::mux_final(
         video.path,
         &video.args,
-        video.timestamps,
+        video.timestamps.map(|(path, _)| path),
         &temp.tracks_path,
         &languages.of_tracks(audio_plan, &subtitles.extract),
         &job.source_file,
@@ -1275,6 +1275,11 @@ fn finalize(
             encode::refuse_lost_video(&job.source_file)?;
         }
         realign_copied_video(&job.source_file, temp, stem, from_tracks.as_deref())?;
+    }
+    if let Some((_, fps)) = video.timestamps
+        && let Err(e) = set_default_duration(&temp.mux_path, fps)
+    {
+        tracing::warn!("[{stem}] could not set the frame rate in the track header: {e:#}");
     }
     if let Err(e) = crate::mkv::trim_av1_codec_private(&temp.mux_path) {
         tracing::warn!(
@@ -2985,6 +2990,17 @@ fn vfr_timestamps(ts: &[f64], fps_num: u32, fps_den: u32, stem: &str) -> Option<
             })
             .collect(),
     )
+}
+
+/// mkvmerge rounds the default duration it takes from a timestamps file to whole milliseconds.
+fn set_default_duration(path: &Path, (num, den): (u32, u32)) -> Result<()> {
+    let ns = (1_000_000_000 * u64::from(den) + u64::from(num) / 2) / u64::from(num);
+    let mut cmd = crate::ext::mkvpropedit();
+    cmd.arg(path)
+        .args(["--edit", "track:v1", "--set"])
+        .arg(format!("default-duration={ns}"));
+    crate::ext::mkvmerge_output(&mut cmd, 300, "mkvpropedit")?;
+    Ok(())
 }
 
 fn write_timestamps(path: &Path, ts: &[f64], offset_ms: i64) -> Result<()> {
