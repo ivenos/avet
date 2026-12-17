@@ -10,7 +10,7 @@ Everyone here follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
 - Report security issues privately, as [SECURITY.md](.github/SECURITY.md) describes.
 - Read the [decisions](docs/decisions/README.md) before you propose a change.
 - Bigger changes, new features and anything that touches a decision start as an issue. Wait for the maintainer's go-ahead there before you open a pull request.
-- A declined request is closed as not planned and gets a row in the decisions.
+- A declined request is closed as not planned. It gets a row in the decisions if others would likely propose it again.
 
 ### Pull requests
 
@@ -116,6 +116,7 @@ cargo test --locked            # unit tests
 - One line per paragraph or list item, no hard wraps.
 - Links to files in this repository and image paths are relative.
 - Link a project or tool at its first mention on each page.
+- The AppImage comes first wherever the docs name both ways to install.
 
 ### External tools
 
@@ -170,12 +171,13 @@ Fixed
 
 ### Decisions
 
-- Every decision is a row in [docs/decisions/README.md](docs/decisions/README.md). IDs count up from ADR-0001, and the date is written as `2026-01-31`.
-- A decision with weighed options or consequences for the design also gets a file `NNNN-title-with-dashes.md` in the [MADR 4.0.0 minimal format](https://github.com/adr/madr/blob/4.0.0/template/adr-template-minimal.md), with its `date` in the front matter. Its row links the file, with the file's title as link text.
+- Every decision is a row in [docs/decisions/README.md](docs/decisions/README.md). IDs count up from ADR-0001.
+- A row records a decision that rules out a change someone would likely propose. What the code, the README or the docs already show gets no row.
+- A decision with weighed options or consequences for the design also gets a file `NNNN-title-with-dashes.md` in the [MADR 4.0.0 minimal format](https://github.com/adr/madr/blob/4.0.0/template/adr-template-minimal.md). Its row links the file, with the file's title as link text.
 - A row that gets a file keeps its ID.
 - Decisions aren't rewritten. A change of course gets a new ID, and the old row reads `Replaced by ADR-NNNN. ~~old decision~~`.
 - A decision is discussed in its issue and lands with the pull request that implements it.
-- Source links the issue or pull request with its full URL.
+- A decision that goes back to an issue or a pull request ends with its number, linked with the full URL: `([#12](https://github.com/ivenos/avet/issues/12))`.
 - `sh .github/scripts/decisions.sh` checks the table against the files.
 
 ### Releases

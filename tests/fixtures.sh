@@ -350,6 +350,49 @@ $FF -f lavfi -i "$(pattern 320x180 24000/1001 yuv420p)" \
     -frames:v 240 -map 0:v -map 1:a -shortest \
     -c:v libx264 -qp 0 -preset ultrafast -c:a flac pattern_ntsc.mkv
 
+# Soft 2:3 pulldown as DGPulldown writes it: 29.97 fps interlaced, the progressive pictures repeat fields.
+cat >pulldown.pl <<'PL'
+local $/;
+my $d = <STDIN>;
+my @pattern = ([1, 1], [0, 0], [0, 1], [1, 0]);
+my ($i, $pic) = (0, -1);
+while (($i = index($d, "\x00\x00\x01", $i)) >= 0 && $i + 8 < length $d) {
+    my $code = ord substr($d, $i + 3, 1);
+    my $ext = ord(substr($d, $i + 4, 1)) >> 4;
+    my $byte = sub { my ($at, $f) = @_; substr($d, $i + $at, 1) = chr($f->(ord substr($d, $i + $at, 1)) & 0xFF) };
+    if ($code == 0xB3) {
+        $byte->(7, sub { ($_[0] & 0xF0) | 4 });
+    } elsif ($code == 0x00) {
+        $pic++;
+    } elsif ($code == 0xB5 && $ext == 1) {
+        $byte->(5, sub { $_[0] & ~0x08 });
+    } elsif ($code == 0xB5 && $ext == 8) {
+        my ($tff, $rff) = @{$pattern[$pic % 4]};
+        $byte->(7, sub { ($_[0] & 0x7D) | ($tff << 7) | ($rff << 1) | 0x41 });
+        $byte->(8, sub { $_[0] | 0x80 });
+    }
+    $i += 4;
+}
+print $d;
+PL
+
+echo "  pattern_soft_telecine.mkv"
+$FF -i pattern_ntsc.mkv -map 0:v:0 -c:v mpeg2video -bf 0 -g 12 -q:v 2 film.m2v
+perl pulldown.pl <film.m2v >soft_telecine.m2v
+mkvmerge -q -o pattern_soft_telecine.mkv soft_telecine.m2v -D pattern_ntsc.mkv
+
+echo "  pattern_hybrid.mkv"
+# Lines too fine for a deinterlacer: a deinterlaced film frame no longer matches.
+LINES="geq=lum=128+60*sin(X/9+N*1.7)+50*cos(Y*2.2-N*1.1):cb=128+60*sin(X/40+Y/90+N*0.05):cr=128+60*cos(Y/30-X/70-N*0.04)"
+$FF -f lavfi -i "nullsrc=size=320x180:rate=24000/1001,$LINES,format=yuv420p" -frames:v 123 \
+    -c:v mpeg2video -bf 0 -g 12 -q:v 2 hybrid_film.m2v
+perl pulldown.pl <hybrid_film.m2v >hybrid_soft.m2v
+$FF -f lavfi -i "$(pattern 320x180 60000/1001 yuv420p)" -frames:v 90 -vf "tinterlace=mode=interleave_top,setfield=tff" \
+    -c:v mpeg2video -bf 0 -g 12 -q:v 2 -flags +ildct+ilme hybrid_video.m2v
+cat hybrid_video.m2v hybrid_soft.m2v hybrid_video.m2v >hybrid.m2v
+mkvmerge -q -o pattern_hybrid.mkv hybrid.m2v
+rm pulldown.pl film.m2v soft_telecine.m2v hybrid_film.m2v hybrid_soft.m2v hybrid_video.m2v hybrid.m2v
+
 echo "  pattern_interlaced.mkv, pattern_interlaced_bff.mkv, pattern_flagged.mkv, pattern_300fps.mkv, pattern_500fps.mkv"
 $FF -f lavfi -i "$(pattern 320x180 50 yuv420p)" -frames:v 120 -vf "tinterlace=mode=interleave_top,setfield=tff" \
     -c:v libx264 -qp 0 -preset ultrafast -flags +ildct+ilme -x264opts tff=1 pattern_interlaced.mkv

@@ -197,6 +197,24 @@ fn run_encode(
     if linear_decode {
         tracing::info!("[{stem}] FFMS2 cannot seek in this source: decoding it from the start");
     }
+    let film_runs = pulldown_runs(&source_timestamps);
+    let (fps_num, fps_den) = match film_rate(&source_timestamps, &film_runs) {
+        Some((num, den)) => {
+            tracing::info!(
+                "[{stem}] soft telecine: the film frames are encoded at {:.3} fps",
+                num as f64 / den as f64
+            );
+            (num, den)
+        }
+        None => {
+            if !film_runs.is_empty() {
+                tracing::info!(
+                    "[{stem}] soft telecine in parts of the video: the film frames get even timestamps"
+                );
+            }
+            (fps_num, fps_den)
+        }
+    };
     for note in ffms2::conversion_notes(&video_source.decoded, config.target_bit_depth()) {
         tracing::info!("[{stem}] {note}");
     }
@@ -435,6 +453,14 @@ fn run_encode(
         scale: scale_target,
         crop,
         deinterlace,
+        film_frames: if deinterlace.is_some() {
+            film_runs
+                .iter()
+                .map(|&(first, last)| (first as u64, last as u64))
+                .collect()
+        } else {
+            Vec::new()
+        },
         mirror: video_info.orientation.mirror,
         chroma_loc: Some(hdr.chroma_loc()),
         fps_num: encoder_fps_num,
@@ -546,7 +572,9 @@ fn run_encode(
     };
     validate_scene_list(&scenes, first_frame, ffms2_frames)?;
 
-    let shown_timestamps = &source_timestamps[first_frame as usize..];
+    let mut shown_timestamps = source_timestamps[first_frame as usize..].to_vec();
+    let shown_runs = pulldown_runs(&shown_timestamps);
+    even_out(&mut shown_timestamps, &shown_runs);
     let offset_ms = match shown_timestamps.first() {
         Some(&first_ms) if first_frame > 0 && video_file == job.source_file => {
             shown_offset_ms(&job.source_file, first_ms)?
@@ -557,7 +585,7 @@ fn run_encode(
         }
         _ => source_video.offset_ms,
     };
-    let timestamps = match vfr_timestamps(shown_timestamps, fps_num, fps_den, stem) {
+    let timestamps = match vfr_timestamps(&shown_timestamps, fps_num, fps_den, stem) {
         Some(ts) => {
             tracing::info!("[{stem}] variable frame rate: keeping the source timestamps");
             write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
@@ -591,6 +619,25 @@ fn run_encode(
         .crop
         .map(|c| (c.w, c.h))
         .unwrap_or((video_info.width, video_info.height));
+    let without_cambi;
+    let config = match &config.target_quality {
+        Some(tq)
+            if (tq.max_cambi.is_some() || tq.max_cambi_diff.is_some())
+                && output_width.max(output_height) < target_quality::CAMBI_MIN_SIDE =>
+        {
+            tracing::info!(
+                "[{stem}] target quality: {output_width}x{output_height} is too small for CAMBI, so max_cambi and max_cambi_diff are left out"
+            );
+            let mut c = config.clone();
+            if let Some(tq) = c.target_quality.as_mut() {
+                tq.max_cambi = None;
+                tq.max_cambi_diff = None;
+            }
+            without_cambi = c;
+            &without_cambi
+        }
+        _ => config,
+    };
     let (tq_display_model, tq_gpu_id, crf_cache): (
         Option<Mutex<target_quality::DisplayModel>>,
         Option<u32>,
@@ -825,7 +872,7 @@ fn run_encode(
                 bit_depth: source_depth,
                 width: video_info.width,
                 height: video_info.height,
-                fps: (fps_num, fps_den),
+                fps: (source_video.fps_num, source_video.fps_den),
                 hdr_type: &hdr.hdr_type,
                 primaries: hdr.color_primaries,
                 bit_rate,
@@ -1252,6 +1299,7 @@ fn finalize(
         return Err(e).with_context(|| format!("remove {}", temp.mux_path.display()));
     }
     let mut sources = audio::Sources::new(audio_plan, subtitles);
+    sources.strip(&job.source_file, &config.avet.strip, subtitles.keeps_ass)?;
     if config.avet.provenance {
         let name = job
             .source_file
@@ -2683,6 +2731,7 @@ fn profile_fingerprint(
         scale,
         crop,
         deinterlace,
+        film_frames,
         mirror,
         fps_num,
         fps_den,
@@ -2706,6 +2755,9 @@ fn profile_fingerprint(
     ];
     if let Some(order) = deinterlace {
         parts.push(format!("deinterlace={order:?}"));
+    }
+    if !film_frames.is_empty() {
+        parts.push(format!("film_frames={film_frames:?}"));
     }
     if let Some(mirror) = mirror {
         parts.push(format!("mirror={mirror:?}"));
@@ -2976,16 +3028,10 @@ fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
 /// Rebased to 0, or None while every frame is within half a frame of the encoder's rate.
 fn vfr_timestamps(ts: &[f64], fps_num: u32, fps_den: u32, stem: &str) -> Option<Vec<f64>> {
     let first = *ts.first()?;
-    let frame_ms = 1000.0 * fps_den as f64 / fps_num as f64;
-    let rebased: Vec<f64> = ts.iter().map(|t| t - first).collect();
-
-    let constant = rebased
-        .iter()
-        .enumerate()
-        .all(|(i, t)| (t - i as f64 * frame_ms).abs() <= frame_ms / 2.0);
-    if constant {
+    if fits_rate(ts, fps_num, fps_den) {
         return None;
     }
+    let rebased: Vec<f64> = ts.iter().map(|t| t - first).collect();
     if rebased.windows(2).any(|w| w[1] < w[0]) {
         tracing::warn!(
             "[{stem}] source timestamps are not increasing - using a constant frame rate"
@@ -3002,6 +3048,85 @@ fn vfr_timestamps(ts: &[f64], fps_num: u32, fps_den: u32, stem: &str) -> Option<
             })
             .collect(),
     )
+}
+
+fn fits_rate(ts: &[f64], fps_num: u32, fps_den: u32) -> bool {
+    let Some(&first) = ts.first() else {
+        return true;
+    };
+    let frame_ms = 1000.0 * fps_den as f64 / fps_num as f64;
+    ts.iter()
+        .enumerate()
+        .all(|(i, t)| (t - first - i as f64 * frame_ms).abs() <= frame_ms / 2.0)
+}
+
+/// Runs of soft telecine's three and two fields per frame, from and to a frame of three, which only film has.
+fn pulldown_runs(ts: &[f64]) -> Vec<(usize, usize)> {
+    const MIN_FRAMES: usize = 8;
+    let d: Vec<f64> = ts.windows(2).map(|w| w[1] - w[0]).collect();
+    let three_to_two = |a: f64, b: f64| {
+        let (long, short) = if a > b { (a, b) } else { (b, a) };
+        short > 0.0 && (long / short - 1.5).abs() < 0.1
+    };
+    let mut runs = Vec::new();
+    let mut first = 0;
+    while first + 1 < d.len() {
+        let mut last = first;
+        while last + 1 < d.len()
+            && three_to_two(d[last], d[last + 1])
+            && (last == first || (d[last + 1] - d[last - 1]).abs() <= 0.1 * d[last - 1])
+        {
+            last += 1;
+        }
+        if last > first {
+            let start = if d[first] < d[first + 1] {
+                first + 1
+            } else {
+                first
+            };
+            let end = if d[last] < d[last - 1] {
+                last - 1
+            } else {
+                last
+            };
+            if end + 1 >= start + MIN_FRAMES {
+                runs.push((start, end));
+            }
+        }
+        first = last + 1;
+    }
+    runs
+}
+
+fn even_out(ts: &mut [f64], runs: &[(usize, usize)]) {
+    for &(first, last) in runs {
+        let n = last + 1 - first;
+        let (start, end) = (ts[first], ts[last + 1]);
+        for m in 1..n {
+            ts[first + m] = start + (end - start) * m as f64 / n as f64;
+        }
+    }
+}
+
+/// The film's rate, when every frame of the video fits it once the runs are evened out.
+fn film_rate(ts: &[f64], runs: &[(usize, usize)]) -> Option<(u32, u32)> {
+    let fields: usize = runs
+        .iter()
+        .map(|&(first, last)| 5 * ((last - first) / 2) + 3)
+        .sum();
+    let span: f64 = runs
+        .iter()
+        .map(|&(first, last)| ts[last + 1] - ts[first])
+        .sum();
+    let frame_ms = 2.5 * span / fields as f64;
+    let off = |&(num, den): &(u32, u32)| (1000.0 * den as f64 / num as f64 - frame_ms).abs();
+    let (num, den) = [(24000, 1001), (24, 1)]
+        .into_iter()
+        .min_by(|a, b| off(a).total_cmp(&off(b)))
+        .filter(|rate| off(rate) < 0.005 * frame_ms)?;
+    let mut even = ts.to_vec();
+    even_out(&mut even, runs);
+    fits_rate(&even, num, den).then_some((num, den))
 }
 
 /// mkvmerge rounds the default duration it takes from a timestamps file to whole milliseconds.

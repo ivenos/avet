@@ -18,6 +18,19 @@ impl FieldOrder {
         }
     }
 
+    /// Leaves the frames in `kept`, first and last counted from the chunk's start, as they are.
+    pub fn filter_keeping(self, kept: &[(u64, u64)]) -> String {
+        if kept.is_empty() {
+            return self.filter().to_string();
+        }
+        // bwdif evaluates `enable` on the frame it takes in, one ahead of the frame it puts out.
+        let skipped: Vec<String> = kept
+            .iter()
+            .map(|(first, last)| format!("between(n,{},{})", first + 1, last + 1))
+            .collect();
+        format!("{}:enable='not({})'", self.filter(), skipped.join("+"))
+    }
+
     fn name(self) -> &'static str {
         match self {
             FieldOrder::Tff => "tff",

@@ -157,6 +157,39 @@ for source in after_sound.mkv lead.mkv; do
     done
 done
 
+# a bitmap cue still on screen at the first picture starts at it, from Matroska and MPEG-TS
+E="$WORKDIR/863"
+mkdir -p "$E"
+mkvmerge -q -o "$E/pgs_reach.mkv" --sync 0:5000 --sync 1:5000 "$FIXTURES_DIR/gop_h264.mkv" \
+    --no-video --no-audio --no-chapters --no-attachments --no-global-tags \
+    --subtitle-tracks 2 --sync 2:3000 "$FIXTURES_DIR/subs_bitmap.mkv"
+ffmpeg -y -hide_banner -loglevel error -itsoffset 4.5 -i "$FIXTURES_DIR/subs_dvb.ts" -i "$FIXTURES_DIR/subs_dvb.ts" \
+    -map 0:v -map 0:a -map 1:s:1 -c copy "$E/dvb_reach.ts" || fail "could not build dvb_reach.ts"
+case_bitmap_reaching() { # SOURCE MODE
+    I="$E/$1.$2/in"
+    O="$E/$1.$2/out"
+    mkdir -p "$I/p" "$O"
+    cp "$E/$1" "$I/p/test.${1##*.}"
+    if [ "$2" = copy ]; then profile='[avet]\nvideo = "copy"\n'; else profile=$ENCODE; fi
+    printf '%b' "$profile" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 300 || fail "bitmap reaching $1 $2: no output"
+    assert_av_sync "$O/test.mkv" "$E/$1" 0
+    events=$(subtitle_events "$O/test.mkv" s:0)
+    expected=$(subtitle_events "$E/$1" s:0 | awk '
+        $1 < 0 { held = sprintf("0.000 %s %s", $2, $3); next }
+        { if (held != "") print held; held = ""; print }
+        END { if (held != "") print held }')
+    printf '%s\n' "$events" | awk -v want="$expected" '
+        BEGIN { n = split(want, w, "\n") }
+        { split(w[NR], e, " "); d = $1 - e[1]; if (d < 0) d = -d; if (d > 0.002 || $2 != e[2] || $3 != e[3]) bad = 1 }
+        END { exit bad || NR != n }' || fail "bitmap reaching $1 $2: the cues are $(echo $events), expected $(echo $expected)"
+}
+for source in pgs_reach.mkv dvb_reach.ts; do
+    for mode in copy encode; do
+        spawn case_bitmap_reaching "$source" "$mode"
+    done
+done
+
 # a transport stream with two programs brings the sound and subtitles of the first video's program
 P="$WORKDIR/861"
 mkdir -p "$P"

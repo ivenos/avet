@@ -70,6 +70,17 @@ case_ntsc() {
 }
 spawn case_ntsc
 
+# soft telecine: the film frames at 23.976 fps, in even steps and in sync
+case_soft_telecine() {
+    encode soft_telecine pattern_soft_telecine.mkv
+    assert_log_contains "soft telecine: the film frames are encoded at 23.976 fps"
+    assert_frames_match "$O/test.mkv" "$SRC"
+    assert_frame_times_match "$O/test.mkv" "$FIXTURES_DIR/pattern_ntsc.mkv"
+    assert_stream_value "$O/test.mkv" v:0 stream=r_frame_rate 24000/1001
+    assert_av_sync "$O/test.mkv" "$FIXTURES_DIR/pattern_ntsc.mkv"
+}
+spawn case_soft_telecine
+
 case_fps300() {
     encode fps300 pattern_300fps.mkv
     assert_log_contains "encoding at a 1/2 rate"

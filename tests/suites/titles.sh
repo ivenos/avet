@@ -1,5 +1,5 @@
 #!/bin/sh
-# Track titles from templates, provenance tags and avet retitle.
+# Track titles from templates, provenance tags, avet retitle and what avet.strip leaves out.
 . "$(dirname "$0")/../lib.sh"
 
 WORKDIR=$(test_workdir)
@@ -238,5 +238,62 @@ case_retitle_full_disk() {
     [ "$out" = 4 ] || fail "retitle on a full disk: $out"
 }
 spawn case_retitle_full_disk
+
+# The file's title, whether it has global tags and the names of its attachments, sorted.
+extras() {
+    {
+        mkvmerge -J "$1" | sed -n 's/^ *"title": "\(.*\)",\{0,1\}$/title \1/p'
+        mkvmerge -i "$1" | sed -n "s/^Global tags: .*/global tags/p; s/^Attachment ID [0-9]*: .*file name '\(.*\)'$/attachment \1/p"
+    } | sort | tr '\n' ' ' | sed 's/ *$//'
+}
+
+# a title, global tags, the font of the ASS track, a cover and a text file, in Matroska and MP4
+S="$WORKDIR/8"
+mkdir -p "$S"
+printf '<?xml version="1.0"?>\n<Tags><Tag><Targets><TargetTypeValue>50</TargetTypeValue></Targets><Simple><Name>COMMENT</Name><String>Release notes</String></Simple></Tag></Tags>\n' >"$S/tags.xml"
+printf 'Release notes\n' >"$S/release.nfo"
+{
+    $FF -f lavfi -i color=red:s=64x64 -frames:v 1 "$S/cover.jpg" &&
+        mkvmerge -q -o "$S/source.mkv" --title "Source Title" --global-tags "$S/tags.xml" \
+            --attachment-mime-type image/jpeg --attach-file "$S/cover.jpg" \
+            --attachment-mime-type text/plain --attach-file "$S/release.nfo" "$FIXTURES_DIR/pattern.mkv" &&
+        $FF -i "$FIXTURES_DIR/gop_h264.mp4" -i "$S/cover.jpg" -map 0:v -map 0:a -map 1 -c copy \
+            -disposition:v:1 attached_pic -metadata title="Source Title" -metadata comment="Release notes" "$S/source.mp4"
+} || fail "could not build the strip sources"
+[ "$(extras "$S/source.mkv")" = "attachment cover.jpg attachment font.ttf attachment release.nfo global tags title Source Title" ] ||
+    fail "the strip source has [$(extras "$S/source.mkv")]"
+[ "$(extras "$S/source.mp4")" = "attachment cover.jpg global tags title Source Title" ] ||
+    fail "the MP4 strip source has [$(extras "$S/source.mp4")]"
+
+strip_run() { # NAME SOURCE PROFILE
+    I="$S/$1/in"
+    O="$S/$1/out"
+    mkdir -p "$I/p" "$O"
+    cp "$2" "$I/p/test.${2##*.}"
+    printf '%b' "$3" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "strip $1: no output"
+}
+
+# strip leaves out the title, the global tags and every attachment but the font of the ASS track, and avet's own tags stay
+case_strip() {
+    strip_run encode "$S/source.mkv" 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nprovenance = true\nstrip = ["title", "tags", "attachments"]\n'
+    [ "$(extras "$O/test.mkv")" = "attachment font.ttf" ] || fail "strip: the output has [$(extras "$O/test.mkv")]"
+    assert_stream_value "$O/test.mkv" v:0 stream_tags=ENCODER "$VERSION, $SVT"
+}
+spawn case_strip
+
+# without an ASS track the font goes as well, and what strip doesn't name stays
+case_strip_attachments() {
+    strip_run copy "$S/source.mkv" '[avet]\nvideo = "copy"\nstrip = ["attachments"]\n[subtitles]\nlanguage_whitelist = ["eng"]\n'
+    [ "$(extras "$O/test.mkv")" = "global tags title Source Title" ] || fail "strip attachments: the output has [$(extras "$O/test.mkv")]"
+}
+spawn case_strip_attachments
+
+# the title, the metadata and the cover of an MP4
+case_strip_mp4() {
+    strip_run mp4 "$S/source.mp4" '[avet]\nvideo = "copy"\nstrip = ["title", "tags", "attachments"]\n'
+    [ -z "$(extras "$O/test.mkv")" ] || fail "strip MP4: the output has [$(extras "$O/test.mkv")]"
+}
+spawn case_strip_mp4
 
 test_done

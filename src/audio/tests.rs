@@ -28,18 +28,41 @@ fn an_early_cue_keeps_its_end_and_starts_at_the_first_picture() {
         "{f}"
     );
     assert!(
-        f.contains("duration=if(lt(PTS*TB\\,0.021333)\\,PTS+DURATION-0.021333/TB\\,DURATION)"),
+        f.contains(
+            "duration=if(lt(PTS*TB\\,0.021333)*gt(DURATION\\,0)\\,PTS+DURATION-0.021333/TB\\,DURATION)"
+        ),
         "{f}"
     );
 }
 
 #[test]
-fn tracks_are_moved_back_by_the_lead_of_the_earliest_cue() {
-    assert_eq!(cue_lead_ms(5.0, [3.0]), -2000);
-    assert_eq!(cue_lead_ms(4.979, [3.0, 4.0]), -1979);
-    assert_eq!(cue_lead_ms(5.0, [5.0]), 0);
-    assert_eq!(cue_lead_ms(5.0, [7.0]), 0);
-    assert_eq!(cue_lead_ms(5.0, []), 0);
+fn only_the_bitmap_cue_on_screen_at_the_picture_moves_to_it() {
+    let f = cut_early_bitmaps(0.01, -1.49);
+    assert!(
+        f.starts_with("noise=drop=lt(pts*tb\\,-1.490500),setts="),
+        "{f}"
+    );
+    assert!(f.ends_with(&start_at_picture("0.010000")), "{f}");
+}
+
+#[test]
+fn a_bitmap_cue_counts_as_on_screen_until_a_later_one_or_its_end() {
+    assert_eq!(cue_on_screen(5.0, [(3.0, 1, UNTIL_NEXT_CUE)]), Some(3.0));
+    assert_eq!(
+        cue_on_screen(5.0, [(1.0, 1, UNTIL_NEXT_CUE), (3.0, 1, UNTIL_NEXT_CUE)]),
+        Some(3.0)
+    );
+    assert_eq!(
+        cue_on_screen(5.0, [(3.0, 1, UNTIL_NEXT_CUE), (4.0, 0, UNTIL_NEXT_CUE)]),
+        None
+    );
+    assert_eq!(cue_on_screen(5.0, [(3.0, 1, 30_000)]), Some(3.0));
+    assert_eq!(cue_on_screen(5.0, [(3.0, 1, 2_000)]), None);
+    assert_eq!(
+        cue_on_screen(5.0, [(3.0, 1, UNTIL_NEXT_CUE), (6.0, 1, UNTIL_NEXT_CUE)]),
+        Some(3.0)
+    );
+    assert_eq!(cue_on_screen(5.0, []), None);
 }
 
 #[test]
@@ -918,6 +941,7 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
             (1, "SRT (Forced)".to_string()),
             (2, "SRT".to_string()),
         ]),
+        keeps_ass: false,
     };
     let sources = Sources::new(&plan, &subtitles);
     let text = |options: &[OsString]| {
@@ -949,4 +973,38 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
         ]
     );
     assert!(sources.video_options.is_empty());
+}
+
+#[test]
+fn strip_leaves_out_the_title_the_global_tags_and_every_attachment_but_the_fonts() {
+    let args = |strip: &[Strip], fonts: &[u64]| -> Vec<String> {
+        strip_args(strip, fonts)
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    };
+    assert!(args(&[], &[1]).is_empty());
+    assert_eq!(args(&[Strip::Title], &[]), ["--title", ""]);
+    assert_eq!(args(&[Strip::Tags], &[]), ["--no-global-tags"]);
+    assert_eq!(args(&[Strip::Attachments], &[]), ["--no-attachments"]);
+    assert_eq!(
+        args(&[Strip::Attachments], &[1, 3]),
+        ["--attachments", "1,3"]
+    );
+    assert_eq!(
+        args(&[Strip::Tags, Strip::Title], &[]),
+        ["--title", "", "--no-global-tags"]
+    );
+}
+
+#[test]
+fn fonts_are_the_attachments_mpv_loads_as_fonts() {
+    assert!(is_font("font/ttf", "a.bin"));
+    assert!(is_font("application/x-truetype-font", "a"));
+    assert!(is_font("application/vnd.ms-opentype", "a"));
+    assert!(is_font("application/octet-stream", "Arial.TTF"));
+    assert!(is_font("application/octet-stream", "fonts.otc"));
+    assert!(!is_font("image/jpeg", "cover.jpg"));
+    assert!(!is_font("text/plain", "release.nfo"));
+    assert!(!is_font("application/octet-stream", ".ttf"));
 }

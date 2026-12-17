@@ -1,7 +1,3 @@
----
-date: 2026-12-09
----
-
 # FFMS2, not BestSource
 
 ## Context and Problem Statement

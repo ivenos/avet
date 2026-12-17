@@ -2,6 +2,12 @@ use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+const CHUNK: SceneEntry = SceneEntry {
+    index: 0,
+    start_frame: 0,
+    end_frame: 99,
+};
+
 fn params(pairs: &[(&str, i64)]) -> HashMap<String, toml::Value> {
     pairs
         .iter()
@@ -341,7 +347,7 @@ fn a_mirror_turns_the_deinterlaced_fields_and_not_the_combed_frame() {
         scale: Some((320, 180)),
         ..Default::default()
     };
-    let chain = filter_chain(&opts, &format);
+    let chain = filter_chain(&opts, &format, &CHUNK);
     assert_eq!(
         &chain[..2],
         ["bwdif=mode=send_frame:parity=tff:deint=all", "vflip"]
@@ -356,9 +362,43 @@ fn a_mirror_turns_the_deinterlaced_fields_and_not_the_combed_frame() {
             &PixelFormat {
                 subsampling: PixelSubsampling::Yuv420,
                 ..format
-            }
+            },
+            &CHUNK,
         ),
         ["hflip"]
+    );
+}
+
+#[test]
+fn the_deinterlacer_leaves_out_the_film_frames_inside_the_chunk_one_frame_late() {
+    let format = PixelFormat {
+        pix_fmt: 0,
+        bit_depth: 8,
+        subsampling: PixelSubsampling::Yuv420,
+    };
+    let opts = EncodeOptions {
+        deinterlace: Some(crate::interlace::FieldOrder::Tff),
+        film_frames: vec![(10, 19), (100, 200), (300, 400)],
+        ..Default::default()
+    };
+    let chunk = |start_frame, end_frame| SceneEntry {
+        index: 1,
+        start_frame,
+        end_frame,
+    };
+    assert_eq!(
+        filter_chain(&opts, &format, &chunk(15, 150)),
+        [
+            "bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,1,5)+between(n,86,136))'"
+        ]
+    );
+    assert_eq!(
+        filter_chain(&opts, &format, &chunk(20, 99)),
+        ["bwdif=mode=send_frame:parity=tff:deint=all"]
+    );
+    assert_eq!(
+        filter_chain(&opts, &format, &chunk(320, 330)),
+        ["bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,1,11))'"]
     );
 }
 
@@ -377,6 +417,7 @@ fn a_flip_that_moves_sited_chroma_runs_at_full_chroma_resolution() {
                 ..Default::default()
             },
             &yuv420,
+            &CHUNK,
         )
     };
     assert_eq!(

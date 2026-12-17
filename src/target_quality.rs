@@ -20,6 +20,9 @@ const NOMINAL_LN_SIZE_PER_CRF: f64 = 0.07;
 
 const CAMBI_PERCENTILE: f64 = 95.0;
 
+/// libvmaf refuses CAMBI for a picture with both sides below this (`CAMBI_MIN_WIDTH_HEIGHT`).
+pub const CAMBI_MIN_SIDE: u32 = 216;
+
 /// The display CVVDP scores against. Vship takes pixels-per-degree from the model's own
 /// resolution, never from the content, so the model has to carry the comparison's size.
 #[derive(Clone, Copy, Debug, PartialEq)]

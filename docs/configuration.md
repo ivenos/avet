@@ -34,6 +34,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `dv` | `false` | `true`, `false` | Carry Dolby Vision as AV1 profile 10 |
 | `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
 | `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
+| `strip` | `[]` | `"title"`, `"tags"`, `"attachments"` | Leave out the source's title, global tags or attachments |
 
 - `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
 - For anamorphic video, `scale` counts the width a player shows.
@@ -47,6 +48,9 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
 - `provenance` writes the Matroska tags `ENCODER`, `ENCODER_SETTINGS` and `SOURCE`, and `QUALITY` with `[target_quality]`. Copied tracks get none.
 - `ENCODER` names avet's version and the encoder with its version, such as `SVT-AV1 v4.3.1` or `libopus 1.4`. `SOURCE` holds the source's format and file name.
+- `strip` only leaves out what comes from the source. Track names from `title` templates and the tags of `provenance` stay.
+- `"tags"` leaves out the global tags, such as the comment of an MP4. The track tags of the source are never kept.
+- `"attachments"` keeps the fonts while the output has an ASS or SSA subtitle track. A cover is an attachment, in an MP4 as well.
 
 ## `[audio]`
 
@@ -164,6 +168,7 @@ jod = 9.5
 - The size limit uses the probes' sizes. A finished chunk that still comes out larger is logged too. Without readable packet sizes in the source, the limit is off.
 - CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
+- `max_cambi` and `max_cambi_diff` are left out when both sides of the encoded picture are below 216 pixels. libvmaf has no CAMBI for that size.
 - A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
 - Encoders spread their bits differently from one preset to the next, so a chunk encoded with `preset` can score a few hundredths of a JOD above or below its probe at `probe_preset` and the same CRF.
 - A measurement during which FFVship crashes runs once more.

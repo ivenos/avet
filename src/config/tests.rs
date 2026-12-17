@@ -712,6 +712,20 @@ fn every_documented_value_of_an_enum_key_is_accepted() {
 }
 
 #[test]
+fn strip_takes_title_tags_and_attachments_as_a_list() {
+    let avet =
+        |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[avet]\n{body}\n"));
+    let config = avet("strip = [\"title\", \"tags\", \"attachments\"]").unwrap();
+    assert_eq!(
+        config.avet.strip,
+        [Strip::Title, Strip::Tags, Strip::Attachments]
+    );
+    assert!(avet("strip = []").unwrap().avet.strip.is_empty());
+    assert!(avet("strip = [\"chapters\"]").is_err());
+    assert!(avet("strip = \"title\"").is_err());
+}
+
+#[test]
 fn switches_and_tables_take_only_their_own_type() {
     let avet =
         |body: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n[avet]\n{body}\n"));

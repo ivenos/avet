@@ -24,6 +24,7 @@ pub struct SubtitlePlan {
     /// Stream index and mkvmerge track ID.
     pub from_source: Vec<(usize, u64)>,
     pub titles: HashMap<usize, String>,
+    pub keeps_ass: bool,
 }
 
 pub fn plan(
@@ -141,6 +142,7 @@ pub fn plan(
                 .with_context(|| {
                     format!("match subtitle stream {index} against the language whitelist")
                 })? {
+                    plan.keeps_ass |= is_ass(&codec);
                     plan.extract.push((index, convert));
                 } else {
                     left_out(index, stream.tags.language.as_deref());
@@ -155,6 +157,7 @@ pub fn plan(
             let matched = same_track(&tracks, |t| t.number, index, id.as_deref(), streams);
             for track in &matched {
                 if selected(track.language.as_deref()) {
+                    plan.keeps_ass |= is_ass(&codec);
                     plan.from_source.push((index, track.id));
                 } else {
                     left_out(index, track.language.as_deref());
@@ -201,6 +204,10 @@ pub fn same_track<'a, T>(
             .into_iter()
             .collect(),
     }
+}
+
+fn is_ass(codec: &str) -> bool {
+    matches!(codec, "ass" | "ssa")
 }
 
 pub fn is_text(codec: &str) -> bool {

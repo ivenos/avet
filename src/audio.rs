@@ -6,7 +6,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use crate::config::{AudioConfig, AudioMode, layout_name, output_is_lossless, toml_value_to_arg};
+use crate::config::{
+    AudioConfig, AudioMode, Strip, layout_name, output_is_lossless, toml_value_to_arg,
+};
 use crate::ext::external_bin;
 
 const OPUS_LAYOUTS: &[(&str, &[&str])] = &[
@@ -1690,6 +1692,18 @@ fn early_cue_filters(
         pts_time: Option<String>,
         size: Option<String>,
     }
+    #[derive(Deserialize)]
+    struct Cues {
+        #[serde(default)]
+        frames: Vec<Cue>,
+    }
+    #[derive(Deserialize)]
+    struct Cue {
+        pts_time: Option<String>,
+        #[serde(default)]
+        num_rects: u64,
+        end_display_time: Option<u64>,
+    }
 
     if subtitles.is_empty() {
         return Ok(HashMap::new());
@@ -1716,46 +1730,61 @@ fn early_cue_filters(
     };
     let secs = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok());
     let tracks = probe("s")?;
-    let Some(container) =
-        secs(tracks.format.start_time.as_ref()).filter(|_| tracks.format.format_name != "mpegts")
-    else {
+    let Some(container) = secs(tracks.format.start_time.as_ref()) else {
         return Ok(HashMap::new());
     };
+    let transport_stream = tracks.format.format_name == "mpegts";
     let video = probe("v:0")?;
     let picture = secs(video.streams.first().and_then(|s| s.start_time.as_ref()))
         .map_or(container, |v| v.max(container));
-    let mut early = Vec::new();
+    let mut filters = HashMap::new();
     for &(index, _) in subtitles {
         let Some(stream) = tracks.streams.get(index) else {
             continue;
         };
         let codec = stream.codec_name.as_deref().unwrap_or_default();
-        if !crate::subtitle::is_text(codec)
+        let text = crate::subtitle::is_text(codec);
+        if (text && transport_stream)
             || !secs(stream.start_time.as_ref()).is_some_and(|start| start < picture)
         {
             continue;
         }
-        let packets: Packets = crate::ext::ffprobe_json_with_timeout(
-            &[
+        if !text {
+            let cues: Cues = first_cues(
+                source,
                 options,
+                index,
+                picture,
                 &[
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    &format!("s:{index}"),
-                    "-read_intervals",
-                    &format!("%{picture}"),
+                    "-show_frames",
                     "-show_entries",
-                    "packet=pts_time,size",
-                    "-of",
-                    "json",
+                    "subtitle=pts_time,end_display_time,num_rects",
                 ],
-            ]
-            .concat(),
+            )?;
+            let shown = cue_on_screen(
+                picture,
+                cues.frames.iter().filter_map(|c| {
+                    let start = secs(c.pts_time.as_ref())?;
+                    Some((
+                        start,
+                        c.num_rects,
+                        c.end_display_time.unwrap_or(UNTIL_NEXT_CUE),
+                    ))
+                }),
+            );
+            filters.insert(
+                index,
+                cut_early_bitmaps(picture - container, shown.unwrap_or(picture) - container),
+            );
+            continue;
+        }
+        let packets: Packets = first_cues(
             source,
-            crate::ext::whole_file_timeout(source, 3600),
-        )
-        .context("probe the first subtitle cues")?;
+            options,
+            index,
+            picture,
+            &["-show_entries", "packet=pts_time,size"],
+        )?;
         // mov_text fills the time before a cue with an empty sample of two bytes.
         let least = if codec == "mov_text" { 3 } else { 0 };
         if packets.packets.iter().any(|p| {
@@ -1765,25 +1794,72 @@ fn early_cue_filters(
                 .is_some_and(|size| size >= least)
                 && secs(p.pts_time.as_ref()).is_some_and(|t| t < picture)
         }) {
-            early.push(index);
+            filters.insert(index, cut_early_cues(picture - container));
         }
     }
-    if early.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let filter = cut_early_cues(picture - container);
-    Ok(early
-        .into_iter()
-        .map(|index| (index, filter.clone()))
-        .collect())
+    Ok(filters)
+}
+
+fn first_cues<T: serde::de::DeserializeOwned>(
+    source: &Path,
+    options: &[&str],
+    index: usize,
+    picture: f64,
+    entries: &[&str],
+) -> Result<T> {
+    crate::ext::ffprobe_json_with_timeout(
+        &[
+            options,
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                &format!("s:{index}"),
+                "-read_intervals",
+                &format!("%{picture}"),
+            ],
+            entries,
+            &["-of", "json"],
+        ]
+        .concat(),
+        source,
+        crate::ext::whole_file_timeout(source, 3600),
+    )
+    .context("probe the first subtitle cues")
 }
 
 fn cut_early_cues(picture: f64) -> String {
     let p = format!("{picture:.6}");
     format!(
-        "noise=drop=lt(pts*tb\\,{p})*lte((pts+duration)*tb\\,{p}),\
-         setts=pts=if(lt(PTS*TB\\,{p})\\,{p}/TB\\,PTS):dts=if(lt(DTS*TB\\,{p})\\,{p}/TB\\,DTS):\
-         duration=if(lt(PTS*TB\\,{p})\\,PTS+DURATION-{p}/TB\\,DURATION)"
+        "noise=drop=lt(pts*tb\\,{p})*lte((pts+duration)*tb\\,{p}),{}",
+        start_at_picture(&p)
+    )
+}
+
+/// ffmpeg's end of a bitmap cue that stays until the next one replaces it.
+const UNTIL_NEXT_CUE: u64 = u32::MAX as u64;
+
+/// The start of the bitmap cue still on screen at `picture`, from each cue's start, rectangles and end in ms.
+fn cue_on_screen(picture: f64, cues: impl IntoIterator<Item = (f64, u64, u64)>) -> Option<f64> {
+    let (start, rects, end_ms) = cues
+        .into_iter()
+        .filter(|c| c.0 < picture)
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let shown = end_ms == UNTIL_NEXT_CUE || start + end_ms as f64 / 1000.0 > picture;
+    (rects > 0 && shown).then_some(start)
+}
+
+/// A bitmap cue replaces the one before it, so only `shown`, the one still on screen, moves to the picture.
+fn cut_early_bitmaps(picture: f64, shown: f64) -> String {
+    let p = format!("{picture:.6}");
+    let before = format!("{:.6}", shown - 0.0005);
+    format!("noise=drop=lt(pts*tb\\,{before}),{}", start_at_picture(&p))
+}
+
+fn start_at_picture(p: &str) -> String {
+    format!(
+        "setts=pts=if(lt(PTS*TB\\,{p})\\,{p}/TB\\,PTS):dts=if(lt(DTS*TB\\,{p})\\,{p}/TB\\,DTS):\
+         duration=if(lt(PTS*TB\\,{p})*gt(DURATION\\,0)\\,PTS+DURATION-{p}/TB\\,DURATION)"
     )
 }
 
@@ -2409,6 +2485,16 @@ impl Sources {
         options.extend(["--tags".into(), spec]);
     }
 
+    pub fn strip(&mut self, source: &Path, strip: &[Strip], keeps_ass: bool) -> Result<()> {
+        let fonts = if keeps_ass && strip.contains(&Strip::Attachments) {
+            font_attachments(source, self.probe)?
+        } else {
+            Vec::new()
+        };
+        self.source_options.extend(strip_args(strip, &fonts));
+        Ok(())
+    }
+
     fn source_args(&self) -> Vec<String> {
         let ids = |tracks: &[(usize, u64)]| {
             tracks
@@ -2434,6 +2520,76 @@ impl Sources {
         ]
         .concat()
     }
+}
+
+fn strip_args(strip: &[Strip], fonts: &[u64]) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::new();
+    if strip.contains(&Strip::Title) {
+        args.extend(["--title".into(), "".into()]);
+    }
+    if strip.contains(&Strip::Tags) {
+        args.push("--no-global-tags".into());
+    }
+    if strip.contains(&Strip::Attachments) {
+        if fonts.is_empty() {
+            args.push("--no-attachments".into());
+        } else {
+            let ids: Vec<String> = fonts.iter().map(u64::to_string).collect();
+            args.extend(["--attachments".into(), ids.join(",").into()]);
+        }
+    }
+    args
+}
+
+fn font_attachments(source: &Path, probe: &[&str]) -> Result<Vec<u64>> {
+    #[derive(Deserialize)]
+    struct Identify {
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+    }
+    #[derive(Deserialize)]
+    struct Attachment {
+        id: u64,
+        #[serde(default)]
+        content_type: String,
+        #[serde(default)]
+        file_name: String,
+    }
+
+    let mut cmd = crate::ext::mkvmerge();
+    cmd.args(mkvmerge_probe_range(source, probe))
+        .args(["--identify", "--identification-format", "json"])
+        .arg(source);
+    let out = crate::ext::mkvmerge_output(&mut cmd, 300, "mkvmerge identify")?;
+    let identified: Identify = serde_json::from_slice(&out.stdout)
+        .context("parse the attachments mkvmerge identify lists")?;
+    Ok(identified
+        .attachments
+        .into_iter()
+        .filter(|a| is_font(&a.content_type, &a.file_name))
+        .map(|a| a.id)
+        .collect())
+}
+
+/// mpv's `attachment_is_font`: one of these types, or a font file name under any type.
+fn is_font(content_type: &str, file_name: &str) -> bool {
+    const TYPES: &[&str] = &[
+        "application/x-truetype-font",
+        "application/vnd.ms-opentype",
+        "application/x-font-otf",
+        "application/x-font-ttf",
+        "application/x-font",
+        "application/font-sfnt",
+        "font/collection",
+        "font/otf",
+        "font/sfnt",
+        "font/ttf",
+    ];
+    let name = file_name.to_ascii_lowercase();
+    TYPES.contains(&content_type)
+        || [".ttf", ".ttc", ".otf", ".otc"]
+            .iter()
+            .any(|ext| name.len() > ext.len() && name.ends_with(ext))
 }
 
 /// mkvmerge's file and track IDs in the source's order: video, then audio, then subtitles.
@@ -2515,10 +2671,7 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
     let source_probe = probe(source, &spec, sources.probe)?;
     let secs = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok());
     if source_probe.format.format_name != "mpegts" {
-        return match secs(source_probe.format.start_time.as_ref()) {
-            Some(container) => early_subtitle_shift_ms(source, sources, container),
-            None => Ok(0),
-        };
+        return Ok(0);
     }
     let extracted = probe(tracks_path, "0", sources.probe)?;
     let (Some(first), Some(container), Some(kept)) = (
@@ -2539,100 +2692,6 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
         return Ok(0);
     };
     Ok(((first - container - kept) * 1000.0).round() as i64)
-}
-
-/// ffmpeg's Matroska muxer moves all of tracks.mkv later to keep a cue from before the container start.
-fn early_subtitle_shift_ms(source: &Path, sources: &Sources, container: f64) -> Result<i64> {
-    #[derive(Deserialize)]
-    struct Probe {
-        #[serde(default)]
-        streams: Vec<Stream>,
-    }
-    #[derive(Deserialize)]
-    struct Stream {
-        codec_name: Option<String>,
-        start_time: Option<String>,
-    }
-    #[derive(Deserialize)]
-    struct Packets {
-        #[serde(default)]
-        packets: Vec<Packet>,
-    }
-    #[derive(Deserialize)]
-    struct Packet {
-        pts_time: Option<String>,
-    }
-
-    if sources.extracted_subtitles.is_empty() {
-        return Ok(0);
-    }
-    let probe: Probe = crate::ext::ffprobe_json(
-        &[
-            sources.probe,
-            &[
-                "-v",
-                "error",
-                "-select_streams",
-                "s",
-                "-show_entries",
-                "stream=codec_name,start_time",
-                "-of",
-                "json",
-            ],
-        ]
-        .concat(),
-        source,
-    )
-    .context("probe the start of the subtitle tracks")?;
-    let secs = |s: Option<&str>| s.and_then(|v| v.parse::<f64>().ok());
-
-    let mut cues = Vec::new();
-    for &index in &sources.extracted_subtitles {
-        let Some(stream) = probe.streams.get(index) else {
-            continue;
-        };
-        if stream
-            .codec_name
-            .as_deref()
-            .is_some_and(crate::subtitle::is_text)
-            || !secs(stream.start_time.as_deref()).is_some_and(|start| start < container)
-        {
-            continue;
-        }
-        let packets: Packets = crate::ext::ffprobe_json_with_timeout(
-            &[
-                sources.probe,
-                &[
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    &format!("s:{index}"),
-                    "-read_intervals",
-                    &format!("%{container}"),
-                    "-show_entries",
-                    "packet=pts_time",
-                    "-of",
-                    "json",
-                ],
-            ]
-            .concat(),
-            source,
-            crate::ext::whole_file_timeout(source, 3600),
-        )
-        .context("probe the first subtitle cues")?;
-        cues.extend(
-            packets
-                .packets
-                .iter()
-                .find_map(|p| secs(p.pts_time.as_deref())),
-        );
-    }
-    Ok(cue_lead_ms(container, cues))
-}
-
-fn cue_lead_ms(container: f64, cues: impl IntoIterator<Item = f64>) -> i64 {
-    let earliest = cues.into_iter().fold(container, f64::min);
-    ((earliest - container) * 1000.0).round() as i64
 }
 
 /// mkvmerge starts the tracks it takes from an MPEG-TS at its own zero, not ffprobe's container start, and keeps the absolute time of a wrapping one.

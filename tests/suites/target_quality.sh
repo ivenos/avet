@@ -126,7 +126,7 @@ case_scaled() {
 }
 spawn case_scaled
 
-# and CAMBI reads its reference from the same file; libvmaf returns no CAMBI below some 216 columns
+# and CAMBI reads its reference from the same file; libvmaf returns no CAMBI with both sides below 216
 case_scaled_cambi() {
     $FF -f lavfi -i "testsrc2=size=640x360:rate=24" -frames:v 24 -pix_fmt yuv420p -c:v ffv1 "$WORKDIR/sdr360.mkv"
     search scaled_cambi "$WORKDIR/sdr360.mkv" 'max_cambi = 20\n' 'scale = 180\n'
@@ -134,6 +134,16 @@ case_scaled_cambi() {
     assert_log_contains ", CAMBI "
 }
 spawn case_scaled_cambi
+
+# a picture too small for CAMBI is encoded by JOD alone
+case_small_cambi() {
+    search small_cambi "$WORKDIR/sdr.mkv" 'max_cambi = 20\nmax_cambi_diff = 5\n' 'scale = 90\n'
+    assert_log_contains "160x90 is too small for CAMBI, so max_cambi and max_cambi_diff are left out"
+    assert_log_contains "chunk 00001 target crf"
+    assert_log_not_contains ", CAMBI "
+    assert_log_not_contains "CAMBI at most"
+}
+spawn case_small_cambi
 
 # a mirrored encode is held against the mirrored picture
 case_mirrored() {

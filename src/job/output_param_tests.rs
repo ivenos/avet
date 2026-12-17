@@ -679,6 +679,80 @@ fn a_run_of_repeats_pushes_on_only_as_far_as_it_has_to() {
     );
 }
 
+/// Frame times in whole milliseconds, as Matroska stores them, from fields per frame at 60000/1001 fields.
+fn shown_for(fields: impl IntoIterator<Item = u32>) -> Vec<f64> {
+    let mut t = 0;
+    let mut ts = Vec::new();
+    for f in fields {
+        ts.push((t as f64 * 1001.0 / 60.0).round());
+        t += f;
+    }
+    ts
+}
+
+fn pulldown(frames: usize) -> impl Iterator<Item = u32> {
+    [3, 2].into_iter().cycle().take(frames)
+}
+
+#[test]
+fn soft_telecine_film_plays_at_23_976_fps() {
+    let ts = shown_for(pulldown(240));
+    let runs = pulldown_runs(&ts);
+    assert_eq!(runs, [(0, 238)]);
+    assert_eq!(film_rate(&ts, &runs), Some((24000, 1001)));
+
+    let at_60: Vec<f64> = shown_for(pulldown(240))
+        .iter()
+        .map(|t| t * 1000.0 / 1001.0)
+        .collect();
+    assert_eq!(film_rate(&at_60, &pulldown_runs(&at_60)), Some((24, 1)));
+}
+
+#[test]
+fn film_between_video_gets_even_times_and_the_video_keeps_its_own() {
+    let ts = shown_for([2; 30].into_iter().chain(pulldown(101)).chain([2; 60]));
+    let runs = pulldown_runs(&ts);
+    assert_eq!(runs, [(30, 130)]);
+    assert_eq!(film_rate(&ts, &runs), None);
+
+    let mut even = ts.clone();
+    even_out(&mut even, &runs);
+    assert_eq!(even[..=30], ts[..=30]);
+    assert_eq!(even[131..], ts[131..]);
+    let film = (ts[131] - ts[30]) / 101.0;
+    assert!((film - 1001.0 / 24.0).abs() < 0.2, "{film}");
+    assert!(
+        even[30..=131]
+            .windows(2)
+            .all(|w| (w[1] - w[0] - film).abs() < 1e-9)
+    );
+}
+
+#[test]
+fn a_run_starts_and_ends_on_three_fields_and_needs_eight_frames() {
+    let ts = shown_for(
+        [2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 2]
+            .into_iter()
+            .chain([2; 10])
+            .chain([3, 2, 3, 2, 3, 2])
+            .chain([2; 10]),
+    );
+    assert_eq!(pulldown_runs(&ts), [(1, 9)]);
+}
+
+#[test]
+fn steady_and_variable_rates_without_the_pattern_are_no_pulldown() {
+    let ntsc: Vec<f64> = (0..500)
+        .map(|i| (i as f64 * 1001.0 / 24.0).round())
+        .collect();
+    let field_rate = shown_for([2; 500]);
+    let doubled = shown_for([1; 100].into_iter().chain([2; 100]));
+    let dropped = shown_for([2; 50].into_iter().chain([4]).chain([2; 50]));
+    for ts in [ntsc, field_rate, doubled, dropped] {
+        assert!(pulldown_runs(&ts).is_empty());
+    }
+}
+
 #[test]
 fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_cropping() {
     let (_, _, vf) = compute_output_params(

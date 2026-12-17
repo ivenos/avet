@@ -60,6 +60,17 @@ pub struct AvetConfig {
     pub keep_temp: bool,
     #[serde(default)]
     pub provenance: bool,
+    #[serde(default)]
+    pub strip: Vec<Strip>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum Strip {
+    Title,
+    Tags,
+    Attachments,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]

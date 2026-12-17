@@ -28,6 +28,8 @@ pub struct EncodeOptions {
     /// Crop in source space, applied in the Y4M pipe before scaling.
     pub crop: Option<Crop>,
     pub deinterlace: Option<crate::interlace::FieldOrder>,
+    /// First and last frame of each soft telecine run: MPEG-2 repeats fields of progressive frames only.
+    pub film_frames: Vec<(u64, u64)>,
     pub mirror: Option<Mirror>,
     pub chroma_loc: Option<&'static str>,
     /// FPS from ffprobe; FFMS2 reports 0/0 for some exotic containers (e.g. DV) which breaks IVF timestamps.
@@ -63,7 +65,7 @@ pub fn encode_chunk(
 
     let mut hdr_metadata = Vec::new();
     let capture = opts.dynamic_hdr.any().then_some(&mut hdr_metadata);
-    let filters = filter_chain(opts, &vs.info.pixel_format);
+    let filters = filter_chain(opts, &vs.info.pixel_format, scene);
     if filters.is_empty() {
         encode_direct(
             &encoder_bin,
@@ -173,7 +175,7 @@ fn keep_source(vs: VideoSource, opts: &EncodeOptions, reader: usize) {
     }
 }
 
-fn filter_chain(opts: &EncodeOptions, format: &PixelFormat) -> Vec<String> {
+fn filter_chain(opts: &EncodeOptions, format: &PixelFormat, scene: &SceneEntry) -> Vec<String> {
     let full_chroma = opts
         .mirror
         .zip(opts.chroma_loc)
@@ -200,7 +202,8 @@ fn filter_chain(opts: &EncodeOptions, format: &PixelFormat) -> Vec<String> {
     });
     let to_420 = subsample.then(|| format!("format={}", pix_fmt(PixelSubsampling::Yuv420)));
     [
-        opts.deinterlace.map(|d| d.filter().to_string()),
+        opts.deinterlace
+            .map(|d| d.filter_keeping(&frames_in_chunk(&opts.film_frames, scene))),
         to_444,
         opts.mirror.map(|m| m.filter().to_string()),
         resample,
@@ -209,6 +212,15 @@ fn filter_chain(opts: &EncodeOptions, format: &PixelFormat) -> Vec<String> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn frames_in_chunk(ranges: &[(u64, u64)], scene: &SceneEntry) -> Vec<(u64, u64)> {
+    ranges
+        .iter()
+        .map(|&(first, last)| (first.max(scene.start_frame), last.min(scene.end_frame)))
+        .filter(|(first, last)| first <= last)
+        .map(|(first, last)| (first - scene.start_frame, last - scene.start_frame))
+        .collect()
 }
 
 /// The encoder's input for a chunk as a lossless file that carries the tags of the encode.
@@ -222,7 +234,7 @@ pub fn write_reference(
 ) -> Result<()> {
     let mut vs = take_source(source_file, index_file, opts, REFERENCE_READER)?;
     let encoder_args = merged_encoder_args(config, opts);
-    let mut filters = filter_chain(opts, &vs.info.pixel_format);
+    let mut filters = filter_chain(opts, &vs.info.pixel_format, scene);
     filters.push(reference_tags(&encoder_args));
     let range = if arg_value(&encoder_args, "--color-range") == Some("1") {
         "pc"

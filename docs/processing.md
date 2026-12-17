@@ -2,10 +2,13 @@
 
 - Only the first video track is encoded, as 4:2:0 at 8 or 10 bits. An odd frame size loses its last column or row.
 - Interlaced video is deinterlaced with [bwdif](https://ffmpeg.org/ffmpeg-filters.html#bwdif) at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and [ffmpeg](https://ffmpeg.org)'s idet finds its frames combed.
+- A video with soft telecine throughout is encoded at the film's 23.976 or 24 frames per second.
+- Where soft telecine covers only parts of a video, its film frames get even timestamps and aren't deinterlaced.
 - Aspect ratio, rotation and mirroring, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
 - A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker.
 - From a transport stream with several programs, only the video, sound and subtitles of the first video's program are kept.
 - A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
+- A bitmap subtitle still on screen at the first picture starts there. Earlier bitmap subtitles are dropped.
 - A folder without `encode.toml` is skipped, with a warning if it holds videos. A video directly in `input/` is skipped with a warning.
 - An `encode.toml` in a folder inside a profile is ignored with a warning.
 - Files and folders inside a profile whose name starts with a dot are skipped.

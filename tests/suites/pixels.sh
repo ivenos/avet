@@ -105,6 +105,22 @@ case_flagged() {
 }
 spawn case_flagged
 
+# film frames 90 to 212 with soft telecine between interlaced video: left as they are, in even steps
+case_hybrid() {
+    encode hybrid pattern_hybrid.mkv
+    assert_log_contains "soft telecine in parts of the video"
+    assert_log_contains "interlaced, top field first"
+    assert_frames_match "$O/test.mkv" "$SRC" "bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,91,213))'"
+    steps=$(frame_times "$O/test.mkv" | awk '
+        NR > 1 {
+            k = NR - 2; d = $1 - p
+            if (k >= 90 && k <= 212 ? d < 41 || d > 42.6 : d < 32.8 || d > 34.2) { printf "frame %d lasts %.1f ms", k, d; exit }
+        }
+        { p = $1 }')
+    [ -z "$steps" ] || fail "hybrid: $steps"
+}
+spawn case_hybrid
+
 case_interlaced_dv() {
     encode interlaced_dv pattern_dv.avi
     assert_log_contains "interlaced, bottom field first"

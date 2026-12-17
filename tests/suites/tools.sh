@@ -36,6 +36,13 @@ tool ffmpeg -nostdin -hide_banner -i "$W/src.mkv" -map 0:v:0 -vf idet -f null - 
 tool ffmpeg -nostdin -hide_banner -i "$W/src.mkv" -map 0:v:0 -vf cropdetect=0.094:2:0 -f null - 2>&1 |
     grep -qE ' crop=320:240:0:0$' || fail "ffmpeg cropdetect: no 'crop=W:H:X:Y' at the end of a line"
 
+# ffmpeg bwdif: enable decides at the frame it takes in, while it puts out the one before
+untouched=$(tool ffmpeg -nostdin -hide_banner -loglevel error -f yuv4mpegpipe -i "$W/src.y4m" -f yuv4mpegpipe -i "$W/src.y4m" \
+    -lavfi "[0:v]bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,4,6))',settb=1,setpts=N[a];[1:v]settb=1,setpts=N[b];[a][b]psnr=stats_file=-" \
+    -fps_mode passthrough -f null - | awk '/psnr_y:inf/ { split($1, n, ":"); printf "%d ", n[2] - 1 }')
+[ "$untouched" = "3 4 5 " ] ||
+    fail "ffmpeg bwdif: enable='not(between(n,4,6))' left the frames '$untouched' alone, expected 3 4 5"
+
 # ffmpeg: the flag columns of -codecs and -encoders, which avet reads by position
 codecs=$(tool ffmpeg -hide_banner -codecs)
 encoders=$(tool ffmpeg -hide_banner -encoders)
