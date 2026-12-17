@@ -27,10 +27,10 @@ services:
 ## Commands
 
 ```bash
-docker compose logs -f avet                                                   # follows the log
-docker compose exec avet status                                               # shows the status view
-docker compose run --rm avet retitle --profile /input/movies /output          # lists the new titles
-docker compose run --rm avet retitle --profile /input/movies --apply /output  # writes them
+docker compose logs -f avet                                                                         # follows the log
+docker compose exec avet status                                                                     # shows the status view
+docker compose run --rm avet retitle --profile /input/movies "/output/The Movie (2021).mkv"          # lists the new titles
+docker compose run --rm avet retitle --profile /input/movies --apply "/output/The Movie (2021).mkv"  # writes them
 ```
 
 - `status` works with `docker compose exec`, not with `docker compose run`.

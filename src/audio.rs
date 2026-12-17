@@ -2293,11 +2293,24 @@ pub fn mux_final(
 
     // video.ivf has none; in copy mode the source has its own and track 0 may be audio.
     let encoded = video_path.extension().is_some_and(|e| e == "ivf");
-    let source_video = if encoded {
+    let mut source_video = if encoded {
         probe_dispositions(source_file, "v:0", sources.probe, &sources.stem)?
     } else {
         Vec::new()
     };
+    let first_audio = without_default_flags(source_file)
+        .then(|| {
+            for video in &mut source_video {
+                video.disposition.default = 1;
+            }
+            sources
+                .extracted_audio
+                .iter()
+                .chain(sources.source_audio.iter().map(|(index, _)| index))
+                .min()
+                .copied()
+        })
+        .flatten();
 
     let mut cmd = crate::ext::mkvmerge();
     cmd.args(mkvmerge_probe_range(source_file, sources.probe))
@@ -2362,6 +2375,13 @@ pub fn mux_final(
             "--no-track-tags",
         ]);
         let shift = extraction_shift_ms(source_file, tracks_path, sources)?;
+        if let Some(tid) = sources
+            .extracted_audio
+            .iter()
+            .position(|&index| Some(index) == first_audio)
+        {
+            cmd.args(["--default-track-flag".to_string(), format!("{tid}:yes")]);
+        }
         for (tid, lang) in tracks_languages.iter().enumerate() {
             if let Some(lang) = lang {
                 cmd.arg("--language").arg(format!("{tid}:{lang}"));
@@ -2381,11 +2401,16 @@ pub fn mux_final(
         (&sources.source_audio, "a"),
         (&sources.source_subtitles, "s"),
     ] {
-        let dispositions = if tracks.is_empty() {
+        let mut dispositions = if tracks.is_empty() {
             Vec::new()
         } else {
             probe_dispositions(source_file, spec, sources.probe, &sources.stem)?
         };
+        if let (Some(first), "a") = (first_audio, spec)
+            && let Some(stream) = dispositions.get_mut(first)
+        {
+            stream.disposition.default = 1;
+        }
         for (index, id) in tracks {
             if let Some(stream) = dispositions.get(*index) {
                 cmd.args(stream.disposition.to_mkvmerge_flags(*id as usize));
@@ -2404,6 +2429,24 @@ pub fn mux_final(
     }
     cmd.args(&sources.source_options);
     cmd.arg(source_file);
+
+    if let Some(captions) = &sources.captions {
+        cmd.args([
+            "--language",
+            "0:und",
+            "--default-track-flag",
+            "0:no",
+            "--hearing-impaired-flag",
+            "0:yes",
+        ]);
+        if captions.sync_ms != 0 {
+            cmd.arg("--sync").arg(format!("0:{}", captions.sync_ms));
+        }
+        if let Some(name) = &captions.title {
+            cmd.args(track_name(0, name));
+        }
+        cmd.arg(&captions.path);
+    }
 
     let out = crate::ext::mkvmerge_output(
         &mut cmd,
@@ -2430,6 +2473,7 @@ pub struct Sources {
     pub video_options: Vec<OsString>,
     pub tracks_options: Vec<OsString>,
     pub source_options: Vec<OsString>,
+    pub captions: Option<crate::subtitle::Captions>,
     probe: &'static [&'static str],
     stem: String,
 }
@@ -2474,6 +2518,7 @@ impl Sources {
             video_options: Vec::new(),
             tracks_options,
             source_options,
+            captions: None,
             probe: plan.probe,
             stem: plan.stem.clone(),
         }
@@ -2618,6 +2663,32 @@ fn track_order(videos: &[u64], sources: &Sources, source_file: u32) -> Vec<(u32,
             &sources.source_subtitles,
         ))
         .collect()
+}
+
+/// These containers have no default flag, where mkvmerge and ffmpeg's `infer` mode mark the first track of a kind.
+fn without_default_flags(source: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        format: Format,
+    }
+    #[derive(Deserialize, Default)]
+    struct Format {
+        #[serde(default)]
+        format_name: String,
+    }
+    crate::ext::ffprobe_json::<Probe>(
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            "format=format_name",
+            "-of",
+            "json",
+        ],
+        source,
+    )
+    .is_ok_and(|p| matches!(p.format.format_name.as_str(), "mpegts" | "avi" | "flv"))
 }
 
 /// ffmpeg starts an MPEG-TS extraction at the first packet it keeps, the video at the container start.

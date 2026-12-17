@@ -40,7 +40,7 @@ fn the_done_line_gives_both_sizes_the_share_and_the_time() {
     let details = ["encoded at 14.3 fps".to_string()];
     assert_eq!(
         done_summary(4_521_000_000, 1_210_000_000, 11_532, &details),
-        "4.21 GB to 1.13 GB (27% of the source) in 3h12m, encoded at 14.3 fps"
+        "4.52 GB to 1.21 GB (27% of the source) in 3h12m, encoded at 14.3 fps"
     );
     assert_eq!(
         done_summary(150_000, 420_000, 7, &[]),
@@ -93,7 +93,6 @@ fn crop_is_normalized_before_anything_downstream_sees_it() {
         Some("crop=1920:801:0:141"),
         None,
         None,
-        PixelSubsampling::Yuv420,
         "t",
     );
     let crop = crop.expect("crop should survive normalization");
@@ -233,30 +232,25 @@ fn a_source_without_an_average_frame_rate_takes_r_frame_rate() {
 }
 
 #[test]
-fn aspect_and_rotation_become_mkvmerge_options() {
+fn the_aspect_ratio_becomes_an_mkvmerge_option() {
     let anamorphic = source_video(
         r#"{"streams": [{"avg_frame_rate": "25/1", "sample_aspect_ratio": "64:45"}]}"#,
     );
     assert_eq!(
-        anamorphic.display_args(720, 576, 0),
+        anamorphic.display_args(720, 576),
         ["--display-dimensions", "0:1024x576"]
     );
     assert_eq!(
-        anamorphic.display_args(360, 288, 0),
+        anamorphic.display_args(360, 288),
         ["--display-dimensions", "0:512x288"]
     );
 
     let square =
         source_video(r#"{"streams": [{"avg_frame_rate": "25/1", "sample_aspect_ratio": "1:1"}]}"#);
-    assert!(square.display_args(1920, 1080, 0).is_empty());
+    assert!(square.display_args(1920, 1080).is_empty());
     let unknown =
         source_video(r#"{"streams": [{"avg_frame_rate": "25/1", "sample_aspect_ratio": "0:1"}]}"#);
-    assert!(unknown.display_args(1920, 1080, 0).is_empty());
-
-    assert_eq!(
-        square.display_args(640, 360, -90),
-        ["--projection-pose-roll", "0:-90"]
-    );
+    assert!(unknown.display_args(1920, 1080).is_empty());
 }
 
 #[test]
@@ -345,32 +339,22 @@ fn an_untagged_hd_source_brought_below_651_lines_is_tagged_as_bt709() {
         "--matrix-coefficients",
         "1",
     ];
-    assert_eq!(untagged_hd_colors(&[], false, 720, 536), all);
-    assert_eq!(untagged_hd_colors(&[], false, 1080, 480), all);
-    assert!(untagged_hd_colors(&[], false, 1080, 800).is_empty());
-    assert!(untagged_hd_colors(&[], false, 576, 432).is_empty());
-    assert_eq!(untagged_hd_colors(&[], false, 651, 650), all);
-    assert!(untagged_hd_colors(&[], false, 650, 480).is_empty());
-    assert!(untagged_hd_colors(&[], false, 1080, 651).is_empty());
-    assert!(untagged_hd_colors(&[], true, 1080, 480).is_empty());
+    assert_eq!(untagged_hd_colors(&[], 720, 536), all);
+    assert_eq!(untagged_hd_colors(&[], 1080, 480), all);
+    assert!(untagged_hd_colors(&[], 1080, 800).is_empty());
+    assert!(untagged_hd_colors(&[], 576, 432).is_empty());
+    assert_eq!(untagged_hd_colors(&[], 651, 650), all);
+    assert!(untagged_hd_colors(&[], 650, 480).is_empty());
+    assert!(untagged_hd_colors(&[], 1080, 651).is_empty());
     let matrix = ["--matrix-coefficients".to_string(), "5".to_string()];
-    assert!(untagged_hd_colors(&matrix, false, 1080, 480).is_empty());
+    assert!(untagged_hd_colors(&matrix, 1080, 480).is_empty());
     let primaries = ["--color-primaries".to_string(), "9".to_string()];
-    assert_eq!(untagged_hd_colors(&primaries, false, 1080, 480), all[2..]);
+    assert_eq!(untagged_hd_colors(&primaries, 1080, 480), all[2..]);
 }
 
 #[test]
 fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
-    let (scale, crop, vf) = compute_output_params(
-        321,
-        181,
-        None,
-        None,
-        None,
-        None,
-        PixelSubsampling::Yuv420,
-        "t",
-    );
+    let (scale, crop, vf) = compute_output_params(321, 181, None, None, None, None, "t");
     assert_eq!(
         crop,
         Some(Crop {
@@ -384,17 +368,7 @@ fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
     assert_eq!(scale, None);
 
     assert_eq!(
-        compute_output_params(
-            320,
-            180,
-            None,
-            None,
-            None,
-            None,
-            PixelSubsampling::Yuv420,
-            "t"
-        )
-        .1,
+        compute_output_params(320, 180, None, None, None, None, "t").1,
         None
     );
 }
@@ -408,7 +382,6 @@ fn crop_larger_than_the_source_is_dropped() {
         Some("crop=1920:800:0:140"),
         None,
         None,
-        PixelSubsampling::Yuv420,
         "t",
     );
     assert_eq!(crop, None);
@@ -424,7 +397,6 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
         Some("crop=1920:800:0:140"),
         Some(540),
         None,
-        PixelSubsampling::Yuv420,
         "t",
     );
     assert_eq!(crop.map(|c| (c.w, c.h)), Some((1920, 800)));
@@ -442,7 +414,6 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
         Some("crop=704:576:8:0"),
         Some(288),
         tff,
-        PixelSubsampling::Yuv420,
         "t",
     );
     assert_eq!(
@@ -464,7 +435,6 @@ fn an_interlaced_crop_starts_on_the_next_whole_pair_of_chroma_rows_inside_it() {
             Some(&format!("crop=720:{h}:0:{y}")),
             None,
             deinterlace,
-            PixelSubsampling::Yuv420,
             "t",
         )
         .1
@@ -474,26 +444,6 @@ fn an_interlaced_crop_starts_on_the_next_whole_pair_of_chroma_rows_inside_it() {
     assert_eq!(crop(72, 432, tff), Some((72, 432)));
     assert_eq!(crop(70, 436, None), Some((70, 436)));
     assert_eq!(crop(2, 572, tff), Some((4, 570)));
-}
-
-#[test]
-fn an_interlaced_crop_without_vertically_subsampled_chroma_keeps_its_rows() {
-    let tff = Some(crate::interlace::FieldOrder::Tff);
-    for subsampling in [PixelSubsampling::Yuv422, PixelSubsampling::Yuv444] {
-        let crop = compute_output_params(
-            320,
-            240,
-            None,
-            Some("crop=320:204:0:18"),
-            None,
-            tff,
-            subsampling,
-            "t",
-        )
-        .1
-        .map(|c| (c.y, c.h));
-        assert_eq!(crop, Some((18, 204)), "{subsampling:?}");
-    }
 }
 
 #[test]
@@ -531,16 +481,7 @@ fn leading_frames_stay_out_of_the_first_chunk_and_every_cut_moves() {
 
 #[test]
 fn scale_above_the_source_height_is_not_an_upscale() {
-    let (scale, _, vf) = compute_output_params(
-        1280,
-        720,
-        None,
-        None,
-        Some(1080),
-        None,
-        PixelSubsampling::Yuv420,
-        "t",
-    );
+    let (scale, _, vf) = compute_output_params(1280, 720, None, None, Some(1080), None, "t");
     assert_eq!(scale, None);
     assert_eq!(vf, None);
 }
@@ -755,15 +696,7 @@ fn steady_and_variable_rates_without_the_pattern_are_no_pulldown() {
 
 #[test]
 fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_cropping() {
-    let (_, _, vf) = compute_output_params(
-        640,
-        360,
-        None,
-        Some("crop=640:272:0:44"),
-        None,
-        None,
-        PixelSubsampling::Yuv420,
-        "t",
-    );
+    let (_, _, vf) =
+        compute_output_params(640, 360, None, Some("crop=640:272:0:44"), None, None, "t");
     assert_eq!(vf.as_deref(), Some("scale=640:360,crop=640:272:0:44"));
 }

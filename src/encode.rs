@@ -7,9 +7,7 @@ use std::process::{ExitStatus, Stdio};
 
 use crate::config::{Config, Encoder};
 use crate::ext::external_bin;
-use crate::ffms2::{
-    Crop, FrameHdrMetadata, Mirror, OpenOpts, PixelFormat, PixelSubsampling, VideoSource,
-};
+use crate::ffms2::{Crop, FrameHdrMetadata, OpenOpts, VideoSource};
 use crate::hdr::{DynamicHdr, Geometry};
 use crate::resume::SceneEntry;
 
@@ -30,7 +28,6 @@ pub struct EncodeOptions {
     pub deinterlace: Option<crate::interlace::FieldOrder>,
     /// First and last frame of each soft telecine run: MPEG-2 repeats fields of progressive frames only.
     pub film_frames: Vec<(u64, u64)>,
-    pub mirror: Option<Mirror>,
     pub chroma_loc: Option<&'static str>,
     /// FPS from ffprobe; FFMS2 reports 0/0 for some exotic containers (e.g. DV) which breaks IVF timestamps.
     pub fps_num: u32,
@@ -65,7 +62,7 @@ pub fn encode_chunk(
 
     let mut hdr_metadata = Vec::new();
     let capture = opts.dynamic_hdr.any().then_some(&mut hdr_metadata);
-    let filters = filter_chain(opts, &vs.info.pixel_format, scene);
+    let filters = filter_chain(opts, scene);
     if filters.is_empty() {
         encode_direct(
             &encoder_bin,
@@ -96,7 +93,6 @@ pub fn encode_chunk(
             height: vs.info.height,
             crop: opts.crop,
             scale: opts.scale,
-            mirror: opts.mirror,
         };
         if let Some(table) = &opts.hdr10plus_frames {
             let from = scene.start_frame as usize;
@@ -142,7 +138,6 @@ fn encoder_invocation(
 fn open_source(source_file: &Path, index_file: &Path, opts: &EncodeOptions) -> Result<VideoSource> {
     let open_opts = OpenOpts {
         target_bit_depth: opts.target_bit_depth,
-        keep_subsampling: opts.deinterlace.is_some(),
     };
     let mut vs = if opts.linear_decode {
         VideoSource::open_linear(source_file, index_file, open_opts)
@@ -175,39 +170,16 @@ fn keep_source(vs: VideoSource, opts: &EncodeOptions, reader: usize) {
     }
 }
 
-fn filter_chain(opts: &EncodeOptions, format: &PixelFormat, scene: &SceneEntry) -> Vec<String> {
-    let full_chroma = opts
-        .mirror
-        .zip(opts.chroma_loc)
-        .filter(|(m, loc)| m.moves_chroma(loc, format.subsampling))
-        .map(|(_, loc)| loc);
-    let subsample = full_chroma.is_some() || format.subsampling != PixelSubsampling::Yuv420;
+fn filter_chain(opts: &EncodeOptions, scene: &SceneEntry) -> Vec<String> {
     // Left to its default, swscale shifts left and center sited chroma alike.
     let siting = opts.chroma_loc.map_or_else(String::new, |loc| {
         format!(":in_chroma_loc={loc}:out_chroma_loc={loc}")
     });
-    let resample = match opts.scale {
-        Some((w, h)) => Some(format!("scale={w}:{h}:flags=lanczos{siting}")),
-        None => subsample.then(|| format!("scale=iw:ih{siting}")),
-    };
-    let pix_fmt = |sub| {
-        crate::ffms2::pixfmt_name(sub, if format.bit_depth > 8 { 10 } else { 8 })
-            .expect("8 and 10 bits are named")
-    };
-    let to_444 = full_chroma.map(|loc| {
-        format!(
-            "scale=iw:ih:in_chroma_loc={loc},format={}",
-            pix_fmt(PixelSubsampling::Yuv444)
-        )
-    });
-    let to_420 = subsample.then(|| format!("format={}", pix_fmt(PixelSubsampling::Yuv420)));
     [
         opts.deinterlace
             .map(|d| d.filter_keeping(&frames_in_chunk(&opts.film_frames, scene))),
-        to_444,
-        opts.mirror.map(|m| m.filter().to_string()),
-        resample,
-        to_420,
+        opts.scale
+            .map(|(w, h)| format!("scale={w}:{h}:flags=lanczos{siting}")),
     ]
     .into_iter()
     .flatten()
@@ -234,7 +206,7 @@ pub fn write_reference(
 ) -> Result<()> {
     let mut vs = take_source(source_file, index_file, opts, REFERENCE_READER)?;
     let encoder_args = merged_encoder_args(config, opts);
-    let mut filters = filter_chain(opts, &vs.info.pixel_format, scene);
+    let mut filters = filter_chain(opts, scene);
     filters.push(reference_tags(&encoder_args));
     let range = if arg_value(&encoder_args, "--color-range") == Some("1") {
         "pc"

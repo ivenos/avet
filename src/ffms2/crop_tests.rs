@@ -62,22 +62,20 @@ fn to_filter_round_trips() {
 
 #[test]
 fn chroma_planes_match_what_a_y4m_reader_expects() {
-    use super::{PixelSubsampling, VideoSource};
+    use super::VideoSource;
 
     // 853x480 4:2:0 needs 427x240 chroma; 426 columns puts every frame 480 bytes short.
-    let geom = |ss, w, h| {
-        let (cw, ch, _, _) = VideoSource::chroma_geometry(ss, w, h, 0, 0);
+    let geom = |w, h| {
+        let (cw, ch, _, _) = VideoSource::chroma_geometry(w, h, 0, 0);
         (cw, ch)
     };
-    assert_eq!(geom(PixelSubsampling::Yuv420, 853, 480), (427, 240));
-    assert_eq!(geom(PixelSubsampling::Yuv420, 1920, 1080), (960, 540));
-    assert_eq!(geom(PixelSubsampling::Yuv420, 640, 361), (320, 181));
-    assert_eq!(geom(PixelSubsampling::Yuv422, 853, 480), (427, 480));
-    assert_eq!(geom(PixelSubsampling::Yuv444, 853, 481), (853, 481));
+    assert_eq!(geom(853, 480), (427, 240));
+    assert_eq!(geom(1920, 1080), (960, 540));
+    assert_eq!(geom(640, 361), (320, 181));
 
     // An even crop keeps the chroma offset exact, which is why odd edges are rejected.
     assert_eq!(
-        VideoSource::chroma_geometry(PixelSubsampling::Yuv420, 640, 360, 20, 60),
+        VideoSource::chroma_geometry(640, 360, 20, 60),
         (320, 180, 10, 30)
     );
 }

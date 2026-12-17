@@ -112,6 +112,7 @@ fn tracks_mkvmerge_takes_from_the_source_keep_their_place() {
         video_options: vec![],
         tracks_options: vec![],
         source_options: vec![],
+        captions: None,
         probe: &[],
         stem: String::new(),
     };
@@ -128,6 +129,7 @@ fn tracks_mkvmerge_takes_from_the_source_keep_their_place() {
         video_options: vec![],
         tracks_options: vec![],
         source_options: vec![],
+        captions: None,
         probe: &[],
         stem: String::new(),
     };

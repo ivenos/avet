@@ -65,10 +65,6 @@ fn fingerprint_changes_with_profile() {
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 
     let mut o = opts();
-    o.mirror = Some(crate::ffms2::Mirror::Horizontal);
-    assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
-
-    let mut o = opts();
     o.linear_decode = true;
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 

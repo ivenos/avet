@@ -1,33 +1,21 @@
 use super::*;
 
 #[test]
-fn the_conversions_are_named_by_what_reaches_the_encoder() {
-    use PixelSubsampling::*;
-    let decoded = |bit_depth, subsampling| PixelFormat {
+fn the_conversion_is_named_by_what_reaches_the_encoder() {
+    let decoded = |bit_depth| PixelFormat {
         pix_fmt: 0,
         bit_depth,
-        subsampling,
     };
     assert_eq!(
-        conversion_notes(&decoded(12, Yuv422), None),
-        [
-            "bit-depth conversion: 12-bit to 10-bit",
-            "chroma conversion: Yuv422 to Yuv420"
-        ]
+        conversion_note(&decoded(8), Some(10)).as_deref(),
+        Some("bit-depth conversion: 8-bit to 10-bit")
     );
     assert_eq!(
-        conversion_notes(&decoded(8, Yuv420), Some(10)),
-        ["bit-depth conversion: 8-bit to 10-bit"]
+        conversion_note(&decoded(10), Some(8)).as_deref(),
+        Some("bit-depth conversion: 10-bit to 8-bit")
     );
-    assert_eq!(
-        conversion_notes(&decoded(10, Yuv444), Some(8)),
-        [
-            "bit-depth conversion: 10-bit to 8-bit",
-            "chroma conversion: Yuv444 to Yuv420"
-        ]
-    );
-    assert!(conversion_notes(&decoded(8, Yuv420), None).is_empty());
-    assert!(conversion_notes(&decoded(10, Yuv420), Some(10)).is_empty());
+    assert_eq!(conversion_note(&decoded(8), None), None);
+    assert_eq!(conversion_note(&decoded(10), Some(10)), None);
 }
 
 #[test]
@@ -43,72 +31,53 @@ fn the_frame_struct_is_laid_out_like_ffms_h() {
 }
 
 #[test]
-fn a_format_the_y4m_writer_cannot_take_is_converted_at_its_own_depth_with_no_row_resampled() {
-    use PixelSubsampling::*;
+fn a_format_other_than_plain_420_is_converted_to_it_at_8_or_10_bits() {
     FFMS_INIT.call_once(|| unsafe { FFMS_Init(0, 0) });
     // Passed through, FFMS2 skips swscale and the Y4M header describes the wrong layout.
-    for (name, target, depth, subsampling) in [
-        ("nv12", "yuv420p", 8, Yuv420),
-        ("nv21", "yuv420p", 8, Yuv420),
-        ("yuv410p", "yuv420p", 8, Yuv420),
-        ("gray", "yuv420p", 8, Yuv420),
-        ("gray16le", "yuv420p10le", 10, Yuv420),
-        ("pal8", "yuv420p", 8, Yuv420),
-        ("yuva420p", "yuv420p", 8, Yuv420),
-        ("yuv420p9le", "yuv420p10le", 10, Yuv420),
-        ("yuv411p", "yuv422p", 8, Yuv422),
-        ("yuyv422", "yuv422p", 8, Yuv422),
-        ("uyvy422", "yuv422p", 8, Yuv422),
-        ("yvyu422", "yuv422p", 8, Yuv422),
-        ("nv16", "yuv422p", 8, Yuv422),
-        ("y210le", "yuv422p10le", 10, Yuv422),
-        ("yuv422p10be", "yuv422p10le", 10, Yuv422),
-        ("yuv440p", "yuv444p", 8, Yuv444),
-        ("yuvj440p", "yuv444p", 8, Yuv444),
-        ("gbrp", "yuv444p", 8, Yuv444),
-        ("rgb24", "yuv444p", 8, Yuv444),
-        ("bgr24", "yuv444p", 8, Yuv444),
-        ("gbrp10le", "yuv444p10le", 10, Yuv444),
-        ("bgr0", "yuv444p", 8, Yuv444),
-        ("rgba", "yuv444p", 8, Yuv444),
-        ("gbrap12le", "yuv444p10le", 10, Yuv444),
-        ("yuva444p10le", "yuv444p10le", 10, Yuv444),
+    for (name, depth) in [
+        ("nv12", 8),
+        ("nv21", 8),
+        ("yuv410p", 8),
+        ("gray", 8),
+        ("gray16le", 10),
+        ("pal8", 8),
+        ("yuva420p", 8),
+        ("yuv420p9le", 10),
+        ("yuv420p12le", 10),
+        ("yuv420p16le", 10),
+        ("yuv411p", 8),
+        ("yuyv422", 8),
+        ("y210le", 10),
+        ("yuv422p", 8),
+        ("yuvj422p", 8),
+        ("yuv422p10le", 10),
+        ("yuv422p10be", 10),
+        ("yuv440p", 8),
+        ("yuv444p", 8),
+        ("yuv444p12le", 10),
+        ("gbrp", 8),
+        ("rgb24", 8),
+        ("gbrp10le", 10),
+        ("rgba", 8),
+        ("yuva444p10le", 10),
     ] {
         let raw = get_pixel_format(name);
         assert!(raw >= 0, "{name} is unknown to this libavutil");
         let detected = detect_pixel_format(raw);
-        assert_ne!(
-            detected.pix_fmt, raw,
-            "{name} reaches the encoder unconverted"
-        );
-        assert_eq!(detected.pix_fmt, get_pixel_format(target), "{name}");
+        let target = if depth > 8 { "yuv420p10le" } else { "yuv420p" };
         assert_eq!(
-            (detected.bit_depth, detected.subsampling),
-            (depth, subsampling),
+            (detected.pix_fmt, detected.bit_depth),
+            (get_pixel_format(target), depth),
             "{name}"
         );
     }
 
-    for (known, depth, subsampling) in [
-        ("yuv420p", 8, Yuv420),
-        ("yuvj420p", 8, Yuv420),
-        ("yuv420p10le", 10, Yuv420),
-        ("yuv420p12le", 12, Yuv420),
-        ("yuv420p16le", 16, Yuv420),
-        ("yuv422p", 8, Yuv422),
-        ("yuvj422p", 8, Yuv422),
-        ("yuv422p10le", 10, Yuv422),
-        ("yuv422p12le", 12, Yuv422),
-        ("yuv444p", 8, Yuv444),
-        ("yuvj444p", 8, Yuv444),
-        ("yuv444p10le", 10, Yuv444),
-        ("yuv444p12le", 12, Yuv444),
-    ] {
+    for (known, depth) in [("yuv420p", 8), ("yuvj420p", 8), ("yuv420p10le", 10)] {
         let raw = get_pixel_format(known);
         let detected = detect_pixel_format(raw);
         assert_eq!(
-            (detected.pix_fmt, detected.bit_depth, detected.subsampling),
-            (raw, depth, subsampling),
+            (detected.pix_fmt, detected.bit_depth),
+            (raw, depth),
             "{known}"
         );
     }
@@ -149,12 +118,8 @@ fn output_of(pix_fmt: c_int, bit_depth: u32) -> VideoInfo {
         sar_num: 1,
         sar_den: 1,
         num_frames: 1,
-        pixel_format: PixelFormat {
-            pix_fmt,
-            bit_depth,
-            subsampling: PixelSubsampling::Yuv420,
-        },
-        orientation: Orientation::default(),
+        pixel_format: PixelFormat { pix_fmt, bit_depth },
+        rotated_or_mirrored: false,
     }
 }
 
@@ -312,30 +277,4 @@ fn full_width_chroma_and_what_is_not_yuv_are_read_off_the_format_itself() {
         assert_eq!(layout(name).log2_chroma_w == 0, full_width, "{name}");
     }
     assert_eq!(pixel_layout_of("no-such-format"), None);
-}
-
-#[test]
-fn the_display_matrix_is_a_mirror_of_the_pixels_and_a_counter_clockwise_roll() {
-    use Mirror::*;
-    let o = |mirror, roll| Orientation { mirror, roll };
-    for (flip, rotation, expected) in [
-        (0, 0, o(None, 0)),
-        (0, 90, o(None, -90)),
-        (0, 180, o(None, 180)),
-        (0, 270, o(None, 90)),
-        (1, 0, o(Some(Horizontal), 0)),
-        (1, 90, o(Some(Horizontal), -90)),
-        (1, 180, o(Some(Vertical), 0)),
-        (1, 270, o(Some(Horizontal), 90)),
-        (-1, 0, o(Some(Vertical), 0)),
-        (-1, 180, o(Some(Horizontal), 0)),
-        (0, -90, o(None, 90)),
-        (0, 360, o(None, 0)),
-    ] {
-        assert_eq!(
-            Orientation::from_ffms2(flip, rotation),
-            expected,
-            "flip {flip}, rotation {rotation}"
-        );
-    }
 }

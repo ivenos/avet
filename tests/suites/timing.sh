@@ -205,7 +205,7 @@ case_open_gop() {
     cp "$I/p/test.mkv" "$OPEN_GOP"
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 35\n[avet]\nkeep_temp = true\n' >"$I/p/encode.toml"
     TEST_SCENE_REPAIR=1 run_avet "$I" "$O" "$O/test.mkv" 180 || fail "open GOP cut: no output"
-    assert_log_contains "scene cuts move by"
+    assert_log_contains "do not decode on their own"
     shown=$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames \
         -of default=nw=1:nk=1 "$OPEN_GOP" | tr -d '\n')
     [ "$shown" -lt "$(packet_count "$OPEN_GOP")" ] || fail "open GOP cut: the source has no leading frames"
@@ -264,7 +264,7 @@ case_mid_gop() {
     cp "$I/p/test.ts" "$WORKDIR/204/source.ts"
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 35\n' >"$I/p/encode.toml"
     TEST_SCENE_REPAIR=1 run_avet "$I" "$O" "$O/test.mkv" 180 || fail "mid-GOP recording: no output"
-    assert_log_contains "scene cuts move by"
+    assert_log_contains "do not decode on their own"
     assert_av_sync "$O/test.mkv" "$WORKDIR/204/source.ts"
 }
 spawn case_mid_gop
@@ -363,7 +363,7 @@ case_cut_mpeg2() {
     cp "$I/p/test.mkv" "$WORKDIR/209/source.mkv"
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 35\n' >"$I/p/encode.toml"
     TEST_SCENE_REPAIR=1 run_avet "$I" "$O" "$O/test.mkv" 180 || fail "cut Matroska: no output"
-    assert_log_contains "scene cuts move by"
+    assert_log_contains "do not decode on their own"
     assert_video_frames "$O/test.mkv" "$shown"
     assert_av_sync "$O/test.mkv" "$WORKDIR/209/source.mkv"
 

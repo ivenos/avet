@@ -145,29 +145,6 @@ case_small_cambi() {
 }
 spawn case_small_cambi
 
-# a mirrored encode is held against the mirrored picture
-case_mirrored() {
-    $FF -display_hflip -i "$WORKDIR/sdr.mkv" -c copy "$WORKDIR/hflip.mkv"
-    search mirrored "$WORKDIR/hflip.mkv"
-    assert_log_contains "the display matrix mirrors the picture"
-    assert_log_not_contains "floor unreachable"
-    assert_frames_match "$O/test.mkv" "$SRC" null 20
-    JOD=$(printf '%s\n' "$RUN_LOGS" | grep -o 'lowest JOD [0-9.]*' | tail -n 1 | cut -d ' ' -f 3)
-    awk -v jod="${JOD:-0}" 'BEGIN { exit !(jod >= 8.5) }' || fail "mirrored: the finished chunk scored JOD '$JOD'"
-    [ -z "$(find "$O/.avet_test" -maxdepth 1 \( -name 'probe_*' -o -name 'cvvdp_*' -o -name 'cambi_*' -o -name 'reference_*' \))" ] || fail "mirrored: probe files were left behind"
-}
-spawn case_mirrored
-
-# a full-range picture stays full range in the reference
-case_full_range() {
-    search full_range "$FIXTURES_DIR/color_full8.mkv"
-    assert_log_contains "chunk 00001 starts near the end of the file"
-    assert_log_not_contains "two different pictures"
-    JOD=$(printf '%s\n' "$RUN_LOGS" | grep -o 'lowest JOD [0-9.]*' | tail -n 1 | cut -d ' ' -f 3)
-    awk -v jod="${JOD:-0}" 'BEGIN { exit !(jod >= 8.5) }' || fail "full_range: the finished chunk scored JOD '$JOD'"
-}
-spawn case_full_range
-
 # synthesized film grain stays out of the score: with it, crf 10 scores about JOD 9.1, without it 9.9
 $FF -f lavfi -i "testsrc2=size=320x180:rate=24,noise=alls=30:allf=t" -frames:v 24 -pix_fmt yuv420p -c:v ffv1 "$WORKDIR/grainy.mkv"
 case_film_grain() {
@@ -281,19 +258,6 @@ case_resume_deinterlaced() {
     assert_log_not_contains "already done, measuring it"
 }
 spawn case_resume_deinterlaced
-
-# RGB reaches the encoder as 4:2:0 YUV, which costs it the floor, and is still compared as the same picture
-case_rgb() {
-    $FF -f lavfi -i "testsrc2=size=320x180:rate=24" -frames:v 24 -c:v libx264rgb -qp 0 -preset ultrafast "$WORKDIR/rgb.mkv"
-    [ "$(stream_value "$WORKDIR/rgb.mkv" v:0 stream=pix_fmt)" = gbrp ] || fail "rgb: the source is not planar RGB"
-    search rgb "$WORKDIR/rgb.mkv"
-    assert_log_contains "chunk 00001 probe 1/3 crf"
-    assert_log_contains "floor unreachable"
-    assert_log_not_contains "two different pictures"
-    assert_log_not_contains "not measured"
-    grep -q '"measured"' "$O/.avet_test/tq.json" 2>/dev/null || fail "rgb: the finished chunk was not measured"
-}
-spawn case_rgb
 
 # an option the encoder refuses fails the job when the probes encode from the scaled reference
 case_refused() {

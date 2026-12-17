@@ -405,36 +405,26 @@ $FF -f lavfi -i "$(pattern 320x180 300 yuv420p)" -frames:v 300 \
 $FF -f lavfi -i "$(pattern 320x180 500 yuv420p)" -frames:v 250 \
     -c:v libx264 -qp 0 -preset ultrafast pattern_500fps.mkv
 
-echo "  pattern_interlaced_yuyv.mkv, pattern_interlaced_bgr0.mkv, pattern_dv.avi"
-FIELDS="geq=lum=128+60*sin(X/9+N*1.7)+50*cos(Y/7-N*1.1):cb=128+60*sin(X/40+Y/9+N*1.3):cr=128+60*cos(Y/7-X/70-N*1.1)"
-$FF -f lavfi -i "nullsrc=size=320x180:rate=50,$FIELDS,format=yuv422p" -frames:v 48 \
-    -vf "tinterlace=mode=interleave_top,setfield=tff,format=yuyv422" -c:v rawvideo pattern_interlaced_yuyv.mkv
-$FF -f lavfi -i "nullsrc=size=320x180:rate=50,$FIELDS,format=yuv444p" -frames:v 48 \
-    -vf "tinterlace=mode=interleave_top,setfield=tff,format=bgr0" -c:v ffv1 pattern_interlaced_bgr0.mkv
-$FF -f lavfi -i "nullsrc=size=720x480:rate=60000/1001,$FIELDS,format=yuv411p" -frames:v 48 \
-    -vf "tinterlace=mode=interleave_bottom,setfield=bff" -c:v dvvideo pattern_dv.avi
+echo "  pattern_dv.avi"
+$FF -f lavfi -i "$(pattern 720x480 30000/1001 yuv411p)" -frames:v 12 -c:v dvvideo pattern_dv.avi
 
 echo "  pattern_119.mkv"
 $FF -f lavfi -i "$(pattern 160x90 120000/1001 yuv420p)" -frames:v 1199 \
     -c:v libx264 -qp 0 -preset ultrafast pattern_119.mkv
 
-echo "  pattern_rot90.mp4, pattern_rot270.mp4, pattern_hflip.mp4, pattern_vflip.mp4, pattern_rot90_hflip.mp4"
+echo "  pattern_rot90.mp4, pattern_hflip.mp4"
 $FF -i pattern_av.mkv -map 0:v -c:v copy pattern_plain.mp4
 $FF -display_rotation 90 -i pattern_plain.mp4 -c copy pattern_rot90.mp4
-$FF -display_rotation 270 -i pattern_plain.mp4 -c copy pattern_rot270.mp4
 $FF -display_hflip -i pattern_plain.mp4 -c copy pattern_hflip.mp4
-$FF -display_vflip -i pattern_plain.mp4 -c copy pattern_vflip.mp4
-$FF -display_rotation 90 -display_hflip -i pattern_plain.mp4 -c copy pattern_rot90_hflip.mp4
 
 echo "  pattern_anamorphic.mkv"
 $FF -f lavfi -i "$(pattern 360x288 25 yuv420p),setsar=64/45" -frames:v 100 \
     -c:v libx264 -qp 0 -preset ultrafast pattern_anamorphic.mkv
 
 # Uneven bars, so a crop that is off by a line or mirrored shows.
-echo "  pattern_bars.mkv, pattern_bars_rot90.mp4"
+echo "  pattern_bars.mkv"
 $FF -f lavfi -i "nullsrc=size=640x276:rate=24,$PATTERN,format=yuv420p,pad=640:360:0:44:black" -frames:v 96 \
     -c:v libx264 -qp 0 -preset ultrafast pattern_bars.mkv
-$FF -display_rotation 90 -i pattern_bars.mkv -map 0:v -c:v copy pattern_bars_rot90.mp4
 
 echo "  pattern_pixcrop.mkv, pattern_pixcrop_odd.mkv"
 $FF -f lavfi -i "nullsrc=size=480x276:rate=24,$PATTERN,format=yuv420p,pad=640:276:72:0:black,pad=640:296:0:8:red" \
@@ -457,26 +447,26 @@ $FF -f lavfi -i "testsrc2=size=320x180:rate=5:duration=120" \
     -vf "drawbox=y=0:h=22:color=black:t=fill:enable='not(between(t,36,46))',drawbox=y=158:h=22:color=black:t=fill:enable='not(between(t,36,46))'" \
     -c:v libx264 -g 10 -preset ultrafast crop_imax.mkv
 
-echo "  pattern_odd.mkv, pattern_422.mkv, pattern_444.mkv, pattern_440.mkv"
+echo "  pattern_odd.mkv, pattern_422.mkv, pattern_444.mkv, pattern_12bit.mkv"
 $FF -f lavfi -i "$(pattern 321x181 24 yuv420p)" -frames:v 48 -c:v ffv1 pattern_odd.mkv
-$FF -f lavfi -i "$(pattern 320x180 24 yuv422p10le)" -frames:v 48 -c:v ffv1 pattern_422.mkv
-$FF -f lavfi -i "$(pattern 320x180 24 yuv444p)" -frames:v 48 -c:v ffv1 pattern_444.mkv
-$FF -f lavfi -i "$(pattern 320x180 24 yuv440p)" -frames:v 48 -c:v ffv1 pattern_440.mkv
+$FF -f lavfi -i "$(pattern 320x180 24 yuv422p10le)" -frames:v 24 -c:v ffv1 pattern_422.mkv
+$FF -f lavfi -i "$(pattern 320x180 24 yuv444p)" -frames:v 24 -c:v ffv1 pattern_444.mkv
+$FF -f lavfi -i "$(pattern 320x180 24 yuv420p12le)" -frames:v 24 -c:v ffv1 pattern_12bit.mkv
 
 echo "  pattern_rgb.mkv, pattern_gray.mkv"
 $FF -f lavfi -i "$(pattern 320x180 24 gbrp),setparams=range=pc:colorspace=gbr" -frames:v 48 -c:v ffv1 pattern_rgb.mkv
 $FF -f lavfi -i "$(pattern 320x180 24 gray),setparams=range=pc" -frames:v 48 -c:v ffv1 pattern_gray.mkv
 
 # White point and minimum luminance off a 4-decimal grid: rounding them is a loss.
-echo "  pattern_hdr12.mkv"
-$FF -f lavfi -i "$(pattern 320x180 24 yuv420p12le),setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
+echo "  pattern_hdr10.mkv"
+$FF -f lavfi -i "$(pattern 320x180 24 yuv420p10le),setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
     -frames:v 48 -c:v libx265 \
     -x265-params "log-level=error:lossless=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15636,16451)L(10000000,5):max-cll=1017,391" \
-    pattern_hdr12.mkv
+    pattern_hdr10.mkv
 
-echo "  pattern_fullrange.mkv"
-$FF -f lavfi -i "$(pattern 320x180 24 yuv420p10le),setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
-    -frames:v 48 -c:v libx264 -qp 0 -preset ultrafast -chroma_sample_location topleft pattern_fullrange.mkv
+echo "  pattern_topleft.mkv"
+$FF -f lavfi -i "$(pattern 320x180 24 yuv420p10le),setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
+    -frames:v 48 -c:v libx264 -qp 0 -preset ultrafast -chroma_sample_location topleft pattern_topleft.mkv
 
 # One tone per channel: a swapped or dropped channel moves or loses its frequency.
 echo "  tones_71.mkv, tones_51side.mkv"
@@ -654,14 +644,20 @@ $FF -i pattern.mkv -i eng.srt -i ger.srt -map 0:v -map 0:a:0 -map 1 -map 2 -c:v 
 $FF -i pattern.mkv -i ger.srt -i eng.srt -map 0:v -map 0:a:0 -map 1 -map 2 -c:v copy -c:a aac \
     -c:s:0 ttml -c:s:1 mov_text -metadata:s:s:0 language=ger -metadata:s:s:1 language=eng subs_ttml.mp4
 
-echo "  color_pal.mkv, color_ntsc.mkv, color_full8.mkv, color_center.avi"
+echo "  color_pal.mkv, color_ntsc.mkv, color_center.mkv, color_full8.mkv, color_mjpeg.avi, color_fcc.mkv, color_240m.mkv, color_log100.mkv"
 $FF -f lavfi -i "$(pattern 320x180 25 yuv420p),setparams=range=tv:color_primaries=bt470bg:color_trc=bt709:colorspace=bt470bg" \
     -frames:v 50 -c:v mpeg2video -q:v 1 color_pal.mkv
 $FF -f lavfi -i "$(pattern 320x180 30000/1001 yuv420p),setparams=range=tv:color_primaries=smpte170m:color_trc=smpte170m:colorspace=smpte170m" \
     -frames:v 60 -c:v libx264 -qp 0 -preset ultrafast color_ntsc.mkv
 $FF -f lavfi -i "$(pattern 320x180 24 yuv420p),setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
     -frames:v 48 -c:v libx264 -qp 0 -preset ultrafast color_full8.mkv
-$FF -f lavfi -i "$(pattern 320x180 24 yuvj420p)" -frames:v 48 -c:v mjpeg -q:v 1 color_center.avi
+$FF -f lavfi -i "$(pattern 320x180 24 yuv420p),setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709" \
+    -frames:v 48 -c:v libx264 -qp 0 -preset ultrafast -chroma_sample_location center color_center.mkv
+$FF -f lavfi -i "$(pattern 320x180 24 yuvj420p)" -frames:v 48 -c:v mjpeg -q:v 1 color_mjpeg.avi
+for colors in fcc:colormatrix=fcc 240m:colormatrix=smpte240m log100:transfer=log100; do
+    $FF -f lavfi -i "$(pattern 320x180 24 yuv420p)" -frames:v 24 -c:v libx264 -qp 0 -preset ultrafast \
+        -x264-params "${colors#*:}" "color_${colors%%:*}.mkv"
+done
 
 # Joined mid-GOP like a recording: FFMS2 counts the frames before the first keyframe, ffmpeg drops them.
 echo "  cut_gop.ts"
@@ -692,7 +688,51 @@ $FF -i one_picture.mkv -f lavfi -i "aevalsrc=exprs=$BEEP|$BEEP:c=stereo:s=48000:
     -map 0:v -map 1:a -c:v copy -c:a flac one_frame.mkv
 $FF -i pattern.mkv -map 0:a:0 -c:a copy audio_only.mkv
 
+echo "  captions.ts, captions_late.ts, captions_padding.ts, captions_cut.ts, captions_h264.mkv"
+# CEA-608 as ATSC broadcasts carry it, in GA94 user data before each picture's first slice from frame FROM on:
+# HELLO pops on at frame SHOW - 2 and off at frame SHOW + 60.
+cat >captions.pl <<'PL'
+local $/;
+my $d = <STDIN>;
+my $odd = sub { my $b = shift; unpack('%32b*', chr $b) % 2 ? $b : $b | 0x80 };
+my ($show, $from) = @ARGV;
+my @say = ([0x14, 0x20], [0x14, 0x20], [0x14, 0x2E], [0x14, 0x2E], [0x14, 0x70], [0x14, 0x70],
+    map({ [ord substr('HELLO ', $_ * 2, 1), ord substr('HELLO ', $_ * 2 + 1, 1)] } 0 .. 2),
+    [0x14, 0x2F], [0x14, 0x2F]);
+my %at = $show ? map { ($show - @say + $_ => $say[$_]) } 0 .. $#say : ();
+$at{$show + 60} = $at{$show + 61} = [0x14, 0x2C] if $show;
+my ($i, $pic, $open) = (0, -1, 0);
+while (($i = index($d, "\x00\x00\x01", $i)) >= 0 && $i + 4 < length $d) {
+    my $code = ord substr($d, $i + 3, 1);
+    if ($code == 0x00) {
+        $pic++;
+        $open = $pic >= $from;
+    } elsif ($open && $code >= 0x01 && $code <= 0xAF) {
+        my ($a, $b) = @{$at{$pic} // [0, 0]};
+        my $cc = "\x00\x00\x01\xB2GA94\x03\x41\xFF" . pack('C3', 0xFC, $odd->($a), $odd->($b)) . "\xFF";
+        substr($d, $i, 0) = $cc;
+        $i += length $cc;
+        $open = 0;
+    }
+    $i += 4;
+}
+print $d;
+PL
+$FF -f lavfi -i "$(pattern 320x180 30000/1001 yuv420p)" -frames:v 600 -c:v mpeg2video -bf 0 -g 12 -q:v 2 plain.m2v
+for c in "captions 30 0 120 4" "captions_late 340 320 600 20" "captions_padding 0 0 120 4"; do
+    set -- $c
+    perl captions.pl "$2" "$3" <plain.m2v >captions.m2v
+    $FF -fflags +genpts -i captions.m2v -f lavfi -i "aevalsrc=exprs=$BEEP|$BEEP:c=stereo:s=48000:d=$5" -map 0:v -map 1:a \
+        -frames:v "$4" -c:v copy -c:a ac3 -b:a 192k -shortest "$1.ts"
+done
+pos=$(ffprobe -v error -select_streams v:0 -show_entries packet=pos -of default=nw=1:nk=1 captions.ts | sed -n 6p)
+tail -c +$((pos / 188 * 188 + 1)) captions.ts >captions_cut.ts
+perl captions.pl 30 0 <plain.m2v >captions.m2v
+$FF -fflags +genpts -i captions.m2v -f lavfi -i "aevalsrc=exprs=$BEEP|$BEEP:c=stereo:s=48000:d=4" -map 0:v -map 1:a \
+    -frames:v 120 $H264 -a53cc 1 -c:a flac -shortest captions_h264.mkv
+
 rm -f eng.srt ger.srt eng.sup ger.sup late.sup layout*.mov one_picture.mkv gop.ts switch*.ac3 late_main.ts late4_main.ts
+rm -f captions.pl plain.m2v captions.m2v
 GEN
 
 GEN_RC=$?

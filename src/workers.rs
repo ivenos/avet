@@ -27,8 +27,13 @@ pub fn calculate(
 
     tracing::info!(
         "[{stem}] workers: {workers} \
-         (cpu={cpu_cores}/{threads_per_worker} threads allows {by_cpu}, \
-         ram={ram_gb:.0}GB/{ram_per_worker:.1}GB allows {by_ram})"
+         ({cpu_cores} cores at lp {threads_per_worker} allow {by_cpu}, \
+         {ram_gb:.0} GiB at {ram_per_worker:.1} GiB each allow {by_ram}{})",
+        if by_cpu.min(by_ram) == 0 {
+            ", and one always runs"
+        } else {
+            ""
+        }
     );
 
     workers

@@ -18,7 +18,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | color keys | - | numeric code, e.g. `9` for BT.2020 | Replace the color description avet reads from the source |
 
 - The color keys are `color-primaries`, `transfer-characteristics`, `matrix-coefficients`, `color-range` and `chroma-sample-position`.
-- avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows.
+- avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows, and always at least one. A container's CPU and memory limits count.
 - With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
 - `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, or the color keys except `chroma-sample-position`.
 
@@ -38,7 +38,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 
 - `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
 - For anamorphic video, `scale` counts the width a player shows.
-- `scale` counts the frame before rotation. Larger sources are scaled down with Lanczos.
+- Larger sources are scaled down with Lanczos.
 - `keyint` in `[encoder_params]` wins over `keyint`.
 - `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
 - `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
@@ -83,7 +83,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Copied Blu-ray LPCM is stored as PCM, copied LATM AAC from DVB-T2 as plain AAC.
 - Copied audio that Matroska has no codec ID for is stored as PCM.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
-- A track that changes its channel layout midway is encoded in its widest layout.
+- A track that changes its channel layout midway is encoded in the widest layout found at 40 points spread over it. A short stretch in a wider layout that falls between them, such as a trailer, is mixed down.
 - A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.
 - Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) or 7.1.4 are mixed down, at most to 7.1.
 - Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
@@ -116,9 +116,11 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 | `language_whitelist` | `[]` | as in `[audio]` | Keep only these languages. Empty keeps all |
 | `title` | - | text with placeholders, e.g. `"{format} ({flags})"` | Title of every subtitle track. Unset keeps the source title |
 
-- A whitelist that matches no subtitle track leaves the output without subtitles, with a warning.
+- A whitelist that matches no subtitle track leaves all of them out, with a warning.
 - Chapters are always kept.
 - MP4 text subtitles become SRT. Tracks Matroska cannot hold, such as TTML, are skipped.
+- Closed captions inside the video stream (CEA-608) become an SRT track marked for the hearing impaired, since the AV1 encode drops them. With `video = "copy"` they stay in the video. `mode = "strip"` drops them, and the whitelist keeps them, as they have no language.
+- ffmpeg's caption decoder shows roll-up and paint-on captions one line early, the first one from the start of the video. It takes the first caption channel and mixes the second into it. The third and fourth are lost.
 - `title` takes `{format}`, `{flags}` and `{title}`, with the rules of `[audio]`.
 - `{format}` is the format written, such as `SRT`, `ASS`, `PGS` or `VobSub`.
 - `{flags}` lists `Forced`, `SDH` and `Commentary`. They come from the track's flags or from the words forced, SDH, CC and commentary in its title.
@@ -169,7 +171,7 @@ jod = 9.5
 - CAMBI is `0` without banding. Netflix places slightly annoying banding at around `5`.
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
 - `max_cambi` and `max_cambi_diff` are left out when both sides of the encoded picture are below 216 pixels. libvmaf has no CAMBI for that size.
-- A finished chunk is scored again, unless it is deinterlaced and neither scaled nor mirrored. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
+- A finished chunk is scored again, unless it is deinterlaced and not scaled. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
 - Encoders spread their bits differently from one preset to the next, so a chunk encoded with `preset` can score a few hundredths of a JOD above or below its probe at `probe_preset` and the same CRF.
 - A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

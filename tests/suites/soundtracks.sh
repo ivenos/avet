@@ -70,11 +70,12 @@ case_m2ts() {
 }
 spawn case_m2ts
 
-# DVB-T2's LATM AAC as plain AAC, in its place before the AC-3, with the video encoded and copied
+# DVB-T2's LATM AAC as plain AAC, in its place before the AC-3, with the video encoded and copied; MPEG-TS has no default flag, so the first video and audio track get it
 case_latm() { # MODE
     run "latm_$1" audio_latm.ts "[avet]\nvideo = \"$1\"\n"
     assert_log_contains "copy as AAC"
-    assert_track_flags_match "$O/test.mkv" "$SRC" a
+    assert_stream_value "$O/test.mkv" v:0 stream_disposition=default 1
+    assert_stream_value "$O/test.mkv" a stream_disposition=default,forced "1 0 0 0"
     set -- "0 aac ger" "1 ac3 eng"
     for track; do
         set -- $track
@@ -163,7 +164,7 @@ case_late_latm() { # MODE
         assert_audio_codec "$O/test.mkv" "$1" "$2"
         assert_audio_language "$O/test.mkv" "$1" "$3"
     done
-    assert_stream_value "$O/test.mkv" a stream_disposition=default,visual_impaired "0 0 0 1"
+    assert_stream_value "$O/test.mkv" a stream_disposition=default,visual_impaired "1 0 0 1"
     assert_audio_samples_identical "$O/test.mkv" "$FIXTURES_DIR/audio_late_latm.only.ts" 0 0
     assert_packets_identical "$O/test.mkv" a:1 "$SRC" a:0
     # Untyped, the LATM stream lists its PES packets rather than its frames.

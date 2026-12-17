@@ -1,5 +1,5 @@
 #!/bin/sh
-# Frame geometry: crop, scale, odd sizes, sample aspect ratio, rotation and mirror, checked on content.
+# Frame geometry: crop, scale, odd sizes and sample aspect ratio, checked on content.
 . "$(dirname "$0")/../lib.sh"
 
 WORKDIR=$(test_workdir)
@@ -58,25 +58,6 @@ case_interlaced_pixcrop() {
     assert_frames_match "$O/test.mkv" "$WORKDIR/interlaced_pixcrop.mkv" "crop=320:174:0:2,bwdif=mode=send_frame:parity=tff:deint=all"
 }
 spawn case_interlaced_pixcrop
-
-# interlaced 4:2:2 has no subsampled chroma rows to keep in field order, so its crop starts on the bars' last row
-case_interlaced_422_crop() {
-    I="$WORKDIR/interlaced_422_crop/in"
-    O="$WORKDIR/interlaced_422_crop/out"
-    mkdir -p "$I/p" "$O"
-    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi \
-        -i "nullsrc=size=320x204:rate=50,geq=lum=128+60*sin(X/9+N*1.7)+50*cos(Y/7-N*1.1):cb=128+60*sin(X/40+Y/90+N*0.05):cr=128+60*cos(Y/30-X/70-N*0.04),format=yuv422p10le" \
-        -frames:v 100 -vf "pad=320:240:0:18:black,tinterlace=mode=interleave_top,setfield=tff" \
-        -c:v prores_ks -profile:v 2 -flags +ildct+ilme "$WORKDIR/interlaced_422_crop.mov"
-    cp "$WORKDIR/interlaced_422_crop.mov" "$I/p/test.mov"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n[avet]\ncrop = true\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "interlaced_422_crop: no output"
-    assert_log_contains "auto-crop: detected crop=320:204:0:18"
-    assert_log_contains "interlaced, top field first"
-    assert_stream_value "$O/test.mkv" v:0 stream=width,height "320 204"
-    assert_frames_match "$O/test.mkv" "$WORKDIR/interlaced_422_crop.mov" "crop=320:204:0:18,format=yuv422p10le,bwdif=mode=send_frame:parity=tff:deint=all"
-}
-spawn case_interlaced_422_crop
 
 # crop, then scale what is left: wider than 16:9, it fills the width of the frame
 case_crop_scale() {
@@ -144,50 +125,23 @@ case_anamorphic_wide_scaled() {
 }
 spawn case_anamorphic_wide_scaled
 
-# rotation: a phone video still plays upright
-case_rotation() { # DEGREES
-    encode "rot$1" "pattern_rot$1.mp4"
-    assert_frames_match "$O/test.mkv" "$SRC"
-    ROT=$(stream_value "$SRC" v:0 stream_side_data=rotation)
-    [ "$ROT" = "-" ] && fail "rot$1: the fixture carries no rotation"
-    assert_stream_value "$O/test.mkv" v:0 stream_side_data=rotation "$ROT"
-}
-for degrees in 90 270; do
-    spawn case_rotation "$degrees"
-done
-
-# a mirror goes into the pixels, and only the rotation left after it into the roll
-case_mirror() { # NAME ROTATION
-    encode "$1" "pattern_$1.mp4"
-    assert_log_contains "the display matrix mirrors the picture"
-    assert_frames_match "$O/test.mkv" "$SRC"
-    assert_stream_value "$O/test.mkv" v:0 stream_side_data=rotation "$2"
-}
-for case in "hflip -" "vflip -" "rot90_hflip -90"; do
-    set -- $case
-    spawn case_mirror "$1" "$2"
-done
-
-# a flip keeps left-sited chroma beside its luma
-case_hflip_chroma() {
-    I="$WORKDIR/hflip_chroma/in"
-    O="$WORKDIR/hflip_chroma/out"
+# a rotated or mirrored picture fails, as ADR-0001 leaves it out
+case_turned() { # NAME
+    I="$WORKDIR/$1/in"
+    O="$WORKDIR/$1/out"
     mkdir -p "$I/p" "$O"
-    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=24" -frames:v 12 -pix_fmt yuv420p \
-        -chroma_sample_location left -c:v libx264 -qp 0 -preset ultrafast "$WORKDIR/left.mp4"
-    ffmpeg -nostdin -y -hide_banner -loglevel error -display_hflip -i "$WORKDIR/left.mp4" -c copy "$I/p/test.mp4"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 1\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "hflip_chroma: no output"
-    UP="scale=iw:ih:in_chroma_loc=left:out_chroma_loc=left:flags=bicubic,format=yuv444p"
-    CHROMA=$(ffmpeg -nostdin -hide_banner -noautorotate -i "$O/test.mkv" -noautorotate -i "$WORKDIR/left.mp4" -filter_complex \
-        "[0:v:0]$UP,settb=1,setpts=N[a];[1:v:0]$UP,hflip,settb=1,setpts=N[b];[a][b]psnr" -fps_mode passthrough -f null - 2>&1 |
-        grep -o 'u:[0-9.]* v:[0-9.]*' | tail -n 1)
-    echo "$CHROMA" | awk '{ split($1, u, ":"); split($2, v, ":"); exit !(u[2] >= 33 && v[2] >= 33) }' ||
-        fail "hflip_chroma: chroma sits off its luma ($CHROMA dB)"
+    cp "$FIXTURES_DIR/pattern_$1.mp4" "$I/p/test.mp4"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
+    run_avet_timed "$I" "$O" 60 "job failed"
+    assert_log_contains "the video is rotated or mirrored on playback"
+    assert_file_exists "$O/.avet_test/.failed"
+    assert_file_not_exists "$O/test.mkv"
 }
-spawn case_hflip_chroma
+for name in rot90 hflip; do
+    spawn case_turned "$name"
+done
 
-# video = copy keeps both too
+# video = copy keeps the rotation and the aspect ratio
 # Each fixture with the property it is here for: expected and actual come from the same
 # probe, so an entry the probe stops reporting would compare "-" against "-".
 case_copy() { # FIXTURE ENTRY

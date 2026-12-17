@@ -337,32 +337,21 @@ fn ffvships_own_reading_of_the_two_files_is_what_is_compared() {
 
 #[test]
 fn an_untagged_matrix_is_tagged_as_ffvship_guesses_it_from_the_source_height() {
-    let matrix = |height| source_reading_tags(&[], height, false);
+    let matrix = |height| source_reading_tags(&[], height);
     assert_eq!(matrix(1080), [("--matrix-coefficients", "1")]);
     assert_eq!(matrix(651), [("--matrix-coefficients", "1")]);
     assert_eq!(matrix(650), [("--matrix-coefficients", "5")]);
     assert_eq!(matrix(576), [("--matrix-coefficients", "5")]);
 
     let tagged = ["--matrix-coefficients".to_string(), "9".to_string()];
-    assert!(source_reading_tags(&tagged, 2160, false).is_empty());
-    assert_eq!(
-        source_reading_tags(&tagged, 2160, true),
-        [
-            ("--transfer-characteristics", "13"),
-            ("--color-primaries", "1")
-        ]
-    );
+    assert!(source_reading_tags(&tagged, 2160).is_empty());
 }
 
 #[test]
 fn the_finished_chunk_is_measured_with_the_tags_its_probes_carried() {
     assert_eq!(
-        av1_metadata_filter(&source_reading_tags(&[], 720, false)).as_deref(),
+        av1_metadata_filter(&source_reading_tags(&[], 720)).as_deref(),
         Some("av1_metadata=matrix_coefficients=1")
-    );
-    assert_eq!(
-        av1_metadata_filter(&source_reading_tags(&[], 480, true)).as_deref(),
-        Some("av1_metadata=matrix_coefficients=5:transfer_characteristics=13:color_primaries=1")
     );
     assert_eq!(av1_metadata_filter(&[]), None);
 }
@@ -393,9 +382,6 @@ fn a_deinterlaced_chunk_is_measurable_only_against_a_reference() {
     assert!(!measurable(&opts));
     opts.scale = Some((320, 180));
     assert!(measurable(&opts));
-    opts.scale = None;
-    opts.mirror = Some(crate::ffms2::Mirror::Vertical);
-    assert!(measurable(&opts));
 }
 
 #[test]
@@ -410,7 +396,7 @@ fn a_chunk_starting_in_the_last_64_frames_or_three_per_thread_is_near_the_end() 
 }
 
 #[test]
-fn only_a_scaled_mirrored_or_linearly_decoded_chunk_is_held_against_a_reference() {
+fn only_a_scaled_or_linearly_decoded_chunk_is_held_against_a_reference() {
     let deinterlaced = EncodeOptions {
         deinterlace: Some(crate::interlace::FieldOrder::Tff),
         ..Default::default()
@@ -419,10 +405,6 @@ fn only_a_scaled_mirrored_or_linearly_decoded_chunk_is_held_against_a_reference(
     assert!(!uses_reference(&deinterlaced));
     assert!(uses_reference(&EncodeOptions {
         scale: Some((320, 180)),
-        ..Default::default()
-    }));
-    assert!(uses_reference(&EncodeOptions {
-        mirror: Some(crate::ffms2::Mirror::Horizontal),
         ..Default::default()
     }));
     assert!(uses_reference(&EncodeOptions {

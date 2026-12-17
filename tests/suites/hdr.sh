@@ -474,61 +474,6 @@ for dv in true false; do
     spawn case_two_streams "$dv"
 done
 
-# 10-bit HEVC with a matrix swscale cannot convert: scene detection works and the tag stays
-case_matrix() { # MATRIX
-    I="$WORKDIR/401/$1/in"
-    O="$WORKDIR/401/$1/out"
-    mkdir -p "$I/p" "$O"
-    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v 24 -pix_fmt yuv420p10le \
-        -c:v libx265 -preset ultrafast -x265-params "log-level=error:keyint=24:scenecut=0:colorprim=bt2020:transfer=smpte2084:colormatrix=$1" \
-        "$I/p/test.mkv"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "matrix $1: no output"
-    assert_video_frames "$O/test.mkv" 24
-    assert_color_value "$O/test.mkv" color_space "$1"
-}
-for m in ictcp bt2020c ycgco smpte2085 chroma-derived-nc chroma-derived-c; do
-    spawn case_matrix "$m"
-done
-
-# a matrix AV1 has no code for fails the job instead of losing its tag
-case_matrix_code() { # CODE
-    I="$WORKDIR/402/$1/in"
-    O="$WORKDIR/402/$1/out"
-    mkdir -p "$I/p" "$O"
-    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v 24 -pix_fmt yuv420p10le \
-        -c:v libx265 -preset ultrafast -x265-params "log-level=error:keyint=24:scenecut=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc" \
-        -bsf:v "hevc_metadata=matrix_coefficients=$1" "$I/p/test.mkv"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
-    run_avet_timed "$I" "$O" 60 "job failed"
-    assert_file_not_exists "$O/test.mkv"
-    assert_file_exists "$O/.avet_test/.failed"
-    assert_file_exists "$I/p/test.mkv"
-}
-for code in 15 16 17; do
-    spawn case_matrix_code "$code"
-done
-
-# a matrix swscale cannot convert that changes between frames fails instead of labeling them all as one
-case_matrix_switch() {
-    I="$WORKDIR/403/in"
-    O="$WORKDIR/403/out"
-    mkdir -p "$I/p" "$O"
-    for part in "a 60 bt2020nc" "b 24 ictcp"; do
-        set -- $part
-        ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v "$2" -pix_fmt yuv420p10le -c:v libx265 -preset ultrafast \
-            -x265-params "log-level=error:keyint=24:scenecut=0:bframes=0:colorprim=bt2020:transfer=smpte2084:colormatrix=$3" "$WORKDIR/403/$1.hevc"
-    done
-    cat "$WORKDIR/403/a.hevc" "$WORKDIR/403/b.hevc" >"$WORKDIR/403/all.hevc"
-    mkvmerge -q -o "$I/p/test.mkv" --default-duration 0:24fps "$WORKDIR/403/all.hevc"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
-    run_avet_timed "$I" "$O" 60 "job failed"
-    assert_file_not_exists "$O/test.mkv"
-    assert_file_exists "$O/.avet_test/.failed"
-    assert_file_exists "$I/p/test.mkv"
-}
-spawn case_matrix_switch
-
 refused_for() { # NUMBER MESSAGE
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$WORKDIR/$1/in/p/encode.toml"
     run_avet_timed "$WORKDIR/$1/in" "$WORKDIR/$1/out" 60 "job failed"
@@ -536,6 +481,19 @@ refused_for() { # NUMBER MESSAGE
     assert_file_not_exists "$WORKDIR/$1/out/test.mkv"
     assert_file_exists "$WORKDIR/$1/out/.avet_test/.failed"
 }
+
+# a matrix outside BT.601, BT.709 and BT.2020 fails, as ADR-0001 leaves it out; gbr on 4:2:0 is one SVT-AV1 refuses
+case_matrix() { # CODE NAME
+    mkdir -p "$WORKDIR/401/$1/in/p" "$WORKDIR/401/$1/out"
+    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=256x144:rate=24" -frames:v 24 -pix_fmt yuv420p10le \
+        -c:v libx265 -preset ultrafast -x265-params "log-level=error:keyint=24:scenecut=0:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc" \
+        -bsf:v "hevc_metadata=matrix_coefficients=$1" "$WORKDIR/401/$1/in/p/test.mkv"
+    refused_for "401/$1" "the video has the $2 color matrix"
+}
+for matrix in "0 gbr" "8 ycgco" "10 bt2020c" "14 ictcp" "17 ycgco-ro"; do
+    set -- $matrix
+    spawn case_matrix "$1" "$2"
+done
 
 hevc_parts() { # NUMBER PARAMS_A FRAMES_A PARAMS_B FRAMES_B, into $WORKDIR/NUMBER/in/p/test.mkv
     mkdir -p "$WORKDIR/$1/in/p" "$WORKDIR/$1/out"
@@ -574,6 +532,21 @@ case_range_change() {
     refused_for 832 "color range changes inside the video, from tv to pc"
 }
 spawn case_range_change
+
+# a range the first frames leave open and the later ones give as full
+case_range_open_then_full() {
+    I="$WORKDIR/835/in"
+    mkdir -p "$I/p" "$WORKDIR/835/out"
+    for part in "a tv off 2 0" "b pc on 8 2"; do
+        set -- $part
+        ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "color=white:size=320x180:rate=24:d=$4" -vf "scale=out_range=$2,format=yuv420p" \
+            -c:v libx264 -preset ultrafast -x264-params "scenecut=0:keyint=24:repeat-headers=1:fullrange=$3" -f mpegts -output_ts_offset "$5" "$WORKDIR/835/$1.ts"
+    done
+    cat "$WORKDIR/835/a.ts" "$WORKDIR/835/b.ts" >"$I/p/test.ts"
+    [ "$(stream_value "$I/p/test.ts" v:0 stream=color_range)" = unknown ] || fail "open range fixture: the stream gives a range"
+    refused_for 835 "the video is full range"
+}
+spawn case_range_open_then_full
 
 # HLG named by an alternative transfer SEI on the first key frames only: frames decoded after a seek show the VUI
 case_hlg_sei_keyframes() {

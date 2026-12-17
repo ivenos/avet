@@ -223,4 +223,83 @@ case_ttml_ger() {
 }
 spawn case_ttml_ger
 
+assert_captions() { # FILE [SHOWN_FRAME]
+    local events
+    assert_subtitle_track_count "$1" 1
+    assert_stream_value "$1" s stream=codec_name subrip
+    assert_bcp47_languages "$1" "und und und"
+    assert_stream_value "$1" s stream_disposition=default,hearing_impaired "0 1"
+    events=$(subtitle_events "$1" s:0)
+    printf '%s\n' "$events" | awk -v frame="${2:-28}" 'function off(a, b) { return a > b ? a - b : b - a }
+        END { exit !(NR == 1 && off($1, frame * 1001 / 30000) <= 0.002 && off($2, 62 * 1001 / 30) <= 2 && $3 == "show") }' ||
+        fail "captions: $1 has the events [$(echo $events)]"
+    [ "$(subtitle_text "$1" s:0)" = HELLO ] || fail "captions: $1 has the text [$(subtitle_text "$1" s:0)]"
+}
+
+# closed captions from a broadcast that starts late, in a file whose name ffmpeg's filter syntax escapes
+case_captions() {
+    I="$WORKDIR/captions/in"
+    O="$WORKDIR/captions/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/captions.ts" "$I/p/it's a,b[c];d=e.ts"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n' >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/it's a,b[c];d=e.mkv" 120 || fail "captions: no output"
+    assert_captions "$O/it's a,b[c];d=e.mkv"
+}
+spawn case_captions
+
+case_captions_h264() {
+    run_subs captions_h264 captions_h264.mkv '[subtitles]\ntitle = "{format} ({flags})"\n'
+    assert_captions "$O/test.mkv"
+    assert_stream_value "$O/test.mkv" s stream_tags=title "SRT (SDH)"
+}
+spawn case_captions_h264
+
+case_captions_copy() {
+    I="$WORKDIR/captions_copy/in"
+    O="$WORKDIR/captions_copy/out"
+    mkdir -p "$I/p" "$O"
+    SRC="$FIXTURES_DIR/captions_h264.mkv"
+    cp "$SRC" "$I/p/test.mkv"
+    printf '[avet]\nvideo = "copy"\n' >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "captions_copy: no output"
+    assert_subtitle_track_count "$O/test.mkv" 0
+    assert_frames_with_side_data "$O/test.mkv" "Closed Captions" "$(frames_with_side_data "$SRC" "Closed Captions")"
+}
+spawn case_captions_copy
+
+# a recording cut mid-GOP: the captions keep their time to the picture, though the frames before the first one that decodes stay out
+case_captions_cut() {
+    TEST_SCENE_REPAIR=1 run_subs captions_cut captions_cut.ts
+    assert_log_contains "do not decode on their own"
+    first=$(ffprobe -v error -select_streams v:0 -read_intervals '%+#30' -show_entries frame=pts_time \
+        -of default=nw=1:nk=1 "$SRC" | head -n 1)
+    whole=$(ffprobe -v error -select_streams v:0 -read_intervals '%+#1' -show_entries frame=pts_time \
+        -of default=nw=1:nk=1 "$FIXTURES_DIR/captions.ts" | head -n 1)
+    assert_captions "$O/test.mkv" "$(awk -v a="$whole" -v b="$first" 'BEGIN { printf "%.3f", 28 - (b - a) * 30000 / 1001 }')"
+}
+spawn case_captions_cut
+
+# caption data that begins after the first 300 frames
+case_captions_late() {
+    run_subs captions_late captions_late.ts
+    assert_captions "$O/test.mkv" 338
+}
+spawn case_captions_late
+
+# caption data that holds only padding
+case_captions_padding() {
+    run_subs captions_padding captions_padding.ts
+    assert_subtitle_track_count "$O/test.mkv" 0
+    assert_log_contains "carries closed-caption data, but no captions"
+}
+spawn case_captions_padding
+
+case_captions_strip() {
+    run_subs captions_strip captions.ts '[subtitles]\nmode = "strip"\n'
+    assert_subtitle_track_count "$O/test.mkv" 0
+    assert_log_not_contains "closed captions"
+}
+spawn case_captions_strip
+
 test_done

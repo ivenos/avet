@@ -135,6 +135,65 @@ case_growing() {
 }
 spawn case_growing
 
+# a copy that stalls halfway waits until it is whole: an MKV cut short, and a TS whose copier set the full size first
+case_stalled() {
+    setup stalled 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n'
+    mkv=$(wc -c <"$FIXTURES_DIR/pattern.mkv")
+    ts=$(wc -c <"$FIXTURES_DIR/gop_h264.ts")
+    head -c $((mkv / 2)) "$FIXTURES_DIR/pattern.mkv" >"$I/p/cut.mkv"
+    head -c $((ts / 2)) "$FIXTURES_DIR/gop_h264.ts" >"$I/p/sized.ts"
+    head -c $((ts - ts / 2)) /dev/zero >>"$I/p/sized.ts"
+    start_avet "$I" "$O" 1
+    wait_for_log "[cut] /input/p/cut.mkv ends before its container says" 60 || fail "stalled: avet did not see that the MKV is cut short"
+    wait_for_log "[sized] /input/p/sized.ts ends in zeros" 60 || fail "stalled: avet did not see the zeros at the end of the TS"
+    sleep 3
+    assert_dir_not_exists "$O/.avet_cut"
+    assert_dir_not_exists "$O/.avet_sized"
+    tail -c +$((mkv / 2 + 1)) "$FIXTURES_DIR/pattern.mkv" >>"$I/p/cut.mkv"
+    dd if="$FIXTURES_DIR/gop_h264.ts" of="$I/p/sized.ts" conv=notrunc status=none
+    wait_for_log "[cut] done" 180 || fail "stalled: the MKV was never encoded once whole"
+    wait_for_log "[sized] done" 180 || fail "stalled: the TS was never encoded once whole"
+    kill_avet
+    assert_log_not_contains "job failed"
+    assert_video_frames "$O/cut.mkv" 240
+    assert_frames_match "$O/cut.mkv" "$FIXTURES_DIR/pattern.mkv"
+    assert_video_frames "$O/sized.mkv" 240
+    assert_frames_match "$O/sized.mkv" "$FIXTURES_DIR/gop_h264.ts"
+}
+spawn case_stalled
+
+# files that hold still while they look unfinished: an AVI ffmpeg wrote to a pipe is whole, a MOV that ends in PCM silence
+# is taken after the wait, an MKV cut short fails until it grows, and a sparse file with a gap keeps waiting
+case_stalled_verdicts() {
+    setup verdicts 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n'
+    ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x240:rate=24:duration=2" \
+        -c:v mpeg4 -q:v 3 -f avi pipe:1 >"$I/p/piped.avi"
+    ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x180:rate=24:duration=2" \
+        -f lavfi -i "sine=frequency=440:duration=2,apad=whole_dur=4,aformat=channel_layouts=stereo" \
+        -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a pcm_s16le -movflags +faststart "$I/p/silence.mov"
+    mkv=$(wc -c <"$FIXTURES_DIR/pattern.mkv")
+    head -c $((mkv / 2)) "$FIXTURES_DIR/pattern.mkv" >"$I/p/cut.mkv"
+    head -c 65536 "$FIXTURES_DIR/pattern.mkv" >"$I/p/gap.mkv"
+    dd if="$FIXTURES_DIR/pattern.mkv" of="$I/p/gap.mkv" bs=65536 skip=4 seek=4 conv=notrunc status=none
+    TEST_STALLED_COPY_MS=5000 start_avet "$I" "$O" 1
+    wait_for_log "[piped] done" 120 || fail "verdicts: the AVI from a pipe was not encoded"
+    wait_for_log "[silence] /input/p/silence.mov has ended in zeros for 5s without changing - taken as finished" 120 ||
+        fail "verdicts: the MOV that ends in silence was not taken"
+    wait_for_log "[silence] done" 120 || fail "verdicts: the MOV that ends in silence was not encoded"
+    wait_for_log "[cut] job failed - the source stays" 120 || fail "verdicts: the MKV cut short did not fail"
+    grep -q "ends before its container says and hasn't changed for 5s" "$O/.avet_cut/.failed" ||
+        fail "verdicts: the marker of the MKV cut short holds '$(cat "$O/.avet_cut/.failed" 2>/dev/null)'"
+    tail -c +$((mkv / 2 + 1)) "$FIXTURES_DIR/pattern.mkv" >>"$I/p/cut.mkv"
+    wait_for_log "[cut] done" 180 || fail "verdicts: the MKV was not encoded once whole"
+    kill_avet
+    assert_log_contains "[gap] /input/p/gap.mkv has gaps no data was written to - waiting for the copy to finish"
+    assert_dir_not_exists "$O/.avet_gap"
+    assert_video_frames "$O/piped.mkv" 48
+    assert_video_frames "$O/silence.mkv" 48
+    assert_video_frames "$O/cut.mkv" 240
+}
+spawn case_stalled_verdicts
+
 # a signal while a copy is still running starts no encode
 case_waiting() {
     setup waiting
@@ -332,6 +391,37 @@ case_full() {
     assert_file_exists "$I/processed/test.mkv"
 }
 spawn case_full
+
+# a mux cut short by a full disk gives back what it wrote and what the next attempt writes again
+case_full_mux() {
+    setup full_mux
+    cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/test.mkv"
+    cat >"$WORKDIR/mkvmerge" <<'EOF'
+#!/bin/sh
+out=""
+for arg; do
+    [ "$out" = next ] && out=$arg
+    [ "$arg" = -o ] && out=next
+done
+case "$out" in
+*/muxed.mkv)
+    head -c 100000 /dev/zero >"$out"
+    echo "Error: No space left to write to '$out'." | tee /dev/stderr
+    exit 2
+    ;;
+esac
+exec /usr/bin/mkvmerge "$@"
+EOF
+    chmod 755 "$WORKDIR/mkvmerge"
+    start_avet "$I" "$O" 60 -v "$WORKDIR/mkvmerge:/usr/local/bin/mkvmerge:ro,z" "$TEST_IMAGE"
+    wait_for_log "[test] job failed - retrying" 120 || fail "full_mux: the mux did not fail as one that clears on its own"
+    kill_avet
+    assert_file_not_exists "$O/.avet_test/muxed.mkv"
+    assert_file_not_exists "$O/.avet_test/tracks.mkv"
+    assert_file_not_exists "$O/.avet_test/video.ivf"
+    [ -n "$(ls "$O/.avet_test/chunks")" ] || fail "full_mux: the chunks a resume needs are gone"
+}
+spawn case_full_mux
 
 # started with nohup, a hangup leaves avet running
 case_nohup() {

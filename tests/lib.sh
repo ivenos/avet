@@ -7,6 +7,7 @@
 #   TEST_RUST_LOG   RUST_LOG of avet (default: avet=debug)
 #   TEST_SOFTWARE_GPU  Passes AVET_SOFTWARE_GPU=1
 #   TEST_STABLE_INTERVAL_MS  AVET_STABLE_INTERVAL_MS of avet (default: 100), empty for its own interval
+#   TEST_STALLED_COPY_MS  AVET_STALLED_COPY_MS of avet in start_avet, unset for its own hour
 #   TEST_SCENE_REPAIR  The case expects avet to repair its scene list
 #   FIXTURES_DIR    Path to the fixtures run.sh generates
 #   AVET_TEST_SLOTS  FIFO of the slots run.sh shares among all suites (default: one slot of its own)
@@ -168,7 +169,7 @@ run_avet() {
 
     if [ -z "${TEST_SCENE_REPAIR:-}" ]; then
         local repair
-        repair=$(printf '%s\n' "$RUN_LOGS" | grep -m 1 -E 'extending the last chunk|clamping scene|dropping scene|scene cuts move by')
+        repair=$(printf '%s\n' "$RUN_LOGS" | grep -m 1 -E 'extending the last chunk|clamping scene|dropping scene|do not decode on their own')
         [ -z "$repair" ] || fail "run_avet: the scene list needed a repair: $repair"
     fi
 
@@ -226,6 +227,7 @@ start_avet() { # INPUT OUTPUT [POLL_INTERVAL [DOCKER_ARG... IMAGE [ARG...]]]
         -e "RUST_LOG=${TEST_RUST_LOG:-avet=debug}" \
         ${TEST_SOFTWARE_GPU:+-e AVET_SOFTWARE_GPU=1} \
         -e "AVET_STABLE_INTERVAL_MS=${TEST_STABLE_INTERVAL_MS-100}" \
+        ${TEST_STALLED_COPY_MS:+-e AVET_STALLED_COPY_MS="$TEST_STALLED_COPY_MS"} \
         "$@")
 }
 

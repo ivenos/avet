@@ -185,16 +185,18 @@ EOF
 }
 spawn case_line_break_name
 
-# an encode.toml in a folder inside a profile is ignored with a warning
+# an encode.toml in a folder inside a profile is ignored with a warning, and so is a video in a container avet doesn't read
 case_nested_profile() {
     I="$WORKDIR/10/in"
     O="$WORKDIR/10/out"
     mkdir -p "$I/p/Show A" "$O"
     cp "$FIXTURES_DIR/sdr_simple.mkv" "$I/p/Show A/test.mkv"
+    : >"$I/p/Show A/VTS_01_1.VOB"
     printf '[avet]\nvideo = "copy"\n' >"$I/p/encode.toml"
     printf 'encoder = "svt-av1"\n' >"$I/p/Show A/encode.toml"
     run_avet "$I" "$O" "$O/Show A/test.mkv" 120 || fail "nested encode.toml: no output"
     assert_log_contains "Show A/encode.toml: only the encode.toml of the profile folder applies"
+    assert_log_contains "Show A/VTS_01_1.VOB: avet doesn't read .vob files, remux it into MKV first"
     assert_video_codec "$O/Show A/test.mkv" h264
 }
 spawn case_nested_profile

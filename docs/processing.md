@@ -1,18 +1,24 @@
 # Processing
 
 - Only the first video track is encoded, as 4:2:0 at 8 or 10 bits. An odd frame size loses its last column or row.
+- Video that isn't 4:2:0 at 8 or 10 bits, full-range video, a color matrix other than BT.601, BT.709 or BT.2020 non-constant luminance, a logarithmic transfer and video that plays rotated or mirrored fail with a `.failed` marker, and the log names the reason. Convert such a source first: `ffmpeg -i in.mov -vf scale=out_range=tv,format=yuv420p10le -c:v ffv1 -c:a copy out.mkv` makes a lossless copy that is upright, 4:2:0 and limited range. `video = "copy"` copies it as it is.
 - Interlaced video is deinterlaced with [bwdif](https://ffmpeg.org/ffmpeg-filters.html#bwdif) at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and [ffmpeg](https://ffmpeg.org)'s idet finds its frames combed.
 - A video with soft telecine throughout is encoded at the film's 23.976 or 24 frames per second.
 - Where soft telecine covers only parts of a video, its film frames get even timestamps and aren't deinterlaced.
-- Aspect ratio, rotation and mirroring, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
-- A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker.
+- Aspect ratio, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
+- The flags of each track, such as default and forced, are kept. MPEG-TS, AVI and FLV have no default flag, so from them the first video and the first audio track are marked default.
+- A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker. avet checks the start and the points at 20, 50 and 80 % of the video. A change it doesn't see there, and any switch between SDR and HLG, leaves the whole output with the colors of the start.
 - From a transport stream with several programs, only the video, sound and subtitles of the first video's program are kept.
+- A TS joined from several recordings can show wrong pictures at a seam where its parts overlap by part of a frame or where one starts inside a group of pictures.
 - A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
 - A bitmap subtitle still on screen at the first picture starts there. Earlier bitmap subtitles are dropped.
 - A folder without `encode.toml` is skipped, with a warning if it holds videos. A video directly in `input/` is skipped with a warning.
 - An `encode.toml` in a folder inside a profile is ignored with a warning.
 - Files and folders inside a profile whose name starts with a dot are skipped.
-- A file whose output already exists is skipped. A file still being copied in is picked up once it stops growing.
+- A file whose output already exists is skipped. A file still being copied in is picked up once it stops growing, and an MKV, WebM, MP4, MOV or AVI file only once it holds all the data its header announces. One that stays short of that for an hour while avet runs fails with a `.failed` marker, which no longer counts once the file changes.
+- A file that ends in 64 KiB of zeros counts as still being copied, since a copier that sets the full size first leaves the rest as zeros. After an hour without a change it counts as finished.
+- A sparse file with gaps, as a torrent client writes it, counts as still being copied for as long as it has them. A client that reserves the full size on disk first and fills it out of order is not noticed.
+- A TS or FLV file has no length in its header, and neither has an MKV or WebM written as a live recording. A copy of one of them that stalls is encoded as far as it got, and so is a fragmented MP4 copy that stalls between two fragments.
 - Output files keep the source's name with `.mkv`. Two sources with the same name, such as `film.mkv` and `film.mp4`, wait until one is renamed.
 - A name already taken in `processed/` gets a number, such as `film.2.mkv`. A source that could not be archived is archived on a later scan.
 - Once a folder's last video is encoded, the empty source folder is removed.
@@ -21,6 +27,7 @@
 - Any other failure, such as an option the encoder refuses, writes `.failed`. So does a file during which avet or one of its tools is killed three times in a row. A stop by signal does not count.
 - On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file. On a second signal it exits at once and ends the tools it started. Started with `nohup`, it ignores `SIGHUP`.
 - A second avet on the same output folder waits until the first one stops.
+- avet doesn't start with an `OUTPUT_DIR` inside `INPUT_DIR`. That check doesn't follow links, so an `OUTPUT_DIR` inside a profile folder that is a link goes unnoticed, and avet takes its own output for new input.
 - `avet --version` prints the version, and the `avet started` log line names it.
 - `avet status` reads the state that the running avet writes to `avet-<user ID>/` in the temp folder whenever it changes. It has to run as the same user, with the same temp folder and `OUTPUT_DIR`.
 - `avet status` sees an avet as running while that avet holds the lock on `.avet.lock` in `OUTPUT_DIR`.

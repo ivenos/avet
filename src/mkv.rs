@@ -200,5 +200,27 @@ pub fn trim_av1_codec_private(path: &Path) -> Result<bool> {
     Ok(false)
 }
 
+/// Where the Segment's size says the file ends; None for another format or an unknown size.
+pub fn segment_end(f: &mut File) -> std::io::Result<Option<u64>> {
+    let mut head = [0u8; 12];
+    let mut element_at = |f: &mut File, pos: u64, id: u64| -> std::io::Result<Option<Element>> {
+        f.seek(SeekFrom::Start(pos))?;
+        let n = f.read(&mut head)?;
+        Ok(read_element(&head[..n], 0).filter(|el| el.id == id))
+    };
+    let Some(ebml) = element_at(f, 0, EBML_HEADER)? else {
+        return Ok(None);
+    };
+    let Some(segment_pos) = ebml.size.and_then(|s| s.checked_add(ebml.data as u64)) else {
+        return Ok(None);
+    };
+    let Some(segment) = element_at(f, segment_pos, SEGMENT)? else {
+        return Ok(None);
+    };
+    Ok(segment
+        .size
+        .and_then(|s| s.checked_add(segment_pos + segment.data as u64)))
+}
+
 #[cfg(test)]
 mod tests;

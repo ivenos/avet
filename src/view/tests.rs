@@ -138,10 +138,10 @@ fn an_encoding_job_is_drawn_like_the_approved_draft() {
  ╭─ ▶▶ avet  1.2.0 ────────────────────────────────────────────── watching /input · 7 queued ─╮
  │                                                                                            │
  │ Dune Part Two (2024).mkv                                                                   │
- │ 2160p HEVC HDR10 · 58.3 GB  →  AV1 3840×1600 · JOD ≥ 9.7 · CAMBI ≤ 4                       │
+ │ 2160p HEVC HDR10 · 62.6 GB  →  AV1 3840×1600 · JOD ≥ 9.7 · CAMBI ≤ 4                       │
  │                                                                                            │
  │ ████████████████████████████████████████████▊░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   54 % │
- │ chunk 163/302   12.4 fps   2.1 GB of ≈ 3.9 GB   1h 01m left                                │
+ │ chunk 163/302   12.4 fps   2.3 GB of ≈ 4.2 GB   1h 01m left                                │
  │                                                                                            │
  │ ✓ prepare   ● encode   ○ audio   ○ mux   ○ check                                           │
  │                                                                                            │
@@ -154,12 +154,12 @@ fn an_encoding_job_is_drawn_like_the_approved_draft() {
  │                                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ next ─────────────────────────────────────────────────────────────────────────────────────╮
- │ Heat (1995).mkv                                                           movies · 21.4 GB │
- │ Alien (1979).mkv                                                       movies-4k · 61.0 GB │
+ │ Heat (1995).mkv                                                           movies · 23.0 GB │
+ │ Alien (1979).mkv                                                       movies-4k · 65.5 GB │
  │ … 5 more                                                                                   │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ done ─────────────────────────────────────────────────────────────────────────────────────╮
- │ ✓ The Batman (2022).mkv                                      48.2 GB → 3.6 GB  7 %  3h 02m │
+ │ ✓ The Batman (2022).mkv                                      51.8 GB → 3.9 GB  7 %  3h 02m │
  │ ✗ Broken.mkv                                 failed: encoder (chunk 00003) exited with 1:… │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯";
     assert_eq!(plain_frame(&encoding(), 96), expected[1..]);
@@ -327,7 +327,7 @@ fn an_idle_avet_says_it_waits_for_files() {
 #[test]
 fn a_copy_job_shows_no_progress_bar_and_no_encode_step() {
     let frame = plain_frame(&copying(), 100);
-    assert!(frame.contains("2160p HEVC HDR10 · 58.3 GB  →  video copied"));
+    assert!(frame.contains("2160p HEVC HDR10 · 62.6 GB  →  video copied"));
     assert!(frame.contains("✓ prepare   ● audio   ○ mux   ○ check"));
     assert!(!frame.contains('█') && !frame.contains("chunk 163") && !frame.contains("○ encode"));
 }
@@ -343,7 +343,7 @@ fn a_job_shows_only_what_is_known_so_far() {
         ..JobView::default()
     };
     let frame = plain_frame(&snapshot, 100);
-    assert!(frame.contains("│ 58.3 GB  "));
+    assert!(frame.contains("│ 62.6 GB  "));
     assert!(frame.contains("   0 % │"));
     assert!(frame.contains("● prepare   ○ encode"));
     assert!(!frame.contains("worker") && !frame.contains('▲') && !frame.contains("fps"));
@@ -375,7 +375,7 @@ fn the_size_still_to_come_is_only_projected_from_finished_chunks() {
     let job = snapshot.job.as_mut().unwrap();
     job.chunks_done = 0;
     job.left_secs = None;
-    assert!(plain_frame(&snapshot, 100).contains("chunk 0/302   12.4 fps   2.1 GB   "));
+    assert!(plain_frame(&snapshot, 100).contains("chunk 0/302   12.4 fps   2.3 GB   "));
 }
 
 #[test]
@@ -420,8 +420,8 @@ fn bars_fill_by_eighths_and_half_cells() {
 #[test]
 fn sizes_and_durations_read_like_the_draft() {
     assert_eq!(size(0), "0.0 MB");
-    assert_eq!(size(500 * 1_048_576), "500.0 MB");
-    assert_eq!(size(62_600_000_000), "58.3 GB");
+    assert_eq!(size(500_000_000), "500.0 MB");
+    assert_eq!(size(62_600_000_000), "62.6 GB");
     assert_eq!(duration(42), "42s");
     assert_eq!(duration(185), "3m 05s");
     assert_eq!(duration(3660), "1h 01m");

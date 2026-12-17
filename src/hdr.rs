@@ -5,7 +5,7 @@ use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
 use serde::Deserialize;
 use std::path::Path;
 
-use crate::ffms2::{Crop, FrameHdrMetadata, Mirror};
+use crate::ffms2::{Crop, FrameHdrMetadata};
 
 #[derive(Debug, Default, Clone)]
 pub struct HdrInfo {
@@ -17,9 +17,11 @@ pub struct HdrInfo {
     pub chroma_sample_position: Option<u32>,
     /// JPEG's siting, which AV1 cannot signal but Matroska can.
     pub chroma_center: bool,
-    pub color_range: Option<u32>,
+    pub full_range: bool,
     pub not_yuv: bool,
     pub rgb: bool,
+    pub not_420: bool,
+    pub pix_fmt: String,
     pub content_light_level: Option<String>,
     pub mastering_display: Option<String>,
     /// Dolby Vision profile from the DOVI configuration record, when there is one.
@@ -29,7 +31,7 @@ pub struct HdrInfo {
     pub dv_rpu_profile: Option<u32>,
     /// HDR10+ in the probed frames; also set under Dolby Vision, which wins `hdr_type`.
     pub hdr10plus: bool,
-    pub matrix_without_swscale: bool,
+    pub matrix: String,
 }
 
 impl HdrInfo {
@@ -45,16 +47,6 @@ impl HdrInfo {
     }
 
     fn color_args(&self) -> Vec<String> {
-        // FFMS2's RGB and gray conversion: BT.470BG matrix, limited range.
-        let (matrix, chroma, range) = if self.not_yuv {
-            (Some(5), None, None)
-        } else {
-            (
-                self.matrix_coefficients,
-                self.chroma_sample_position,
-                self.color_range,
-            )
-        };
         let mut args: Vec<String> = Vec::new();
         if let Some(cp) = self.color_primaries {
             args.extend_from_slice(&["--color-primaries".into(), cp.to_string()]);
@@ -62,16 +54,42 @@ impl HdrInfo {
         if let Some(tc) = self.transfer_characteristics {
             args.extend_from_slice(&["--transfer-characteristics".into(), tc.to_string()]);
         }
-        if let Some(mc) = matrix {
+        if let Some(mc) = self.matrix_coefficients {
             args.extend_from_slice(&["--matrix-coefficients".into(), mc.to_string()]);
         }
-        if let Some(csp) = chroma {
+        if let Some(csp) = self.chroma_sample_position {
             args.extend_from_slice(&["--chroma-sample-position".into(), csp.to_string()]);
         }
-        if let Some(cr) = range {
-            args.extend_from_slice(&["--color-range".into(), cr.to_string()]);
-        }
         args
+    }
+
+    /// Refused under ADR-0001.
+    pub fn unsupported(&self) -> Option<String> {
+        let to_yuv = "avet takes YUV video only: convert the source to YUV first";
+        Some(if self.rgb {
+            format!("the video is RGB, and {to_yuv}")
+        } else if self.not_yuv {
+            format!("the video is grayscale or paletted, and {to_yuv}")
+        } else if self.not_420 {
+            format!(
+                "the video is {}, and avet takes 4:2:0 at 8 or 10 bits only: convert the source to yuv420p or yuv420p10le first",
+                self.pix_fmt
+            )
+        } else if self.full_range {
+            FULL_RANGE.to_string()
+        } else if !matches!(
+            self.matrix.as_str(),
+            "" | "unknown" | "reserved" | "bt709" | "bt470bg" | "smpte170m" | "bt2020nc"
+        ) {
+            format!(
+                "the video has the {} color matrix, and avet takes bt709, bt470bg, smpte170m and bt2020nc only: convert the source to one of them first",
+                self.matrix
+            )
+        } else if matches!(self.transfer_characteristics, Some(9 | 10)) {
+            "the video has a logarithmic transfer, which avet doesn't take: convert the source to BT.601, BT.709 or BT.2020 colors first".to_string()
+        } else {
+            return None;
+        })
     }
 
     /// Where the encoder input's chroma sits, in the names of ffmpeg's scale filter.
@@ -104,15 +122,7 @@ impl HdrInfo {
     }
 }
 
-// libswscale fails on these with "Impossible to convert". ycgco-re, ycgco-ro and ipt-c2 fail too, but AV1 has no code for them.
-const MATRICES_WITHOUT_SWSCALE: [&str; 6] = [
-    "ycgco",
-    "bt2020c",
-    "smpte2085",
-    "chroma-derived-nc",
-    "chroma-derived-c",
-    "ictcp",
-];
+const FULL_RANGE: &str = "the video is full range, and avet takes limited range only: convert the source to limited range first";
 
 #[derive(Deserialize)]
 struct ProbeOutput {
@@ -255,12 +265,18 @@ pub fn refuse_changing_colors(source_file: &Path, duration_secs: f64) -> Result<
             Err(_) => {}
         }
     }
-    match color_change(&frames) {
-        Some((what, from, to)) => anyhow::bail!(
+    if let Some((what, from, to)) = color_change(&frames) {
+        anyhow::bail!(
             "the {what} changes inside the video, from {from} to {to}: one encode cannot carry both, so convert the source to one first"
-        ),
-        None => Ok(()),
+        );
     }
+    if frames
+        .iter()
+        .any(|f| f.color_range.as_deref() == Some("pc"))
+    {
+        anyhow::bail!(FULL_RANGE);
+    }
+    Ok(())
 }
 
 fn color_change(frames: &[ProbeFrame]) -> Option<(&'static str, String, String)> {
@@ -325,11 +341,6 @@ impl HdrInfo {
     fn from_probe(probe: ProbeOutput) -> Self {
         let stream = probe.streams.into_iter().next().unwrap_or_default();
         let layout = crate::ffms2::pixel_layout_of(&stream.pix_fmt);
-        let not_yuv = layout.is_some_and(|l| l.not_yuv());
-        // FFMS2 subsamples full-width chroma between two samples, a siting AV1 has no code for.
-        let full_chroma = not_yuv || layout.is_some_and(|l| l.log2_chroma_w == 0);
-        // Full-height chroma it halves between two rows, which is `left` whatever the source's siting.
-        let full_height = layout.is_some_and(|l| l.log2_chroma_h == 0);
         let first = probe.frames.first();
         // HLG for DVB and some cameras: the VUI says BT.2020 and an alternative transfer SEI says HLG.
         let frame_transfer = first
@@ -359,27 +370,17 @@ impl HdrInfo {
             color_primaries: map_color_primaries(&primaries),
             transfer_characteristics: map_transfer(&transfer),
             matrix_coefficients: map_matrix(&matrix),
-            chroma_sample_position: match map_chroma(&stream.chroma_location) {
-                _ if full_chroma => None,
-                Some(2) if full_height => Some(1),
-                csp => csp,
-            },
-            chroma_center: full_chroma || stream.chroma_location == "center",
-            color_range: map_color_range(&stream.color_range),
-            not_yuv,
+            matrix,
+            chroma_sample_position: map_chroma(&stream.chroma_location),
+            chroma_center: stream.chroma_location == "center",
+            full_range: matches!(stream.color_range.as_str(), "pc" | "full")
+                || stream.pix_fmt.starts_with("yuvj"),
+            not_yuv: layout.is_some_and(|l| l.not_yuv()),
             rgb: layout.is_some_and(|l| l.rgb),
+            not_420: layout.is_some_and(|l| !l.is_420() || !matches!(l.depth, 8 | 10)),
+            pix_fmt: stream.pix_fmt.clone(),
             ..Default::default()
         };
-
-        let matrices: std::collections::BTreeSet<&str> =
-            std::iter::once(stream.color_space.as_str())
-                .chain(probe.frames.iter().filter_map(|f| f.color_space.as_deref()))
-                .filter(|m| !matches!(*m, "" | "unknown"))
-                .collect();
-        info.matrix_without_swscale = matrices.len() == 1
-            && matrices
-                .iter()
-                .all(|m| MATRICES_WITHOUT_SWSCALE.contains(m));
 
         let side_data: Vec<_> = probe
             .frames
@@ -486,7 +487,6 @@ pub struct Geometry {
     pub height: u32,
     pub crop: Option<Crop>,
     pub scale: Option<(u32, u32)>,
-    pub mirror: Option<Mirror>,
 }
 
 /// ST 2094-40's T.35 header up to the application identifier. `hevc.rs` strips exactly these
@@ -605,11 +605,7 @@ fn remap_active_area(
             out_h,
         ),
     );
-    match g.mirror {
-        Some(Mirror::Horizontal) => (right, left, top, bottom),
-        Some(Mirror::Vertical) => (left, right, bottom, top),
-        None => (left, right, top, bottom),
-    }
+    (left, right, top, bottom)
 }
 
 /// The color flags among `encoder_args` as mkvmerge options for `track`. mkvmerge takes
@@ -740,19 +736,10 @@ fn map_transfer(s: &str) -> Option<u32> {
 
 fn map_matrix(s: &str) -> Option<u32> {
     Some(match s {
-        "gbr" => 0,
         "bt709" => 1,
-        "fcc" => 4,
         "bt470bg" => 5,
         "smpte170m" => 6,
-        "smpte240m" => 7,
-        "ycgco" => 8,
         "bt2020nc" => 9,
-        "bt2020c" => 10,
-        "smpte2085" => 11,
-        "chroma-derived-nc" => 12,
-        "chroma-derived-c" => 13,
-        "ictcp" => 14,
         _ => return None,
     })
 }
@@ -764,14 +751,6 @@ fn map_chroma(s: &str) -> Option<u32> {
         "topleft" => 2,
         _ => return None,
     })
-}
-
-// SVT-AV1: 0=studio, its default, 1=full.
-fn map_color_range(s: &str) -> Option<u32> {
-    match s {
-        "pc" | "full" => Some(1),
-        _ => None,
-    }
 }
 
 fn val_to_f64(v: &serde_json::Value) -> f64 {

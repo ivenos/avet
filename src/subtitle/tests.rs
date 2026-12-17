@@ -73,3 +73,29 @@ fn only_what_ffmpeg_can_write_into_matroska_is_extracted() {
         );
     }
 }
+
+#[test]
+fn a_file_name_reaches_the_movie_filter_through_both_levels_of_escaping() {
+    assert_eq!(
+        movie_with_captions(r"/in/a'b:c,d[e]f;g\h=i ü %s.ts"),
+        r"movie=filename=/in/a\\\'b\\:c\,d\[e\]f\;g\\\\h\\=i ü %s.ts:s=v\\:0[out0+subcc]"
+    );
+}
+
+#[test]
+fn captions_lose_the_top_left_anchor_and_monospace_font_and_keep_italics() {
+    let decoded = "1\n00:00:00,934 --> 00:00:03,003\n<font face=\"Monospace\">{\\an7}(<i> chatter</i> )\n>> Safety first </font>\n\n";
+    assert_eq!(
+        plain_captions(decoded),
+        "1\n00:00:00,934 --> 00:00:03,003\n(<i> chatter</i> )\n>> Safety first\n\n"
+    );
+}
+
+#[test]
+fn a_caption_keeps_its_color() {
+    let decoded = "1\n00:00:01,301 --> 00:00:03,303\n<font face=\"Monospace\">{\\an7}<font color=\"#00ff00\">HELLO </font>\nthere </font>\n\n2\n00:00:04,000 --> 00:00:05,000\n<font face=\"Monospace\">{\\an7}WORLD </font>\n\n";
+    assert_eq!(
+        plain_captions(decoded),
+        "1\n00:00:01,301 --> 00:00:03,303\n<font color=\"#00ff00\">HELLO </font>\nthere\n\n2\n00:00:04,000 --> 00:00:05,000\nWORLD\n\n"
+    );
+}

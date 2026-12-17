@@ -212,7 +212,6 @@ pub struct ProbeContext<'a> {
     pub tq: &'a TargetQualityConfig,
     /// HDR or SDR as first signaled, then as FFVship read the source.
     pub display_model: &'a Mutex<DisplayModel>,
-    pub source_rgb: bool,
     pub gpu_id: u32,
     /// Held around FFVship: a second run on the same GPU adds VRAM, not throughput.
     pub gpu_lock: &'a Mutex<()>,
@@ -312,7 +311,7 @@ impl SolveResult {
     }
 }
 
-/// A chunk's encoder input as a file: FFVship resizes an encode to its source, so a scaled or mirrored one is held against this.
+/// A chunk's encoder input as a file: FFVship resizes an encode to its source, so a scaled one is held against this.
 pub struct Reference(PathBuf);
 
 impl Reference {
@@ -375,7 +374,6 @@ impl Reference {
             ctx.index,
             OpenOpts {
                 target_bit_depth: ctx.opts.target_bit_depth,
-                keep_subsampling: false,
             },
         )
         .context("open FFMS2 VideoSource")?
@@ -578,8 +576,7 @@ fn probe_opts(ctx: &ProbeContext) -> EncodeOptions {
         deinterlace: None,
         ..ctx.opts.clone()
     };
-    for (flag, value) in source_reading_tags(&ctx.opts.hdr_args, ctx.source_height, ctx.source_rgb)
-    {
+    for (flag, value) in source_reading_tags(&ctx.opts.hdr_args, ctx.source_height) {
         opts.hdr_args.extend([flag.to_string(), value.to_string()]);
     }
     opts
@@ -589,7 +586,6 @@ fn probe_opts(ctx: &ProbeContext) -> EncodeOptions {
 fn source_reading_tags(
     hdr_args: &[String],
     source_height: u32,
-    source_rgb: bool,
 ) -> Vec<(&'static str, &'static str)> {
     let signaled = |flag: &str| hdr_args.iter().any(|a| a == flag);
     let mut tags = Vec::new();
@@ -599,15 +595,6 @@ fn source_reading_tags(
             "--matrix-coefficients",
             if source_height > 650 { "1" } else { "5" },
         ));
-    }
-    // It takes untagged RGB for sRGB with BT.709 primaries, and guesses both from the matrix on the encode.
-    for (flag, srgb) in [
-        ("--transfer-characteristics", "13"),
-        ("--color-primaries", "1"),
-    ] {
-        if source_rgb && !signaled(flag) {
-            tags.push((flag, srgb));
-        }
     }
     tags
 }
@@ -632,14 +619,10 @@ pub fn measurable(opts: &EncodeOptions) -> bool {
 }
 
 fn uses_reference(opts: &EncodeOptions) -> bool {
-    opts.scale.is_some() || opts.mirror.is_some() || opts.linear_decode
+    opts.scale.is_some() || opts.linear_decode
 }
 
-/// RGB stays on the source: its reference is the 4:2:0 conversion, whose loss the score has to include.
 fn seek_misreads(ctx: &ProbeContext, scene: &SceneEntry) -> Result<bool> {
-    if ctx.source_rgb {
-        return Ok(false);
-    }
     let frames = match ctx.source_byte_index.len() {
         0 => u64::from(
             VideoSource::open(ctx.source, ctx.index, OpenOpts::default())
@@ -729,11 +712,9 @@ pub fn measure_final(
 
 /// A copy of `chunk` with its probes' tags in `copy`, false where they add none. The encode itself keeps its own.
 fn tag_as_probed(ctx: &ProbeContext, chunk: &Path, copy: &Path) -> Result<bool> {
-    let Some(filter) = av1_metadata_filter(&source_reading_tags(
-        &ctx.opts.hdr_args,
-        ctx.source_height,
-        ctx.source_rgb,
-    )) else {
+    let Some(filter) =
+        av1_metadata_filter(&source_reading_tags(&ctx.opts.hdr_args, ctx.source_height))
+    else {
         return Ok(false);
     };
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
@@ -1345,7 +1326,6 @@ fn measure_cambi(
             &index,
             OpenOpts {
                 target_bit_depth: opts.target_bit_depth,
-                keep_subsampling: false,
             },
         )
         .context("open FFMS2 VideoSource")?;

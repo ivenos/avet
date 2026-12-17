@@ -191,16 +191,16 @@ fn progress_is_logged_every_five_minutes_while_a_job_encodes() {
     state.begin(Path::new("/input/movies/film.mkv"), "film", 5000);
     assert_eq!(state.progress_line(at(1000)), None, "still preparing");
 
-    state.encoding(4, 400, resumed(1, 100, 1_048_576), 2, start);
+    state.encoding(4, 400, resumed(1, 100, 1_000_000), 2, start);
     assert_eq!(state.progress_line(at(299)), None);
-    state.chunk_done(None, 100, 2 * 1_048_576);
+    state.chunk_done(None, 100, 2_000_000);
     assert_eq!(
         state.progress_line(at(300)).as_deref(),
         Some("[film] 50% - chunk 2/4 - 0.3 fps - 3.0 MB - 10m00s left")
     );
     assert_eq!(state.progress_line(at(301)), None);
     assert_eq!(state.progress_line(at(599)), None);
-    state.chunk_done(None, 100, 1_048_576);
+    state.chunk_done(None, 100, 1_000_000);
     assert_eq!(
         state.progress_line(at(640)).as_deref(),
         Some("[film] 75% - chunk 3/4 - 0.3 fps - 4.0 MB - 5m20s left")

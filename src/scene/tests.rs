@@ -77,15 +77,6 @@ fn detection_vf_combined() {
 }
 
 #[test]
-fn the_matrix_is_retagged_before_any_other_filter() {
-    assert_eq!(with_convertible_matrix(None), "setparams=colorspace=bt709");
-    assert_eq!(
-        with_convertible_matrix(Some("crop=1920:800:0:140".into())),
-        "setparams=colorspace=bt709,crop=1920:800:0:140"
-    );
-}
-
-#[test]
 fn extra_split_no_split_needed() {
     let scenes = build_scene_entries(&[0, 100], 200);
     let result = apply_extra_split(scenes, 240);
@@ -212,7 +203,6 @@ fn hevc_main10() -> (HdrInfo, GpuFrames) {
         GpuFrames {
             crop: None,
             scale: None,
-            subsampling: PixelSubsampling::Yuv420,
             bit_depth: 10,
         },
     )
@@ -267,25 +257,6 @@ fn other_sources_stay_on_the_cpu() {
             ..hdr.clone()
         };
         assert!(!gpu_decodes(&hdr, &frames), "{codec}");
-    }
-    let gray = HdrInfo {
-        not_yuv: true,
-        ..hdr.clone()
-    };
-    assert!(!gpu_decodes(&gray, &frames));
-    let odd_matrix = HdrInfo {
-        matrix_without_swscale: true,
-        ..hdr.clone()
-    };
-    assert!(!gpu_decodes(&odd_matrix, &frames));
-    for subsampling in [PixelSubsampling::Yuv422, PixelSubsampling::Yuv444] {
-        assert!(!gpu_decodes(
-            &hdr,
-            &GpuFrames {
-                subsampling,
-                ..frames
-            }
-        ));
     }
     assert!(!gpu_decodes(
         &hdr,

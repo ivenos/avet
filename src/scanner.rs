@@ -8,7 +8,10 @@ use crate::resume::TempDir;
 pub const NAME_MAX: usize = 255;
 
 const EXTENSIONS: &[&str] = &[
-    "mkv", "mp4", "mov", "avi", "ts", "m2ts", "flv", "webm", "m4v",
+    "mkv", "mp4", "mov", "avi", "ts", "m2ts", "mts", "m2t", "flv", "webm", "m4v",
+];
+const OTHER_VIDEOS: &[&str] = &[
+    "mpg", "mpeg", "vob", "wmv", "asf", "3gp", "ogv", "mxf", "rmvb",
 ];
 
 pub fn fit_name(name: &str, suffix: &str) -> String {
@@ -210,6 +213,11 @@ fn is_video(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str()))
 }
 
+fn other_video(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_lowercase();
+    OTHER_VIDEOS.contains(&ext.as_str()).then_some(ext)
+}
+
 fn holds_video(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .into_iter()
@@ -273,6 +281,13 @@ fn collect_video_files(dir: &Path, rel: &Path, files: &mut Vec<(PathBuf, PathBuf
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with('.'))
         {
+            continue;
+        }
+        if let Some(ext) = other_video(&path) {
+            report(format!(
+                "skipping {}: avet doesn't read .{ext} files, remux it into MKV first",
+                path.display()
+            ));
             continue;
         }
         if is_video(&path) {

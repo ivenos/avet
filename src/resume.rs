@@ -256,6 +256,7 @@ pub struct TempDir {
     pub mux_path: PathBuf,
     pub timestamps_path: PathBuf,
     pub hdr10plus_path: PathBuf,
+    pub captions_path: PathBuf,
 }
 
 impl TempDir {
@@ -281,6 +282,7 @@ impl TempDir {
         let mux_path = path.join("muxed.mkv");
         let timestamps_path = path.join("timestamps.txt");
         let hdr10plus_path = path.join("hdr10plus.json");
+        let captions_path = path.join("captions.srt");
         Self {
             path,
             index_path,
@@ -302,6 +304,7 @@ impl TempDir {
             mux_path,
             timestamps_path,
             hdr10plus_path,
+            captions_path,
         }
     }
 
@@ -322,6 +325,24 @@ impl TempDir {
 
     pub fn chunk_path(&self, key: &str) -> PathBuf {
         self.chunks_dir.join(format!("{key}.ivf"))
+    }
+
+    pub fn remove_unfinished_chunks(&self) {
+        let done: DoneState =
+            load_json_or_default(&self.done_path, "done.json").unwrap_or_default();
+        let Ok(entries) = std::fs::read_dir(&self.chunks_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let finished = path
+                .file_stem()
+                .and_then(|key| done.chunks.get(key.to_str()?))
+                .is_some_and(|info| entry.metadata().is_ok_and(|m| m.len() == info.size_bytes));
+            if !finished {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
     fn record(&self) -> Option<String> {

@@ -41,6 +41,19 @@ for fixture in gop_h264.mkv gop_h264.mp4 gop_h264.ts gop_h264.flv gop_h264.mov g
     spawn case_gop "$fixture"
 done
 
+# AVCHD's .MTS and HDV's .m2t are transport streams like .ts
+case_ts_extension() { # EXTENSION FIXTURE
+    I="$WORKDIR/ext_$1/in"
+    O="$WORKDIR/ext_$1/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/$2" "$I/p/test.$1"
+    printf '%b' "$ENCODE" >"$I/p/encode.toml"
+    run_avet "$I" "$O" "$O/test.mkv" 300 || fail "$1: no output"
+    assert_frames_match "$O/test.mkv" "$MASTER"
+}
+spawn case_ts_extension MTS gop_mpeg2.m2ts
+spawn case_ts_extension m2t gop_h264.ts
+
 # an MP4 cut behind a keyframe: what the edit list hides stays hidden
 # The cut starts the sound at 3.3 s and the picture at frame 80, 33 ms apart, as in the source.
 case_cut() {

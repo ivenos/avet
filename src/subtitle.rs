@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::audio::Languages;
 use crate::config::{SubtitleConfig, SubtitleMode};
@@ -179,7 +179,7 @@ pub fn plan(
         && !languages.iter().any(|l| selected(Some(l)))
     {
         tracing::warn!(
-            "[{stem}] the language whitelist {:?} matched none of the subtitle tracks ({}) - the output has none",
+            "[{stem}] the language whitelist {:?} matched none of the subtitle tracks ({}) - all of them are left out",
             config.language_whitelist,
             languages.join(", ")
         );
@@ -272,6 +272,211 @@ pub fn identify(source: &Path, track_type: &str, options: &[&str]) -> Result<Vec
             language: t.properties.language,
         })
         .collect())
+}
+
+pub struct Captions {
+    pub path: PathBuf,
+    pub title: Option<String>,
+    pub sync_ms: i64,
+}
+
+pub fn closed_captions(
+    source: &Path,
+    config: &SubtitleConfig,
+    srt: &Path,
+    sync_ms: i64,
+    duration_secs: f64,
+    stem: &str,
+) -> Result<Option<Captions>> {
+    if config.mode == SubtitleMode::Strip {
+        return Ok(None);
+    }
+    if !srt.exists() {
+        if !carries_captions(source, duration_secs).context("look for closed captions")? {
+            return Ok(None);
+        }
+        let Some(path) = source.to_str() else {
+            tracing::warn!(
+                "[{stem}] the video carries closed captions, which ffmpeg cannot take from a file name that is not UTF-8 - left out"
+            );
+            return Ok(None);
+        };
+        extract_captions(path, srt, stem)?;
+    }
+    if std::fs::metadata(srt)?.len() == 0 {
+        return Ok(None);
+    }
+    let title = config.title.as_ref().map(|template| {
+        let disposition = crate::title::Disposition {
+            hearing_impaired: true,
+            ..Default::default()
+        };
+        let flags = crate::title::flags(crate::title::Kind::Subtitles, disposition, None);
+        crate::title::expand(
+            template,
+            &[
+                ("format", &crate::title::subtitle_format("subrip")),
+                ("flags", &flags),
+                ("title", ""),
+            ],
+        )
+    });
+    Ok(Some(Captions {
+        path: srt.to_path_buf(),
+        title,
+        sync_ms,
+    }))
+}
+
+fn carries_captions(source: &Path, duration_secs: f64) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        frames: Vec<Frame>,
+    }
+    #[derive(Deserialize)]
+    struct Frame {
+        #[serde(default)]
+        side_data_list: Vec<SideData>,
+    }
+    #[derive(Deserialize)]
+    struct SideData {
+        #[serde(default)]
+        side_data_type: String,
+    }
+
+    for share in [0.0, 0.2, 0.5, 0.8] {
+        let interval = if share > 0.0 {
+            format!("+{:.3}%+#300", duration_secs * share)
+        } else {
+            "%+#300".to_string()
+        };
+        let probe: Result<Probe> = crate::ext::ffprobe_json(
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-read_intervals",
+                &interval,
+                "-show_entries",
+                "frame_side_data=side_data_type",
+                "-of",
+                "json",
+            ],
+            source,
+        );
+        let probe = match probe {
+            Ok(p) => p,
+            Err(e) if share == 0.0 || crate::job::is_transient(&e) => return Err(e),
+            // ffprobe ends with an error on a demuxer that cannot seek.
+            Err(_) => continue,
+        };
+        if probe
+            .frames
+            .iter()
+            .flat_map(|f| &f.side_data_list)
+            .any(|s| s.side_data_type == "ATSC A53 Part 4 Closed Captions")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn extract_captions(source: &str, srt: &Path, stem: &str) -> Result<()> {
+    let _doing = crate::status::doing("taking the closed captions from the video");
+    let part = srt.with_extension("srt.part");
+    let mut cmd = std::process::Command::new(crate::ext::external_bin("ffmpeg"));
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        .args(["-f", "lavfi", "-i"])
+        .arg(movie_with_captions(source))
+        .args(["-map", "0:s", "-c:s", "srt", "-f", "srt"])
+        .arg(&part);
+    let out = crate::ext::output_with_timeout(
+        &mut cmd,
+        crate::ext::whole_file_timeout(Path::new(source), 3600),
+        "ffmpeg taking the closed captions",
+    )?;
+    if !out.status.success() {
+        return Err(crate::ext::tool_error(
+            "ffmpeg taking the closed captions",
+            out.status,
+            &String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    let text =
+        std::fs::read_to_string(&part).with_context(|| format!("read {}", part.display()))?;
+    let _ = std::fs::remove_file(&part);
+    let plain = plain_captions(&text);
+    match plain.lines().filter(|l| l.contains(" --> ")).count() {
+        0 => tracing::info!("[{stem}] the video carries closed-caption data, but no captions"),
+        n => tracing::info!("[{stem}] {n} closed captions from the video: an SRT subtitle track"),
+    }
+    crate::resume::write_atomic(srt, plain.as_bytes())
+}
+
+/// ffmpeg reads a filter graph twice, the graph first and then the filter's options, and each removes a level of escaping.
+fn movie_with_captions(path: &str) -> String {
+    let escape = |text: &str, special: &str| {
+        text.chars().fold(String::new(), |mut out, c| {
+            if special.contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+            out
+        })
+    };
+    let options = format!(
+        "filename={}:s={}",
+        escape(path, "\\':="),
+        escape("v:0", "\\':=")
+    );
+    format!("movie={}[out0+subcc]", escape(&options, "\\'[],;"))
+}
+
+/// ffmpeg's caption decoder gives every caption a top-left anchor and a monospace font.
+fn plain_captions(srt: &str) -> String {
+    const FACE: &str = "<font face=\"Monospace\">";
+    let mut text = srt.to_string();
+    while let Some(start) = text.find(FACE) {
+        let body = start + FACE.len();
+        if let Some(close) = closing_font(&text[body..]) {
+            text.replace_range(body + close..body + close + "</font>".len(), "");
+        }
+        text.replace_range(start..body, "");
+    }
+    while let Some(start) = text.find("{\\an") {
+        match text[start..].find('}') {
+            Some(end) => text.replace_range(start..start + end + 1, ""),
+            None => break,
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+fn closing_font(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    loop {
+        let close = at + text[at..].find("</font>")?;
+        match text[at..].find("<font").map(|i| at + i) {
+            Some(open) if open < close => {
+                depth += 1;
+                at = open + "<font".len();
+            }
+            _ if depth == 0 => return Some(close),
+            _ => {
+                depth -= 1;
+                at = close + "</font>".len();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

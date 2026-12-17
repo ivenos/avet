@@ -2,12 +2,6 @@ use super::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-const CHUNK: SceneEntry = SceneEntry {
-    index: 0,
-    start_frame: 0,
-    end_frame: 99,
-};
-
 fn params(pairs: &[(&str, i64)]) -> HashMap<String, toml::Value> {
     pairs
         .iter()
@@ -335,47 +329,7 @@ fn a_chunk_left_short_is_retried_and_one_with_extra_frames_is_not() {
 }
 
 #[test]
-fn a_mirror_turns_the_deinterlaced_fields_and_not_the_combed_frame() {
-    let format = PixelFormat {
-        pix_fmt: 0,
-        bit_depth: 8,
-        subsampling: PixelSubsampling::Yuv422,
-    };
-    let opts = EncodeOptions {
-        deinterlace: Some(crate::interlace::FieldOrder::Tff),
-        mirror: Some(Mirror::Vertical),
-        scale: Some((320, 180)),
-        ..Default::default()
-    };
-    let chain = filter_chain(&opts, &format, &CHUNK);
-    assert_eq!(
-        &chain[..2],
-        ["bwdif=mode=send_frame:parity=tff:deint=all", "vflip"]
-    );
-    assert!(chain[2].starts_with("scale=320:180"), "{chain:?}");
-    assert_eq!(
-        filter_chain(
-            &EncodeOptions {
-                mirror: Some(Mirror::Horizontal),
-                ..Default::default()
-            },
-            &PixelFormat {
-                subsampling: PixelSubsampling::Yuv420,
-                ..format
-            },
-            &CHUNK,
-        ),
-        ["hflip"]
-    );
-}
-
-#[test]
 fn the_deinterlacer_leaves_out_the_film_frames_inside_the_chunk_one_frame_late() {
-    let format = PixelFormat {
-        pix_fmt: 0,
-        bit_depth: 8,
-        subsampling: PixelSubsampling::Yuv420,
-    };
     let opts = EncodeOptions {
         deinterlace: Some(crate::interlace::FieldOrder::Tff),
         film_frames: vec![(10, 19), (100, 200), (300, 400)],
@@ -387,59 +341,19 @@ fn the_deinterlacer_leaves_out_the_film_frames_inside_the_chunk_one_frame_late()
         end_frame,
     };
     assert_eq!(
-        filter_chain(&opts, &format, &chunk(15, 150)),
+        filter_chain(&opts, &chunk(15, 150)),
         [
             "bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,1,5)+between(n,86,136))'"
         ]
     );
     assert_eq!(
-        filter_chain(&opts, &format, &chunk(20, 99)),
+        filter_chain(&opts, &chunk(20, 99)),
         ["bwdif=mode=send_frame:parity=tff:deint=all"]
     );
     assert_eq!(
-        filter_chain(&opts, &format, &chunk(320, 330)),
+        filter_chain(&opts, &chunk(320, 330)),
         ["bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,1,11))'"]
     );
-}
-
-#[test]
-fn a_flip_that_moves_sited_chroma_runs_at_full_chroma_resolution() {
-    let yuv420 = PixelFormat {
-        pix_fmt: 0,
-        bit_depth: 10,
-        subsampling: PixelSubsampling::Yuv420,
-    };
-    let flip = |mirror, loc| {
-        filter_chain(
-            &EncodeOptions {
-                mirror: Some(mirror),
-                chroma_loc: Some(loc),
-                ..Default::default()
-            },
-            &yuv420,
-            &CHUNK,
-        )
-    };
-    assert_eq!(
-        flip(Mirror::Horizontal, "left"),
-        [
-            "scale=iw:ih:in_chroma_loc=left,format=yuv444p10le",
-            "hflip",
-            "scale=iw:ih:in_chroma_loc=left:out_chroma_loc=left",
-            "format=yuv420p10le",
-        ]
-    );
-    assert_eq!(
-        flip(Mirror::Vertical, "topleft")[..2],
-        [
-            "scale=iw:ih:in_chroma_loc=topleft,format=yuv444p10le",
-            "vflip"
-        ]
-    );
-    assert_eq!(flip(Mirror::Vertical, "left"), ["vflip"]);
-    assert_eq!(flip(Mirror::Horizontal, "center"), ["hflip"]);
-    assert!(!Mirror::Vertical.moves_chroma("topleft", PixelSubsampling::Yuv422));
-    assert!(Mirror::Horizontal.moves_chroma("left", PixelSubsampling::Yuv422));
 }
 
 #[test]

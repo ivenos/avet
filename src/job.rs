@@ -7,7 +7,7 @@ use std::time::Instant;
 use crate::audio;
 use crate::config::{Config, Encoder, TargetQualityConfig, VideoMode};
 use crate::encode::{self, EncodeOptions};
-use crate::ffms2::{self, Crop, PixelSubsampling};
+use crate::ffms2::{self, Crop};
 use crate::hdr::DynamicHdr;
 use crate::resume::{CrfCache, DoneFile, SceneEntry, TempDir};
 use crate::scanner::Job;
@@ -76,7 +76,6 @@ struct WorkerCtx<'a> {
     config: &'a Config,
     opts: &'a EncodeOptions,
     tq_display_model: Option<Mutex<target_quality::DisplayModel>>,
-    source_rgb: bool,
     tq_gpu_id: Option<u32>,
     gpu_lock: Mutex<()>,
     source_width: u32,
@@ -153,6 +152,10 @@ fn run_encode(
     started: Instant,
 ) -> Result<()> {
     crate::status::activity("reading the source");
+    let hdr = crate::hdr::detect(&job.source_file)?;
+    if let Some(reason) = hdr.unsupported() {
+        bail!(reason);
+    }
     let audio_plan = audio::plan(&job.source_file, &config.audio, stem, &temp.path)?;
     for line in audio_plan.summary_lines() {
         tracing::info!("[{stem}] audio {line}");
@@ -171,6 +174,11 @@ fn run_encode(
         frame_accurate_source(&job.source_file, temp, stem)?
     };
     let mut video_source = open_indexed(&video_file, &temp.index_path, stem)?;
+    if video_source.info.rotated_or_mirrored {
+        bail!(
+            "the video is rotated or mirrored on playback, and avet takes upright video only: rotate the picture itself first"
+        );
+    }
     let source_video = probe_source_video(&job.source_file)?;
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
     let mut source_timestamps = video_source.timestamps_ms()?;
@@ -215,13 +223,12 @@ fn run_encode(
             (fps_num, fps_den)
         }
     };
-    for note in ffms2::conversion_notes(&video_source.decoded, config.target_bit_depth()) {
+    if let Some(note) = ffms2::conversion_note(&video_source.decoded, config.target_bit_depth()) {
         tracing::info!("[{stem}] {note}");
     }
     let input_depth = ffms2::output_depth(&video_source.decoded, config.target_bit_depth());
     let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
-    let subsampling = video_source.decoded.subsampling;
     drop(video_source);
 
     let threads_per_worker = config
@@ -249,9 +256,7 @@ fn run_encode(
         1
     };
 
-    let hdr = crate::hdr::detect(&job.source_file)?;
     let chroma_center = hdr.chroma_center;
-    let source_rgb = hdr.rgb;
     let hevc_source = hdr.codec_name == "hevc";
     // FFMS2 hands out the RPU of HEVC only, and AV1 has a form for profiles 7 and 8 only.
     let dv = config.avet.dv && hevc_source && hdr.dv_profile.is_none_or(|p| matches!(p, 7 | 8));
@@ -382,12 +387,6 @@ fn run_encode(
     });
     let deinterlace =
         crate::interlace::detect(&video_file, duration_secs, &temp.interlace_cache, stem)?;
-    if let Some(mirror) = video_info.orientation.mirror {
-        tracing::info!(
-            "[{stem}] the display matrix mirrors the picture, so the frames get {}",
-            mirror.filter()
-        );
-    }
 
     let (scale_target, crop, scene_vf) = compute_output_params(
         video_info.width,
@@ -396,7 +395,6 @@ fn run_encode(
         crop_str.as_deref(),
         config.avet.scale,
         deinterlace,
-        subsampling,
         stem,
     );
 
@@ -429,7 +427,7 @@ fn run_encode(
         .cloned()
         .chain(config.encoder_params.keys().map(|k| format!("--{k}")))
         .collect();
-    let colors = untagged_hd_colors(&tags, hdr.not_yuv, video_info.height, output_height);
+    let colors = untagged_hd_colors(&tags, video_info.height, output_height);
     if !colors.is_empty() {
         tracing::info!(
             "[{stem}] untagged HD source encoded at {output_height} lines: tagged as BT.709"
@@ -461,7 +459,6 @@ fn run_encode(
         } else {
             Vec::new()
         },
-        mirror: video_info.orientation.mirror,
         chroma_loc: Some(hdr.chroma_loc()),
         fps_num: encoder_fps_num,
         fps_den: encoder_fps_den,
@@ -493,10 +490,9 @@ fn run_encode(
         let gpu_frames = deinterlace.is_none().then_some(scene::GpuFrames {
             crop,
             scale: scale_target,
-            subsampling,
             bit_depth: source_depth,
         });
-        let mut scenes = scene::detect(
+        let (mut scenes, decoder_errors) = scene::detect(
             &video_file,
             &config.scene_detection,
             scene_vf.as_deref(),
@@ -506,11 +502,18 @@ fn run_encode(
         )?;
         let detected = scenes.last().map_or(0, |s| s.end_frame + 1);
         let gap = (video_info.num_frames as u64).saturating_sub(detected);
-        if gap > 0 && leading_frames(&video_file, &source_timestamps, gap)? == gap {
+        let cut = gap > 0 && leading_frames(&video_file, &source_timestamps, gap)? == gap;
+        if cut {
             tracing::info!(
-                "[{stem}] the first {gap} frames do not decode on their own and are left out: scene cuts move by as many"
+                "[{stem}] the video starts inside a group of pictures: its first {gap} frames do not decode on their own and are left out"
             );
             shift_scenes(&mut scenes, gap);
+        }
+        let decoder_errors = crate::ext::tail(&decoder_errors, 20);
+        match decoder_errors.as_str() {
+            "" => {}
+            errors if cut => tracing::debug!("[{stem}] ffmpeg scene detection: {errors}"),
+            errors => tracing::warn!("[{stem}] ffmpeg scene detection: {errors}"),
         }
         crate::resume::write_scenes(&temp.scenes_path, &scenes)?;
         tracing::info!(
@@ -734,7 +737,6 @@ fn run_encode(
         config,
         opts: &encode_opts,
         tq_display_model,
-        source_rgb,
         tq_gpu_id,
         gpu_lock: Mutex::new(()),
         source_width: video_info.width,
@@ -914,7 +916,22 @@ fn run_encode(
     let (out_w, out_h) = scale_target
         .or(encode_opts.crop.map(|c| (c.w, c.h)))
         .unwrap_or((video_info.width, video_info.height));
-    video_args.extend(source_video.display_args(out_w, out_h, video_info.orientation.roll));
+    video_args.extend(source_video.display_args(out_w, out_h));
+    let captions = match crate::subtitle::closed_captions(
+        &job.source_file,
+        &config.subtitles,
+        &temp.captions_path,
+        offset_ms,
+        duration_secs,
+        stem,
+    ) {
+        Ok(captions) => captions,
+        Err(e) if is_transient(&e) => return Err(e),
+        Err(e) => {
+            tracing::warn!("[{stem}] closed captions left out: {e:#}");
+            None
+        }
+    };
     let video = MuxVideo {
         path: &video_only,
         args: video_args,
@@ -924,6 +941,7 @@ fn run_encode(
         remove: true,
         expected_frames: Some(total_frames),
         tags,
+        captions,
     };
     finalize(
         job,
@@ -1258,6 +1276,8 @@ struct MuxVideo<'a> {
     expected_frames: Option<u64>,
     /// None for `video = copy` and without `avet.provenance`.
     tags: Option<crate::provenance::Tags>,
+    /// None for `video = copy`, which keeps them in the video.
+    captions: Option<crate::subtitle::Captions>,
 }
 
 fn finalize(
@@ -1300,6 +1320,7 @@ fn finalize(
     }
     let mut sources = audio::Sources::new(audio_plan, subtitles);
     sources.strip(&job.source_file, &config.avet.strip, subtitles.keeps_ass)?;
+    sources.captions = video.captions;
     if config.avet.provenance {
         let name = job
             .source_file
@@ -1473,11 +1494,11 @@ fn done_summary(source_bytes: u64, output_bytes: u64, secs: u64, details: &[Stri
 }
 
 pub fn format_size(bytes: u64) -> String {
-    let mb = bytes as f64 / 1_048_576.0;
-    if mb < 1024.0 {
+    let mb = bytes as f64 / 1e6;
+    if mb < 1000.0 {
         format!("{mb:.1} MB")
     } else {
-        format!("{:.2} GB", mb / 1024.0)
+        format!("{:.2} GB", mb / 1000.0)
     }
 }
 
@@ -1645,7 +1666,7 @@ fn realign_copied_video(
         return Ok(());
     }
     tracing::info!(
-        "[{stem}] moving the copied video by {video_ms} ms and the rest by {others_ms} ms"
+        "[{stem}] mkvmerge retimed the copied video: moving it by {video_ms} ms and the other tracks by {others_ms} ms to keep the source's offsets"
     );
 
     let muxed = track_types(&temp.mux_path)?;
@@ -2002,7 +2023,7 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         "[{}] chunk {n_chunks}/{} - {pct}% - {enc_fps:.1} fps - {:.1} MB{eta}",
         w.stem,
         w.total_chunks,
-        size_bytes as f64 / 1_048_576.0
+        size_bytes as f64 / 1e6
     );
     Ok(())
 }
@@ -2064,7 +2085,6 @@ fn probe_context<'a>(w: &'a WorkerCtx) -> Option<target_quality::ProbeContext<'a
         opts: w.opts,
         tq: w.config.target_quality.as_ref()?,
         display_model: w.tq_display_model.as_ref()?,
-        source_rgb: w.source_rgb,
         gpu_id: w.tq_gpu_id?,
         gpu_lock: &w.gpu_lock,
         source_width: w.source_width,
@@ -2293,8 +2313,14 @@ pub fn handle_failure(
         || is_transient(err)
         || !mark_failed(job, &temp, stem, err, profile);
     crate::status::failed(&reason(err), retried);
+    if !source_moved {
+        temp.remove_unfinished_chunks();
+    }
     // Still loud - a typo in encode.toml has to be seen - but not a verdict on the file.
     if retried {
+        for path in [&temp.mux_path, &temp.tracks_path, &temp.video_path] {
+            let _ = std::fs::remove_file(path);
+        }
         let wait = if shutting_down {
             ctx.poll
         } else {
@@ -2307,7 +2333,10 @@ pub fn handle_failure(
         );
     } else {
         RETRIES.clear(job);
-        tracing::error!("[{stem}] job failed - source kept, temp dir preserved\n{err:#}");
+        tracing::error!(
+            "[{stem}] job failed - the source stays, {} keeps the reason\n{err:#}",
+            temp.failed_path.display()
+        );
         crate::notify::failed(&job.name(), &reason(err));
     }
 }
@@ -2413,6 +2442,7 @@ fn run_copy(
         remove: false,
         expected_frames: None,
         tags: None,
+        captions: None,
     };
     finalize(
         job,
@@ -2545,14 +2575,9 @@ fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
 }
 
 /// Players and FFVship guess the colors of an untagged picture from its height, BT.709 above 650 lines.
-fn untagged_hd_colors(
-    hdr_args: &[String],
-    not_yuv: bool,
-    source_height: u32,
-    output_height: u32,
-) -> Vec<String> {
+fn untagged_hd_colors(hdr_args: &[String], source_height: u32, output_height: u32) -> Vec<String> {
     let tagged = |flag: &str| hdr_args.iter().any(|a| a == flag);
-    if not_yuv || source_height <= 650 || output_height > 650 || tagged("--matrix-coefficients") {
+    if source_height <= 650 || output_height > 650 || tagged("--matrix-coefficients") {
         return Vec::new();
     }
     [
@@ -2574,7 +2599,6 @@ fn compute_output_params(
     crop_str: Option<&str>,
     target_height: Option<u32>,
     deinterlace: Option<crate::interlace::FieldOrder>,
-    subsampling: PixelSubsampling,
     stem: &str,
 ) -> (Option<(u32, u32)>, Option<Crop>, Option<String>) {
     // Once, here: Y4M writer, detection filter and FFVship all read this rectangle.
@@ -2613,15 +2637,11 @@ fn compute_output_params(
 
     // Interlaced 4:2:0 alternates fields by chroma row, so a crop from row 2 would swap them.
     let src_crop = match (src_crop, deinterlace) {
-        (Some(c), Some(_))
-            if subsampling == PixelSubsampling::Yuv420 && c.y % 4 == 2 && c.h > 2 =>
-        {
-            Some(Crop {
-                y: c.y + 2,
-                h: c.h - 2,
-                ..c
-            })
-        }
+        (Some(c), Some(_)) if c.y % 4 == 2 && c.h > 2 => Some(Crop {
+            y: c.y + 2,
+            h: c.h - 2,
+            ..c
+        }),
         (c, _) => c,
     };
 
@@ -2732,7 +2752,6 @@ fn profile_fingerprint(
         crop,
         deinterlace,
         film_frames,
-        mirror,
         fps_num,
         fps_den,
         target_bit_depth,
@@ -2758,9 +2777,6 @@ fn profile_fingerprint(
     }
     if !film_frames.is_empty() {
         parts.push(format!("film_frames={film_frames:?}"));
-    }
-    if let Some(mirror) = mirror {
-        parts.push(format!("mirror={mirror:?}"));
     }
     if *linear_decode {
         parts.push("linear_decode".to_string());
@@ -2901,7 +2917,7 @@ fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
         if next == state {
             unchanged += 1;
             if unchanged >= STABLE_SAMPLES {
-                return Ok(true);
+                return copied(path, state, stem);
             }
         } else {
             unchanged = 0;
@@ -2919,8 +2935,55 @@ fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
     }
 }
 
+type FileState = (u64, Option<std::time::SystemTime>);
+
+/// Neither the mtime nor its age tells a stalled copy from a finished file: `rsync --partial` leaves 1970.
+fn copied(path: &Path, state: FileState, stem: &str) -> Result<bool> {
+    static SEEN: Mutex<std::collections::BTreeMap<PathBuf, (FileState, Instant)>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let Ok(Some(why)) = crate::container::unfinished(path) else {
+        seen.remove(path);
+        return Ok(true);
+    };
+    let since = match seen.get(path) {
+        Some(&(then, since)) if then == state => since,
+        _ => {
+            seen.insert(path.to_path_buf(), (state, Instant::now()));
+            Instant::now()
+        }
+    };
+    let limit_ms: u64 = std::env::var("AVET_STALLED_COPY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3_600_000);
+    let stalled = since.elapsed().as_millis() >= u128::from(limit_ms);
+    let unchanged_for = format_duration(limit_ms / 1000);
+    match why {
+        crate::container::Unfinished::Zeros if stalled => {
+            tracing::info!(
+                "[{stem}] {} has ended in zeros for {unchanged_for} without changing - taken as finished",
+                path.display()
+            );
+            Ok(true)
+        }
+        crate::container::Unfinished::Short if stalled => bail!(
+            "{} ends before its container says and hasn't changed for {unchanged_for}: finish the copy, or remux what there is first",
+            path.display()
+        ),
+        _ => {
+            crate::scanner::report(format!(
+                "[{stem}] {} {} - waiting for the copy to finish",
+                path.display(),
+                why.reason()
+            ));
+            Ok(false)
+        }
+    }
+}
+
 /// The pair that has to hold still for a copy to be done.
-fn file_state(path: &Path) -> (u64, Option<std::time::SystemTime>) {
+fn file_state(path: &Path) -> FileState {
     match std::fs::metadata(path) {
         Ok(m) => (m.len(), m.modified().ok()),
         Err(_) => (0, None),
@@ -3203,8 +3266,7 @@ impl SourceVideo {
         }
     }
 
-    /// `roll` in degrees counter-clockwise, as Matroska's ProjectionPoseRoll.
-    fn display_args(&self, width: u32, height: u32, roll: i64) -> Vec<String> {
+    fn display_args(&self, width: u32, height: u32) -> Vec<String> {
         let mut args = Vec::new();
         if let Some((n, d)) = self.sar.filter(|&(n, d)| n > 0 && d > 0 && n != d) {
             let display_width = (u64::from(width) * u64::from(n) + u64::from(d) / 2) / u64::from(d);
@@ -3212,9 +3274,6 @@ impl SourceVideo {
                 "--display-dimensions".into(),
                 format!("0:{display_width}x{height}"),
             ]);
-        }
-        if roll != 0 {
-            args.extend(["--projection-pose-roll".into(), format!("0:{roll}")]);
         }
         args
     }

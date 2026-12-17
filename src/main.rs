@@ -1,6 +1,7 @@
 mod audio;
 mod av1;
 mod config;
+mod container;
 mod crop;
 mod encode;
 mod ext;

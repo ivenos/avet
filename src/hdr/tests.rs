@@ -21,8 +21,7 @@ fn h273_transfer() {
 #[test]
 fn h273_matrix_uses_ffprobe_shortnames() {
     assert_eq!(map_matrix("bt2020nc"), Some(9));
-    assert_eq!(map_matrix("bt2020c"), Some(10));
-    assert_eq!(map_matrix("ictcp"), Some(14));
+    assert_eq!(map_matrix("smpte170m"), Some(6));
 }
 
 #[test]
@@ -61,58 +60,94 @@ fn encoder_args_only_for_set_fields() {
 }
 
 #[test]
-fn rgb_and_gray_are_described_as_what_ffms2_turns_them_into() {
-    let rgb = HdrInfo {
-        color_primaries: Some(1),
-        transfer_characteristics: Some(13),
-        matrix_coefficients: Some(0),
-        color_range: Some(1),
-        not_yuv: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        rgb.encoder_args(),
-        [
-            "--color-primaries",
-            "1",
-            "--transfer-characteristics",
-            "13",
-            "--matrix-coefficients",
-            "5",
-        ]
-    );
-
-    let probed = |pix_fmt: &str| {
+fn what_adr_0001_leaves_out_is_refused() {
+    let probed = |stream: &str| {
         HdrInfo::from_probe(
-            serde_json::from_str(&format!(r#"{{"streams": [{{"pix_fmt": "{pix_fmt}"}}]}}"#))
-                .unwrap(),
+            serde_json::from_str(&format!(r#"{{"streams": [{{{stream}}}]}}"#)).unwrap(),
         )
     };
-    for fmt in [
-        "gbrp",
-        "bgr0",
-        "rgb24",
-        "rgba64le",
-        "x2rgb10le",
-        "pal8",
-        "gray",
-        "gray10le",
-        "ya8",
-        "monow",
+    let refusal = |stream: &str| probed(stream).unsupported().unwrap_or_default();
+    for fmt in ["gbrp", "bgr0", "rgb24", "rgba64le", "x2rgb10le"] {
+        assert!(
+            refusal(&format!(r#""pix_fmt": "{fmt}""#)).contains("is RGB"),
+            "{fmt}"
+        );
+    }
+    for fmt in ["pal8", "gray", "gray10le", "ya8", "monow"] {
+        assert!(
+            refusal(&format!(r#""pix_fmt": "{fmt}""#)).contains("grayscale"),
+            "{fmt}"
+        );
+    }
+    for full in [
+        r#""pix_fmt": "yuvj420p""#,
+        r#""pix_fmt": "yuv420p", "color_range": "pc""#,
     ] {
-        assert!(probed(fmt).not_yuv, "{fmt}");
+        assert!(refusal(full).contains("full range"), "{full}");
+    }
+    for matrix in [
+        "gbr",
+        "fcc",
+        "smpte240m",
+        "ycgco",
+        "bt2020c",
+        "smpte2085",
+        "chroma-derived-nc",
+        "chroma-derived-c",
+        "ictcp",
+        "ycgco-re",
+        "ycgco-ro",
+        "ipt-c2",
+    ] {
+        assert!(
+            refusal(&format!(r#""color_space": "{matrix}""#))
+                .contains(&format!("the {matrix} color matrix")),
+            "{matrix}"
+        );
+    }
+    let on_the_first_frame = HdrInfo::from_probe(
+        serde_json::from_str(
+            r#"{"streams": [{"color_space": "unknown"}], "frames": [{"color_space": "ictcp"}]}"#,
+        )
+        .unwrap(),
+    );
+    assert!(on_the_first_frame.unsupported().is_some());
+    for transfer in ["log100", "log316"] {
+        assert!(
+            refusal(&format!(r#""color_transfer": "{transfer}""#)).contains("logarithmic"),
+            "{transfer}"
+        );
     }
     for fmt in [
-        "yuv420p",
-        "yuvj420p",
+        "yuv422p",
+        "yuv422p10le",
+        "yuv444p",
         "yuv444p12le",
-        "nv12",
-        "p010le",
+        "yuv440p",
+        "yuv411p",
         "yuyv422",
         "y210le",
-        "",
+        "yuv420p12le",
+        "yuv420p9le",
     ] {
-        assert!(!probed(fmt).not_yuv, "{fmt}");
+        assert!(
+            refusal(&format!(r#""pix_fmt": "{fmt}""#)).contains(&format!(
+                "the video is {fmt}, and avet takes 4:2:0 at 8 or 10 bits only"
+            )),
+            "{fmt}"
+        );
+    }
+    for kept in [
+        r#""pix_fmt": "yuv420p", "color_range": "tv""#,
+        r#""pix_fmt": "yuv420p10le""#,
+        r#""pix_fmt": "nv12""#,
+        r#""pix_fmt": "p010le""#,
+        r#""pix_fmt": """#,
+        r#""color_space": "bt470bg", "color_transfer": "smpte170m""#,
+        r#""color_space": "bt2020nc", "color_transfer": "arib-std-b67""#,
+        r#""color_space": "unknown""#,
+    ] {
+        assert_eq!(probed(kept).unsupported(), None, "{kept}");
     }
 }
 
@@ -170,10 +205,6 @@ fn profile_5_is_known_by_its_record_and_without_one_by_its_rpu() {
     assert!(av1(0).ipt_base_layer());
     assert!(!av1(1).ipt_base_layer());
     assert_eq!(rpu(1).hdr_type, "Dolby Vision");
-
-    let rgb =
-        info(r#"{"streams": [{"pix_fmt": "bgr0", "color_space": "gbr", "color_range": "pc"}]}"#);
-    assert!(rgb.not_yuv && !rgb.encoder_args().contains(&"--color-range".to_string()));
 }
 
 #[test]
@@ -262,65 +293,6 @@ fn a_pq_or_hlg_transfer_from_the_first_frame_brings_its_primaries_and_matrix() {
         ),
         (Some(9), Some(16), Some(9))
     );
-}
-
-#[test]
-fn only_one_matrix_swscale_cannot_convert_across_the_stream_and_its_frames_is_converted_around() {
-    let refused =
-        |json: &str| HdrInfo::from_probe(probe_json(json).unwrap()).matrix_without_swscale;
-    for m in [
-        "ycgco",
-        "bt2020c",
-        "smpte2085",
-        "chroma-derived-nc",
-        "chroma-derived-c",
-        "ictcp",
-    ] {
-        assert!(map_matrix(m).is_some(), "{m}");
-        assert!(
-            refused(&format!(r#"{{"streams": [{{"color_space": "{m}"}}]}}"#)),
-            "{m}"
-        );
-        assert!(
-            refused(&format!(
-                r#"{{"streams": [{{"color_space": "unknown"}}], "frames": [{{"color_space": "{m}"}}]}}"#
-            )),
-            "{m}"
-        );
-        assert!(
-            !refused(&format!(
-                r#"{{"streams": [{{"color_space": "bt709"}}], "frames": [{{"color_space": "{m}"}}]}}"#
-            )),
-            "{m}"
-        );
-        assert!(
-            !refused(&format!(
-                r#"{{"streams": [{{"color_space": "{m}"}}], "frames": [{{"color_space": "bt2020nc"}}]}}"#
-            )),
-            "{m}"
-        );
-    }
-    for m in [
-        "bt709",
-        "bt2020nc",
-        "bt470bg",
-        "smpte170m",
-        "smpte240m",
-        "fcc",
-        "gbr",
-        "unknown",
-        "",
-        "ycgco-re",
-        "ycgco-ro",
-        "ipt-c2",
-    ] {
-        assert!(
-            !refused(&format!(
-                r#"{{"streams": [{{"color_space": "{m}"}}], "frames": [{{"color_space": "{m}"}}]}}"#
-            )),
-            "{m}"
-        );
-    }
 }
 
 fn change_in(frames: &str) -> Option<(&'static str, String, String)> {
@@ -475,32 +447,20 @@ fn a_recording_that_decodes_nothing_in_its_first_packets_is_probed_again_by_time
 }
 
 #[test]
-fn chroma_that_ffms2_subsamples_is_described_as_centered() {
-    let info =
-        |pix_fmt: &str, location: &str| {
-            HdrInfo::from_probe(serde_json::from_str(&format!(
-        r#"{{"streams": [{{"pix_fmt": "{pix_fmt}", "chroma_location": "{location}"}}]}}"#
-    )).unwrap())
-        };
-
-    let full = info("yuv444p10le", "left");
-    assert_eq!(
-        (full.chroma_loc(), full.chroma_sample_position),
-        ("center", None)
-    );
-    assert_eq!(info("gbrp", "unspecified").chroma_loc(), "center");
-    // 4:4:0 has full-width chroma as well, which the name does not say as plainly.
-    assert_eq!(info("yuvj440p", "unspecified").chroma_loc(), "center");
-
-    assert_eq!(info("yuv420p10le", "topleft").chroma_loc(), "topleft");
-    assert_eq!(info("yuv420p", "unspecified").chroma_loc(), "left");
-    assert_eq!(info("yuv422p", "left").chroma_loc(), "left");
-    assert_eq!(info("yuv422p10le", "topleft").chroma_loc(), "left");
-    assert_eq!(
-        info("yuv422p10le", "topleft").chroma_sample_position,
-        Some(1)
-    );
-    assert_eq!(info("yuvj420p", "center").chroma_loc(), "center");
+fn the_chroma_siting_is_the_one_the_stream_names() {
+    let siting = |location: &str| {
+        let i = HdrInfo::from_probe(
+            serde_json::from_str(&format!(
+                r#"{{"streams": [{{"pix_fmt": "yuv420p10le", "chroma_location": "{location}"}}]}}"#
+            ))
+            .unwrap(),
+        );
+        (i.chroma_loc(), i.chroma_sample_position)
+    };
+    assert_eq!(siting("topleft"), ("topleft", Some(2)));
+    assert_eq!(siting("left"), ("left", Some(1)));
+    assert_eq!(siting("unspecified"), ("left", None));
+    assert_eq!(siting("center"), ("center", None));
 }
 
 fn geometry(crop: Option<Crop>, scale: Option<(u32, u32)>) -> Geometry {
@@ -509,7 +469,6 @@ fn geometry(crop: Option<Crop>, scale: Option<(u32, u32)>) -> Geometry {
         height: 1080,
         crop,
         scale,
-        mirror: None,
     }
 }
 
@@ -526,12 +485,12 @@ proptest! {
     ) {
         let crop = Crop { w: cw, h: ch, x, y };
         let out = scale.map(|f| (((cw as f64 * f) as u32).max(1), ((ch as f64 * f) as u32).max(1)));
-        let g = Geometry { width: w, height: h, crop: Some(crop), scale: out, mirror: None };
+        let g = Geometry { width: w, height: h, crop: Some(crop), scale: out };
         let (l, r, t, b) = remap_active_area(offsets, g);
         let (ow, oh) = out.unwrap_or((cw, ch));
         prop_assert!(u32::from(l) <= ow && u32::from(r) <= ow && u32::from(t) <= oh && u32::from(b) <= oh);
 
-        let untouched = Geometry { width: w, height: h, crop: None, scale: None, mirror: None };
+        let untouched = Geometry { width: w, height: h, crop: None, scale: None };
         let clamp = |v: u16, max: u32| v.min(max as u16);
         prop_assert_eq!(remap_active_area(offsets, untouched), (clamp(offsets.0, w), clamp(offsets.1, w), clamp(offsets.2, h), clamp(offsets.3, h)));
     }
@@ -586,7 +545,7 @@ fn active_area_follows_crop_and_scale() {
 }
 
 #[test]
-fn active_area_is_mirrored_with_the_picture_after_the_crop() {
+fn active_area_is_measured_from_the_crop() {
     let offsets = (10, 30, 140, 100);
     let crop = Crop {
         w: 1910,
@@ -594,27 +553,14 @@ fn active_area_is_mirrored_with_the_picture_after_the_crop() {
         x: 0,
         y: 40,
     };
-    let mirrored = |mirror| Geometry {
-        mirror: Some(mirror),
-        ..geometry(Some(crop), None)
-    };
     assert_eq!(
         remap_active_area(offsets, geometry(Some(crop), None)),
         (10, 20, 100, 60)
     );
     assert_eq!(
-        remap_active_area(offsets, mirrored(Mirror::Horizontal)),
-        (20, 10, 100, 60)
+        remap_active_area(offsets, geometry(None, None)),
+        (10, 30, 140, 100)
     );
-    assert_eq!(
-        remap_active_area(offsets, mirrored(Mirror::Vertical)),
-        (10, 20, 60, 100)
-    );
-    let uncropped = Geometry {
-        mirror: Some(Mirror::Horizontal),
-        ..geometry(None, None)
-    };
-    assert_eq!(remap_active_area(offsets, uncropped), (30, 10, 140, 100));
 }
 
 fn ffms2_rpu(offsets: (u16, u16, u16, u16)) -> Vec<u8> {

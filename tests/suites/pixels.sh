@@ -14,24 +14,23 @@ encode() { # NAME FIXTURE [AVET_LINES]
     run_avet "$I" "$O" "$O/test.mkv" 180 || fail "$1: no output"
 }
 
-# 12-bit HDR10: 10-bit output, every static metadata value kept
-case_hdr12() {
-    encode hdr12 pattern_hdr12.mkv
-    assert_log_contains "bit-depth conversion: 12-bit to 10-bit"
+# HDR10: every static metadata value kept
+case_hdr_static() {
+    encode hdr_static pattern_hdr10.mkv
     assert_video_pix_fmt "$O/test.mkv" yuv420p10le
     assert_frames_match "$O/test.mkv" "$SRC"
     assert_hdr_static_match "$O/test.mkv" "$SRC"
     assert_stream_value "$O/test.mkv" v:0 stream=color_range,color_space,color_transfer,color_primaries "tv bt2020nc smpte2084 bt2020"
 }
-spawn case_hdr12
+spawn case_hdr_static
 
-# full range and top-left chroma siting survive, and a downscale keeps the chroma where the source has it
-case_fullrange() {
-    encode fullrange pattern_fullrange.mkv
+# top-left chroma siting survives, and a downscale keeps the chroma where the source has it
+case_topleft() {
+    encode topleft pattern_topleft.mkv
     assert_frames_match "$O/test.mkv" "$SRC"
-    assert_stream_value "$O/test.mkv" v:0 stream=color_range,color_space,color_transfer,color_primaries,chroma_location "pc bt709 bt709 bt709 topleft"
+    assert_stream_value "$O/test.mkv" v:0 stream=color_range,color_space,color_transfer,color_primaries,chroma_location "tv bt709 bt709 bt709 topleft"
 }
-spawn case_fullrange
+spawn case_topleft
 
 case_scaled_chroma() {
     I="$WORKDIR/scaled_chroma/in"
@@ -46,33 +45,32 @@ case_scaled_chroma() {
 }
 spawn case_scaled_chroma
 
-# 4:2:2, 4:4:4, 4:4:0, RGB and gray are brought to 4:2:0 instead of failing
-case_chroma() { # SUBSAMPLING
-    encode "chroma$1" "pattern_$1.mkv"
-    assert_log_contains "chroma conversion"
-    assert_frames_match "$O/test.mkv" "$SRC"
-    if [ "$1" = 422 ]; then
-        assert_video_pix_fmt "$O/test.mkv" yuv420p10le
-    else
-        assert_video_pix_fmt "$O/test.mkv" yuv420p
-        assert_stream_value "$O/test.mkv" v:0 stream=chroma_location center
-    fi
+# what ADR-0001 leaves out fails before the source is indexed
+case_refused() { # FIXTURE MESSAGE
+    I="$WORKDIR/refused_$1/in"
+    O="$WORKDIR/refused_$1/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/$1" "$I/p/test.${1##*.}"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
+    run_avet_timed "$I" "$O" 60 "job failed"
+    assert_log_contains "$2"
+    assert_log_not_contains "indexing"
+    assert_file_exists "$O/.avet_test/.failed"
+    assert_file_not_exists "$O/test.mkv"
 }
-for sub in 422 444 440; do
-    spawn case_chroma "$sub"
-done
+spawn case_refused pattern_rgb.mkv "the video is RGB"
+spawn case_refused pattern_gray.mkv "the video is grayscale"
+spawn case_refused color_full8.mkv "the video is full range"
+spawn case_refused color_mjpeg.avi "the video is full range"
+spawn case_refused color_fcc.mkv "the fcc color matrix"
+spawn case_refused color_240m.mkv "the smpte240m color matrix"
+spawn case_refused color_log100.mkv "a logarithmic transfer"
+spawn case_refused pattern_422.mkv "the video is yuv422p10le"
+spawn case_refused pattern_444.mkv "the video is yuv444p"
+spawn case_refused pattern_12bit.mkv "the video is yuv420p12le"
+spawn case_refused pattern_dv.avi "the video is yuv411p"
 
-case_to_yuv() { # FORMAT
-    encode "$1" "pattern_$1.mkv"
-    assert_frames_match "$O/test.mkv" "$SRC"
-    assert_stream_value "$O/test.mkv" v:0 stream=color_range,color_space,chroma_location "tv bt470bg center"
-    assert_video_pix_fmt "$O/test.mkv" yuv420p
-}
-for fmt in rgb gray; do
-    spawn case_to_yuv "$fmt"
-done
-
-# interlaced, DV, packed 4:2:2 and RGB included: one frame per frame, fields kept apart; flagged alone, left as it is
+# interlaced: one frame per frame, fields kept apart; flagged alone, left as it is
 case_interlaced() {
     encode interlaced pattern_interlaced.mkv 'keep_temp = true'
     assert_log_contains "interlaced, top field first"
@@ -121,26 +119,6 @@ case_hybrid() {
 }
 spawn case_hybrid
 
-case_interlaced_dv() {
-    encode interlaced_dv pattern_dv.avi
-    assert_log_contains "interlaced, bottom field first"
-    assert_frames_match "$O/test.mkv" "$SRC" "bwdif=mode=send_frame:parity=bff:deint=all" 30
-}
-spawn case_interlaced_dv
-
-case_interlaced_yuyv() {
-    encode interlaced_yuyv pattern_interlaced_yuyv.mkv
-    assert_frames_match "$O/test.mkv" "$SRC" "format=yuv422p,bwdif=mode=send_frame:parity=tff:deint=all" 30
-}
-spawn case_interlaced_yuyv
-
-case_interlaced_bgr0() {
-    encode interlaced_bgr0 pattern_interlaced_bgr0.mkv
-    assert_log_contains "interlaced, top field first"
-    assert_frames_match "$O/test.mkv" "$SRC" "format=yuv444p,bwdif=mode=send_frame:parity=tff:deint=all" 30
-}
-spawn case_interlaced_bgr0
-
 # an interlace check that cannot be saved still deinterlaces
 case_interlace_cache_dir() {
     mkdir -p "$WORKDIR/interlace_cache_dir/out/.avet_test/interlace.cache"
@@ -159,14 +137,14 @@ case_up8to10() {
 spawn case_up8to10
 
 # 8-bit chroma, dithered differently by FFMS2 and by the reference conversion.
-case_down12to8() {
-    encode down12to8 pattern_hdr12.mkv 'bit_depth = 8'
+case_down10to8() {
+    encode down10to8 pattern_hdr10.mkv 'bit_depth = 8'
     assert_video_pix_fmt "$O/test.mkv" yuv420p
     assert_frames_match "$O/test.mkv" "$SRC" null 26
 }
-spawn case_down12to8
+spawn case_down10to8
 
-# the color description stays: SD primaries, full range, HLG, JPEG siting
+# the color description stays: SD primaries, HLG, center siting
 case_color() { # FIXTURE
     encode "color_$1" "$1"
     assert_frames_match "$O/test.mkv" "$SRC"
@@ -177,7 +155,7 @@ case_color() { # FIXTURE
     assert_stream_value "$O/test.mkv" v:0 stream=color_range,color_space,color_transfer,color_primaries,chroma_location \
         "$COLOR"
 }
-for fixture in color_pal.mkv color_ntsc.mkv color_full8.mkv color_center.avi hlg.mkv; do
+for fixture in color_pal.mkv color_ntsc.mkv color_center.mkv hlg.mkv; do
     spawn case_color "$fixture"
 done
 

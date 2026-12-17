@@ -279,95 +279,18 @@ impl Crop {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mirror {
-    Horizontal,
-    Vertical,
-}
-
-impl Mirror {
-    pub fn filter(self) -> &'static str {
-        match self {
-            Mirror::Horizontal => "hflip",
-            Mirror::Vertical => "vflip",
-        }
-    }
-
-    /// Chroma sited at the left or top edge of its luma pair lands at the far edge once flipped.
-    pub fn moves_chroma(self, loc: &str, subsampling: PixelSubsampling) -> bool {
-        match self {
-            Mirror::Horizontal => subsampling != PixelSubsampling::Yuv444 && loc.ends_with("left"),
-            Mirror::Vertical => {
-                subsampling == PixelSubsampling::Yuv420
-                    && (loc.starts_with("top") || loc.starts_with("bottom"))
-            }
-        }
-    }
-}
-
-/// How a player shows the stored picture: mirrored first, then turned counter-clockwise by `roll` degrees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Orientation {
-    pub mirror: Option<Mirror>,
-    pub roll: i64,
-}
-
-impl Orientation {
-    /// FFMS2 applies `flip` before its clockwise `rotation`.
-    pub fn from_ffms2(flip: c_int, rotation: c_int) -> Self {
-        let clockwise = i64::from(rotation).rem_euclid(360);
-        // FFMS2 reports a vertical mirror as a horizontal one turned by 180 degrees.
-        let (mirror, clockwise) = match flip.signum() {
-            0 => (None, clockwise),
-            1 if clockwise == 180 => (Some(Mirror::Vertical), 0),
-            1 => (Some(Mirror::Horizontal), clockwise),
-            _ if clockwise == 180 => (Some(Mirror::Horizontal), 0),
-            _ => (Some(Mirror::Vertical), clockwise),
-        };
-        let roll = (360 - clockwise) % 360;
-        Orientation {
-            mirror,
-            roll: if roll > 180 { roll - 360 } else { roll },
-        }
-    }
-}
-
 #[cfg(test)]
 mod crop_tests;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PixelSubsampling {
-    Yuv420,
-    Yuv422,
-    Yuv444,
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct PixelFormat {
     pub pix_fmt: c_int,
     pub bit_depth: u32,
-    pub subsampling: PixelSubsampling,
 }
 
 impl PixelFormat {
-    pub fn y4m_colorspace(&self) -> String {
-        match (self.subsampling, self.bit_depth) {
-            (PixelSubsampling::Yuv420, 8) => "420".into(),
-            (PixelSubsampling::Yuv420, 10) => "420p10".into(),
-            (PixelSubsampling::Yuv420, 12) => "420p12".into(),
-            (PixelSubsampling::Yuv422, 8) => "422".into(),
-            (PixelSubsampling::Yuv422, 10) => "422p10".into(),
-            (PixelSubsampling::Yuv422, 12) => "422p12".into(),
-            (PixelSubsampling::Yuv444, 8) => "444".into(),
-            (PixelSubsampling::Yuv444, 10) => "444p10".into(),
-            (PixelSubsampling::Yuv444, 12) => "444p12".into(),
-            (sub, depth) => {
-                tracing::warn!(
-                    "unsupported Y4M format ({sub:?}, {depth}-bit) - falling back to 420 8-bit"
-                );
-                "420".into()
-            }
-        }
+    pub fn y4m_colorspace(&self) -> &'static str {
+        if self.bit_depth > 8 { "420p10" } else { "420" }
     }
 
     pub fn bytes_per_sample(&self) -> usize {
@@ -375,69 +298,27 @@ impl PixelFormat {
     }
 }
 
-pub fn pixfmt_name(sub: PixelSubsampling, depth: u8) -> Option<&'static str> {
-    use PixelSubsampling::*;
-    Some(match (sub, depth) {
-        (Yuv420, 8) => "yuv420p",
-        (Yuv420, 10) => "yuv420p10le",
-        (Yuv422, 8) => "yuv422p",
-        (Yuv422, 10) => "yuv422p10le",
-        (Yuv444, 8) => "yuv444p",
-        (Yuv444, 10) => "yuv444p10le",
-        _ => return None,
-    })
-}
-
-fn pixfmt_for(sub: PixelSubsampling, depth: u8) -> Option<c_int> {
-    pixfmt_name(sub, depth).map(get_pixel_format)
+fn pixfmt_for(depth: u8) -> Option<c_int> {
+    match depth {
+        8 => Some(get_pixel_format("yuv420p")),
+        10 => Some(get_pixel_format("yuv420p10le")),
+        _ => None,
+    }
 }
 
 /// SVT-AV1 accepts only 8/10-bit 4:2:0.
-fn output_shape(decoded: &PixelFormat, opts: OpenOpts) -> (u8, PixelSubsampling) {
-    let depth = opts
-        .target_bit_depth
-        .unwrap_or(decoded.bit_depth.min(10) as u8);
-    let subsampling = if opts.keep_subsampling {
-        decoded.subsampling
-    } else {
-        PixelSubsampling::Yuv420
-    };
-    (depth, subsampling)
-}
-
 pub fn output_depth(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> u8 {
-    output_shape(
-        decoded,
-        OpenOpts {
-            target_bit_depth,
-            keep_subsampling: false,
-        },
-    )
-    .0
+    target_bit_depth.unwrap_or(decoded.bit_depth.min(10) as u8)
 }
 
-pub fn conversion_notes(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> Vec<String> {
-    let (depth, subsampling) = output_shape(
-        decoded,
-        OpenOpts {
-            target_bit_depth,
-            keep_subsampling: false,
-        },
-    );
-    let mut notes = Vec::new();
-    if u32::from(depth) != decoded.bit_depth {
-        notes.push(format!(
+pub fn conversion_note(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> Option<String> {
+    let depth = output_depth(decoded, target_bit_depth);
+    (u32::from(depth) != decoded.bit_depth).then(|| {
+        format!(
             "bit-depth conversion: {}-bit to {depth}-bit",
             decoded.bit_depth
-        ));
-    }
-    if decoded.subsampling != subsampling {
-        notes.push(format!(
-            "chroma conversion: {:?} to {subsampling:?}",
-            decoded.subsampling
-        ));
-    }
-    notes
+        )
+    })
 }
 
 #[repr(C)]
@@ -484,6 +365,10 @@ pub struct PixelLayout {
 impl PixelLayout {
     pub fn not_yuv(&self) -> bool {
         self.rgb || self.components <= 2
+    }
+
+    pub fn is_420(&self) -> bool {
+        (self.log2_chroma_w, self.log2_chroma_h) == (1, 1)
     }
 }
 
@@ -533,38 +418,23 @@ fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
 }
 
 fn detect_pixel_format(pix_fmt: c_int) -> PixelFormat {
-    use PixelSubsampling::*;
-
-    let converted = |subsampling, bit_depth: u8| PixelFormat {
-        pix_fmt: pixfmt_for(subsampling, bit_depth)
-            .expect("pixfmt_for names every subsampling at 8 and 10 bits"),
+    let converted = |bit_depth: u8| PixelFormat {
+        pix_fmt: pixfmt_for(bit_depth).expect("pixfmt_for names 8 and 10 bits"),
         bit_depth: u32::from(bit_depth),
-        subsampling,
     };
     let Some(layout) = pixel_layout(pix_fmt) else {
         tracing::warn!("unrecognized FFMS pixel format {pix_fmt} - converting it to 10-bit 4:2:0");
-        return converted(Yuv420, 10);
+        return converted(10);
     };
-    let subsampling = match (layout.log2_chroma_w, layout.log2_chroma_h) {
-        _ if layout.components < 3 => Yuv420,
-        (0, _) => Yuv444,
-        (_, 0) => Yuv422,
-        _ => Yuv420,
-    };
-    let y4m_shape = matches!(
-        (layout.log2_chroma_w, layout.log2_chroma_h),
-        (1, 1) | (1, 0) | (0, 0)
-    );
-    if layout.plain_yuv && y4m_shape && layout.depth != 9 {
+    if layout.plain_yuv && layout.is_420() && matches!(layout.depth, 8 | 10) {
         return PixelFormat {
             pix_fmt,
             bit_depth: layout.depth,
-            subsampling,
         };
     }
     // A real format, not the source's own: FFMS2 skips the conversion for a target it
     // already has, and the Y4M header would describe a layout the data does not have.
-    converted(subsampling, if layout.depth > 8 { 10 } else { 8 })
+    converted(if layout.depth > 8 { 10 } else { 8 })
 }
 
 struct Index(*mut FFMS_Index);
@@ -615,7 +485,7 @@ pub struct VideoInfo {
     pub sar_den: u32,
     pub num_frames: u32,
     pub pixel_format: PixelFormat,
-    pub orientation: Orientation,
+    pub rotated_or_mirrored: bool,
 }
 
 thread_local! {
@@ -646,8 +516,6 @@ impl Drop for VideoSource {
 #[derive(Default, Clone, Copy)]
 pub struct OpenOpts {
     pub target_bit_depth: Option<u8>,
-    /// Leaves 4:2:2 and 4:4:4 as they are, for a deinterlacer that needs the fields apart.
-    pub keep_subsampling: bool,
 }
 
 impl VideoSource {
@@ -695,19 +563,18 @@ impl VideoSource {
         let out_h = unsafe { (*first_frame).encoded_height };
         let resizer = FFMS_RESIZER_BICUBIC;
 
-        let (depth, subsampling) = output_shape(&decoded, opts);
-        if depth as u32 != pixel_format.bit_depth || pixel_format.subsampling != subsampling {
-            match pixfmt_for(subsampling, depth) {
+        let depth = output_depth(&decoded, opts.target_bit_depth);
+        if depth as u32 != pixel_format.bit_depth {
+            match pixfmt_for(depth) {
                 Some(pf) => {
                     pixel_format = PixelFormat {
                         pix_fmt: pf,
                         bit_depth: depth as u32,
-                        subsampling,
                     };
                 }
                 None => {
                     unsafe { FFMS_DestroyVideoSource(ptr) }
-                    bail!("no pixfmt available for {subsampling:?} at {depth}-bit");
+                    bail!("no pixfmt available for 4:2:0 at {depth}-bit");
                 }
             }
         }
@@ -744,7 +611,7 @@ impl VideoSource {
             sar_den: props.sar_den.max(1) as u32,
             num_frames: props.num_frames as u32,
             pixel_format,
-            orientation: Orientation::from_ffms2(props.flip, props.rotation),
+            rotated_or_mirrored: props.flip != 0 || props.rotation.rem_euclid(360) != 0,
         };
 
         Ok(VideoSource { ptr, info, decoded })
@@ -774,19 +641,12 @@ impl VideoSource {
 
     /// div_ceil: a Y4M reader takes ceil(w/2) x ceil(h/2) from the header.
     fn chroma_geometry(
-        subsampling: PixelSubsampling,
         out_w: usize,
         out_h: usize,
         crop_x: usize,
         crop_y: usize,
     ) -> (usize, usize, usize, usize) {
-        match subsampling {
-            PixelSubsampling::Yuv420 => {
-                (out_w.div_ceil(2), out_h.div_ceil(2), crop_x / 2, crop_y / 2)
-            }
-            PixelSubsampling::Yuv422 => (out_w.div_ceil(2), out_h, crop_x / 2, crop_y),
-            PixelSubsampling::Yuv444 => (out_w, out_h, crop_x, crop_y),
-        }
+        (out_w.div_ceil(2), out_h.div_ceil(2), crop_x / 2, crop_y / 2)
     }
 
     /// FFMS2's scaled_width is the target even for an unscaled frame; only its scaler's buffer is one av_image_alloc block.
@@ -799,7 +659,7 @@ impl VideoSource {
         if same_layout && frame.encoded_width as usize == w && frame.encoded_height as usize == h {
             return true;
         }
-        let (chroma_w, chroma_h, _, _) = Self::chroma_geometry(format.subsampling, w, h, 0, 0);
+        let (chroma_w, chroma_h, _, _) = Self::chroma_geometry(w, h, 0, 0);
         let mut next = frame.data[0] as usize;
         [(w, h), (chroma_w, chroma_h), (chroma_w, chroma_h)]
             .iter()
@@ -859,7 +719,7 @@ impl VideoSource {
         let bps = info.pixel_format.bytes_per_sample();
 
         let (chroma_out_w, chroma_out_h, chroma_cx, chroma_cy) =
-            Self::chroma_geometry(info.pixel_format.subsampling, out_w, out_h, crop_x, crop_y);
+            Self::chroma_geometry(out_w, out_h, crop_x, crop_y);
 
         let mut ei = ErrorInfo::new();
         for frame_n in start..=end {

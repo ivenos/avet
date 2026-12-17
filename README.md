@@ -60,11 +60,11 @@ output/
         └── Episode 01.mkv
 ```
 
-- avet reads `mkv`, `mp4`, `mov`, `avi`, `ts`, `m2ts`, `flv`, `webm` and `m4v`.
+- avet reads `mkv`, `mp4`, `mov`, `avi`, `ts`, `m2ts`, `mts`, `m2t`, `flv`, `webm` and `m4v`. A video in another container, such as `mpg` or `vob`, is skipped with a warning.
 - A stopped encode resumes from its last finished chunk.
 - A video that fails for good gets `.avet_<name>/.failed` next to its output file and waits until you change `encode.toml` or delete that file.
 
-`avet status` shows what avet is doing: the file it encodes with its progress, every worker, the files that wait and the files finished since the start.
+`avet status` shows what avet is doing: the file it encodes with its progress, every worker, the next five files with the number of the others that wait, and the last five files finished.
 
 - The view redraws until `q` or Ctrl+C. With its output piped or redirected, it prints the current state once.
 - It reads the `OUTPUT_DIR` of the running avet.
@@ -73,10 +73,11 @@ output/
 `avet retitle` gives the audio and subtitle tracks of finished files new titles from the `title` templates of a profile:
 
 ```bash
-avet retitle --profile input/movies output          # lists the new titles
-avet retitle --profile input/movies --apply output  # writes them
+avet retitle --profile input/movies "output/The Movie (2021).mkv"          # lists the new titles
+avet retitle --profile input/movies --apply "output/The Movie (2021).mkv"  # writes them
 ```
 
+- It takes files and folders, and goes through folders with all their subfolders. The output of every profile lands in `output/`, so give it only the files or folders of the profile you name.
 - Without `--profile`, it uses `{format} {channels} ({codec} {codec_channels}, {flags})` for audio and `{format} ({flags})` for subtitles.
 - `--apply` changes only the titles, in place, without a remux.
 

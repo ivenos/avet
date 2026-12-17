@@ -208,7 +208,7 @@ EOF
 }
 spawn case_min_scene_len
 
-# a recording cut mid-GOP: the frames before the first picture stay out, every chunk starts on its scene change
+# a recording cut mid-GOP: the frames before the first picture stay out without a warning, every chunk starts on its scene change
 case_cut_recording() {
     I="$WORKDIR/12/in"
     O="$WORKDIR/12/out"
@@ -216,7 +216,8 @@ case_cut_recording() {
     cp "$FIXTURES_DIR/cut_gop.ts" "$I/p/test.ts"
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nkeep_temp = true\n' >"$I/p/encode.toml"
     TEST_SCENE_REPAIR=1 run_avet "$I" "$O" "$O/test.mkv" 120 || fail "cut recording: no output"
-    assert_log_contains "scene cuts move by"
+    assert_log_contains "do not decode on their own"
+    assert_log_not_contains "WARN [test] ffmpeg scene detection"
     lead=$(sed -n 's/.*"start_frame": *\([0-9]*\).*/\1/p' "$O/.avet_test/scenes.json" | head -n 1)
     [ "${lead:-0}" -gt 0 ] || fail "cut recording: the first chunk starts at '$lead', not after the leading frames"
     awk -v lead="${lead:-0}" '/"(start|end)_frame"/ { n = $2 + 0; sub(/[0-9]+/, n - lead) } { print }' \

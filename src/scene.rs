@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use crate::config::{SceneDetectionConfig, SceneDetectionSpeedConfig};
 use crate::ext::external_bin;
-use crate::ffms2::{Crop, PixelSubsampling};
+use crate::ffms2::Crop;
 use crate::hdr::HdrInfo;
 use crate::resume::SceneEntry;
 
@@ -17,7 +17,6 @@ const VULKAN_VIDEO_CODECS: [&str; 3] = ["hevc", "av1", "vp9"];
 pub struct GpuFrames {
     pub crop: Option<Crop>,
     pub scale: Option<(u32, u32)>,
-    pub subsampling: PixelSubsampling,
     pub bit_depth: u32,
 }
 
@@ -34,18 +33,13 @@ pub fn detect(
     gpu: Option<GpuFrames>,
     fps: f64,
     stem: &str,
-) -> Result<Vec<SceneEntry>> {
+) -> Result<(Vec<SceneEntry>, String)> {
     let hdr = crate::hdr::detect(source_file)?;
     let on_cpu = || {
-        let mut cmd = cpu_command(
-            source_file,
-            vf_filter,
-            cfg.downscale_height,
-            hdr.matrix_without_swscale,
-        );
+        let mut cmd = cpu_command(source_file, vf_filter, cfg.downscale_height);
         run(&mut cmd, cfg, false, stem)
     };
-    let results = match gpu
+    let (results, decoder_errors) = match gpu
         .filter(|g| gpu_decodes(&hdr, g))
         .and_then(|g| Some((g, vulkan_device()?)))
     {
@@ -72,19 +66,16 @@ pub fn detect(
 
     let scenes = build_scene_entries(&results.scene_changes, results.frame_count.max(1));
 
-    Ok(match cfg.effective_extra_split_frames(fps) {
+    let scenes = match cfg.effective_extra_split_frames(fps) {
         Some(max) => apply_extra_split(scenes, max),
         None => scenes,
-    })
+    };
+    Ok((scenes, decoder_errors))
 }
 
 /// 8 or 10-bit 4:2:0, which Vulkan Video decodes and swscale converts after the download.
 fn gpu_decodes(hdr: &HdrInfo, frames: &GpuFrames) -> bool {
-    VULKAN_VIDEO_CODECS.contains(&hdr.codec_name.as_str())
-        && !hdr.not_yuv
-        && !hdr.matrix_without_swscale
-        && frames.subsampling == PixelSubsampling::Yuv420
-        && frames.bit_depth <= 10
+    VULKAN_VIDEO_CODECS.contains(&hdr.codec_name.as_str()) && frames.bit_depth <= 10
 }
 
 fn vulkan_device() -> Option<VulkanDevice> {
@@ -138,12 +129,8 @@ fn cpu_command(
     source_file: &Path,
     vf_filter: Option<&str>,
     downscale_height: Option<u32>,
-    retag_matrix: bool,
 ) -> Command {
-    let mut vf = build_detection_vf(vf_filter, downscale_height);
-    if retag_matrix {
-        vf = Some(with_convertible_matrix(vf));
-    }
+    let vf = build_detection_vf(vf_filter, downscale_height);
     let mut cmd = Command::new(external_bin("ffmpeg"));
     // FFMS2 decodes in storage orientation and without a container's crop: the crop filter's frame.
     cmd.args([
@@ -225,7 +212,7 @@ fn run(
     cfg: &SceneDetectionConfig,
     clean: bool,
     stem: &str,
-) -> Result<DetectionResults> {
+) -> Result<(DetectionResults, String)> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -304,16 +291,10 @@ fn run(
             &ffmpeg_stderr,
         ));
     }
-    if !ffmpeg_stderr.is_empty() {
-        if clean {
-            bail!("ffmpeg: {}", crate::ext::tail(&ffmpeg_stderr, 5));
-        }
-        tracing::warn!(
-            "[{stem}] ffmpeg scene detection: {}",
-            crate::ext::tail(&ffmpeg_stderr, 20)
-        );
+    if clean && !ffmpeg_stderr.is_empty() {
+        bail!("ffmpeg: {}", crate::ext::tail(&ffmpeg_stderr, 5));
     }
-    Ok(results)
+    Ok((results, ffmpeg_stderr))
 }
 
 fn detection_speed(speed: SceneDetectionSpeedConfig) -> SceneDetectionSpeed {
@@ -329,14 +310,6 @@ fn build_detection_vf(base_vf: Option<&str>, downscale_height: Option<u32>) -> O
         (Some(v), None) => Some(v.to_owned()),
         (None, Some(h)) => Some(format!("scale=-2:min(ih\\,{h})")),
         (Some(v), Some(h)) => Some(format!("{v},scale=-2:min(ih\\,{h})")),
-    }
-}
-
-// The tag only: a YUV conversion leaves luma alone whatever the matrix.
-fn with_convertible_matrix(vf: Option<String>) -> String {
-    match vf {
-        Some(v) => format!("setparams=colorspace=bt709,{v}"),
-        None => "setparams=colorspace=bt709".to_owned(),
     }
 }
 

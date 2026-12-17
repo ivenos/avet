@@ -135,11 +135,11 @@ fn clean(text: &str) -> String {
 }
 
 fn size(bytes: u64) -> String {
-    let mb = bytes as f64 / 1_048_576.0;
-    if mb < 1024.0 {
+    let mb = bytes as f64 / 1e6;
+    if mb < 1000.0 {
         format!("{mb:.1} MB")
     } else {
-        format!("{:.1} GB", mb / 1024.0)
+        format!("{:.1} GB", mb / 1000.0)
     }
 }
 
