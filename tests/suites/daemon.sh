@@ -81,7 +81,8 @@ PERL
     start_avet "$I" "$O" 2 -e "NOTIFY_URL=http://$ip:8000/notify/avet" "$TEST_IMAGE"
     wait_for_log "[beta] done" 240 || fail "notify: beta never finished"
     waited=0
-    until grep -q 'is done' "$WORKDIR/notify/received" 2>/dev/null || [ "$waited" -ge 15 ]; do
+    until grep -q 'is done' "$WORKDIR/notify/received" 2>/dev/null && grep -q 'alpha\.mkv failed' "$WORKDIR/notify/received" ||
+        [ "$waited" -ge 15 ]; do
         sleep 1
         waited=$((waited + 1))
     done

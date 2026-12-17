@@ -1,11 +1,18 @@
 use crate::audio::{channel_names, codec_display, strip_codec_marker};
 
-pub const AUDIO_PLACEHOLDERS: &[&str] = &["format", "channels", "codec", "flags", "title"];
+pub const AUDIO_PLACEHOLDERS: &[&str] = &[
+    "format",
+    "channels",
+    "codec",
+    "codec_channels",
+    "flags",
+    "title",
+];
 pub const SUBTITLE_PLACEHOLDERS: &[&str] = &["format", "flags", "title"];
-pub const DEFAULT_AUDIO: &str = "{format} {channels} ({codec}, {flags})";
+pub const DEFAULT_AUDIO: &str = "{format} {channels} ({codec} {codec_channels}, {flags})";
 pub const DEFAULT_SUBTITLES: &str = "{format} ({flags})";
 
-const AUDIO_FORMATS: &[&str] = &[
+pub const AUDIO_FORMATS: &[&str] = &[
     "Dolby Digital",
     "Dolby Digital Plus",
     "Dolby Digital Plus Atmos",
@@ -256,6 +263,13 @@ fn numeric(name: &str) -> bool {
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
+pub(crate) fn is_channels(text: &str) -> bool {
+    numeric(text)
+        || text
+            .strip_suffix(" channels")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub fn channels(layout: Option<&str>, count: Option<u32>) -> String {
     if let Some(layout) = layout.map(str::trim).filter(|l| !l.is_empty()) {
         let base = layout.split_once('(').map_or(layout, |(base, _)| base);
@@ -368,9 +382,21 @@ fn known_format(text: &str) -> Option<&'static str> {
     })
 }
 
-fn known_channels(text: &str) -> Option<&str> {
-    text.split(|c: char| c.is_whitespace() || "(),[]".contains(c))
-        .find(|w| numeric(w))
+pub(crate) fn known_channels(text: &str) -> Option<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || "(),[]".contains(c))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().find_map(|(i, word)| {
+        if numeric(word) {
+            Some((*word).to_string())
+        } else if word.bytes().all(|b| b.is_ascii_digit()) && words.get(i + 1) == Some(&"channels")
+        {
+            Some(format!("{word} channels"))
+        } else {
+            None
+        }
+    })
 }
 
 /// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode.
@@ -388,25 +414,33 @@ pub fn retitle(template: &str, track: &Track) -> String {
         );
     }
     let own = codec_display(track.codec);
-    let channels = channels(track.layout, track.channels);
+    let written = channels(track.layout, track.channels);
     let before = strip_codec_marker(title, own);
     let source = if before == title {
         None
     } else {
         known_format(&before)
     };
-    let (format, channels, codec, title) = match source {
+    let (format, channels, codec_channels, codec, title) = match source {
         Some(format) => {
-            let channels = if channels.is_empty() {
-                known_channels(&before).unwrap_or_default().to_string()
+            let channels = known_channels(&before).unwrap_or_else(|| written.clone());
+            let codec_channels = if written == channels {
+                String::new()
             } else {
-                channels
+                written
             };
-            (format.to_string(), channels, own, before.as_str())
+            (
+                format.to_string(),
+                channels,
+                codec_channels,
+                own,
+                before.as_str(),
+            )
         }
         None => (
             audio_format(track.codec, track.profile),
-            channels,
+            written,
+            String::new(),
             "",
             title,
         ),
@@ -417,6 +451,7 @@ pub fn retitle(template: &str, track: &Track) -> String {
             ("format", &format),
             ("channels", &channels),
             ("codec", codec),
+            ("codec_channels", &codec_channels),
             ("flags", &flags),
             ("title", title),
         ],

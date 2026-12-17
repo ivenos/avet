@@ -376,6 +376,30 @@ fn parse_codecs_picks_audio_lossless_and_decodable() {
 }
 
 #[test]
+fn a_codec_rule_keyed_by_codec_or_format_is_known_and_a_typo_is_not() {
+    let decodable: HashSet<String> = ["eac3", "dts", "pcm_s16le", "tta"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let keys: Vec<String> = [
+        "eac3",
+        "Dolby Digital Plus Atmos",
+        "DTS:X",
+        "PCM",
+        "TTA",
+        "ac-3",
+        "Dolby Digital Plus atmos",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        unknown_codec_rules(&keys, &decodable),
+        ["ac-3", "Dolby Digital Plus atmos"]
+    );
+}
+
+#[test]
 fn the_encoder_list_holds_audio_encoders_and_no_legend_rows() {
     let stdout = concat!(
         "Encoders:\n",
@@ -521,7 +545,7 @@ fn samples_without_a_matroska_codec_id_keep_their_depth() {
 }
 
 #[test]
-fn the_plan_names_each_track_by_its_source_index_and_layout() {
+fn the_plan_names_each_track_by_its_source_index_its_layout_and_a_differing_layout_written() {
     let track = |audio_index, layout: Option<&str>, channels, action| PlannedTrack {
         audio_index,
         codec_name: "flac".into(),
@@ -542,6 +566,7 @@ fn the_plan_names_each_track_by_its_source_index_and_layout() {
         bitrate: bitrate.map(str::to_owned),
         options: vec![],
         layout: Some((name, String::new())),
+        written: written(name),
     };
     let plan = AudioPlan {
         tracks: vec![
@@ -560,6 +585,23 @@ fn the_plan_names_each_track_by_its_source_index_and_layout() {
             ),
             track(6, Some("5.1(side)"), 6, encode("flac", None, "5.1")),
             track(7, None, 6, Action::Copy { preroll: 0 }),
+            track(8, Some("7.1"), 8, eac3_to("5.1(side)", 6)),
+            track(9, Some("5.1(side)"), 6, eac3_to("5.1(side)", 6)),
+            track(
+                10,
+                None,
+                6,
+                Action::Encode {
+                    codec: "flac".into(),
+                    bitrate: None,
+                    options: vec![],
+                    layout: None,
+                    written: Written {
+                        layout: Some("5.1".into()),
+                        channels: Some(6),
+                    },
+                },
+            ),
         ],
         probe: &[],
         stem: "test".into(),
@@ -572,6 +614,9 @@ fn the_plan_names_each_track_by_its_source_index_and_layout() {
             "track 5: eng flac stereo (lossless) -> Opus 192k",
             "track 6: eng flac 5.1(side) (lossless) -> FLAC",
             "track 7: eng flac 5.1 (lossless) -> copy",
+            "track 8: eng flac 7.1 (lossless) -> E-AC-3 640k as 5.1",
+            "track 9: eng flac 5.1(side) (lossless) -> E-AC-3 640k",
+            "track 10: eng flac 5.1 (lossless) -> FLAC",
         ]
     );
 }
@@ -629,6 +674,27 @@ fn a_codec_marker_among_other_words_in_parentheses_is_taken_out_alone() {
         "Deutsch (Opus Mix, Commentary)"
     );
     assert_eq!(
+        strip_codec_marker("Dolby TrueHD 7.1 (E-AC-3 5.1, Commentary)", "E-AC-3"),
+        "Dolby TrueHD 7.1 (Commentary)"
+    );
+    assert_eq!(
+        strip_codec_marker("PCM 7.1.4 (Vorbis 12 channels)", "Vorbis"),
+        "PCM 7.1.4"
+    );
+    assert_eq!(
+        strip_codec_marker("Dolby Digital (AC3 5.1)", "AC3"),
+        "Dolby Digital (AC3 5.1)",
+        "a release title names the layout it has"
+    );
+    assert_eq!(
+        strip_codec_marker("Dolby Digital 5.1 (AC3 5.1)", "AC3"),
+        "Dolby Digital 5.1 (AC3 5.1)"
+    );
+    assert_eq!(
+        strip_codec_marker("Deutsch (Opus 5.1 Mix)", "Opus"),
+        "Deutsch (Opus 5.1 Mix)"
+    );
+    assert_eq!(
         encoded_title(Some("Deutsch (Opus, Commentary)"), "Opus"),
         "Deutsch (Commentary) (Opus)"
     );
@@ -663,12 +729,36 @@ fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
     }
 }
 
+fn written(layout: &str) -> Written {
+    Written {
+        layout: Some(layout.into()),
+        channels: OPUS_LAYOUTS
+            .iter()
+            .find(|(n, _)| *n == layout)
+            .map(|(_, c)| c.len() as u32),
+    }
+}
+
 fn opus_to(layout: &'static str) -> Action {
     Action::Encode {
         codec: "libopus".into(),
         bitrate: Some("320k".into()),
         options: vec![("compression_level".into(), "10".into())],
         layout: Some((layout, String::new())),
+        written: written(layout),
+    }
+}
+
+fn eac3_to(layout: &str, channels: u32) -> Action {
+    Action::Encode {
+        codec: "eac3".into(),
+        bitrate: Some("640k".into()),
+        options: vec![],
+        layout: None,
+        written: Written {
+            layout: Some(layout.into()),
+            channels: Some(channels),
+        },
     }
 }
 
@@ -688,8 +778,28 @@ fn a_title_template_names_copied_and_encoded_tracks_alike() {
     let narrow = source_track("truehd", "2.1", None);
     assert_eq!(
         track_title(template, &narrow, &opus_to("5.1")),
-        "Dolby TrueHD 5.1 (Opus)",
-        "the channels are the ones written"
+        "Dolby TrueHD 2.1 (Opus 5.1)",
+        "the source layout, and the one written where it differs"
+    );
+    let mut unlaid = source_track("pcm_s16le", "", None);
+    unlaid.channel_layout = None;
+    assert_eq!(
+        track_title(template, &unlaid, &opus_to("5.1")),
+        "PCM 5.1 (Opus)",
+        "Matroska PCM has no layout, and the encoder takes 5.1 for its 6 channels"
+    );
+    assert_eq!(
+        track_title(template, &unlaid, &eac3_to("5.1(side)", 6)),
+        "PCM 5.1 (E-AC-3)"
+    );
+    let wide = source_track("truehd", "7.1", None);
+    assert_eq!(
+        track_title(template, &wide, &eac3_to("5.1(side)", 6)),
+        "Dolby TrueHD 7.1 (E-AC-3 5.1)"
+    );
+    assert_eq!(
+        track_title(template, &eac3, &eac3_to("5.1(side)", 6)),
+        "Dolby Digital Plus 5.1 (E-AC-3)"
     );
     let marked = source_track("eac3", "5.1", Some(" English (Opus) "));
     assert_eq!(
@@ -746,6 +856,32 @@ fn only_the_tracks_avet_encodes_get_provenance_tags() {
     assert_eq!(tags.settings, "320 kb/s / compression_level=10 / 5.1");
     assert_eq!(tags.source, "E-AC-3 5.1, 448 kb/s, 48 kHz / Film & Co.mkv");
     assert!(tags.quality.is_none());
+}
+
+#[test]
+fn the_settings_tag_names_the_layout_written_and_the_source_tag_the_source_one() {
+    let plan = AudioPlan {
+        tracks: vec![PlannedTrack {
+            audio_index: 0,
+            codec_name: "truehd".into(),
+            profile: None,
+            channels: Some(8),
+            channel_layout: Some("7.1".into()),
+            sample_rate: 48000,
+            bits_per_raw_sample: 24,
+            bit_rate: None,
+            language: None,
+            title: None,
+            named: None,
+            lossless: true,
+            action: eac3_to("5.1(side)", 6),
+        }],
+        probe: &[],
+        stem: "test".into(),
+    };
+    let tags = plan.provenance("film.mkv");
+    assert_eq!(tags[0].1.settings, "640 kb/s / 5.1");
+    assert_eq!(tags[0].1.source, "TrueHD 7.1, 48 kHz / film.mkv");
 }
 
 #[test]

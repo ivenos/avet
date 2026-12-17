@@ -82,6 +82,33 @@ EOF
 }
 spawn case_codec_rule
 
+# codec_rule by format: wins over the rule for its codec, leaves other formats of a codec alone
+case_format_rule() {
+    I="$WORKDIR/28/in"
+    O="$WORKDIR/28/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/sdr_multiaudio.mkv" "$I/p/test.mkv"
+    cat >"$I/p/encode.toml" <<'EOF'
+[avet]
+video = "copy"
+[audio]
+mode = "copy"
+[audio.codec_rules]
+ac3             = { mode = "encode", codec = "aac", bitrate = "128k" }
+"Dolby Digital" = { mode = "copy" }
+aac             = { mode = "encode", codec = "libopus", bitrate = "64k" }
+"HE-AAC"        = { mode = "copy" }
+EOF
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "format rule: no output"
+    assert_audio_track_count "$O/test.mkv" 3
+    assert_audio_codec "$O/test.mkv" 0 opus
+    assert_audio_codec "$O/test.mkv" 1 ac3
+    assert_audio_codec "$O/test.mkv" 2 opus
+    assert_packets_identical "$O/test.mkv" a:1 "$FIXTURES_DIR/sdr_multiaudio.mkv" a:1
+    assert_log_not_contains "matches no track"
+}
+spawn case_format_rule
+
 # language_whitelist: only deu track kept
 case_whitelist() {
     I="$WORKDIR/4/in"

@@ -53,6 +53,18 @@ A?????) ;;
 *) fail "ffmpeg -encoders: libopus has the flags '$(flags_of "$encoders" libopus)', expected A and five more" ;;
 esac
 
+# ffprobe: the layout ffmpeg mixes 7.1 down to for E-AC-3, and none for PCM in Matroska or for Vorbis past 8 channels
+$FF -f lavfi -i "sine=frequency=440:duration=1" -af aformat=channel_layouts=7.1 -c:a pcm_s16le "$W/pcm.mkv"
+$FF -i "$W/pcm.mkv" -map 0:a:0 -c:a eac3 "$W/eac3.mkv"
+$FF -f lavfi -i "sine=frequency=440:duration=1" -af aformat=channel_layouts=7.1.4 -c:a libvorbis "$W/vorbis.mkv"
+layout() { ffprobe -v error -select_streams a:0 -show_entries stream=channels,channel_layout -of json "$1" | tr -d ' \n'; }
+for sample in 'pcm.mkv "channels":8' 'eac3.mkv "channels":6,"channel_layout":"5.1(side)"' 'vorbis.mkv "channels":12'; do
+    file=${sample%% *}
+    want="{${sample#* }}"
+    got=$(layout "$W/$file")
+    case "$got" in *"$want"*) ;; *) fail "ffprobe: $file has '$got', expected $want" ;; esac
+done
+
 # ffmpeg, mkvmerge and ffmsindex on a full disk
 tool ffmpeg -nostdin -hide_banner -loglevel error -y -i "$W/src.mkv" -map 0:v:0 -c copy -f matroska /dev/full 2>&1 |
     grep -q 'No space left' || fail "ffmpeg: no 'No space left' on a full disk"

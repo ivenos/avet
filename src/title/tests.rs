@@ -7,6 +7,7 @@ fn audio(template: &str, format: &str, channels: &str, codec: &str) -> String {
             ("format", format),
             ("channels", channels),
             ("codec", codec),
+            ("codec_channels", ""),
             ("flags", ""),
             ("title", ""),
         ],
@@ -46,6 +47,28 @@ fn an_empty_group_goes_with_the_space_before_it() {
     assert_eq!(audio(DEFAULT_AUDIO, "", "", ""), "");
     assert_eq!(audio("({codec}) {format}", "FLAC", "", ""), "FLAC");
     assert_eq!(audio("{format} ( , )", "FLAC", "", ""), "FLAC");
+    let mixed = |codec_channels, flags| {
+        expand(
+            DEFAULT_AUDIO,
+            &[
+                ("format", "Dolby TrueHD"),
+                ("channels", "7.1"),
+                ("codec", "E-AC-3"),
+                ("codec_channels", codec_channels),
+                ("flags", flags),
+                ("title", ""),
+            ],
+        )
+    };
+    assert_eq!(mixed("5.1", ""), "Dolby TrueHD 7.1 (E-AC-3 5.1)");
+    assert_eq!(
+        mixed("5.1", "Commentary"),
+        "Dolby TrueHD 7.1 (E-AC-3 5.1, Commentary)"
+    );
+    assert_eq!(
+        mixed("", "Commentary"),
+        "Dolby TrueHD 7.1 (E-AC-3, Commentary)"
+    );
 }
 
 #[test]
@@ -288,30 +311,47 @@ fn retitle_reads_an_earlier_encode_from_the_codec_at_the_end_of_the_title() {
     );
     assert_eq!(
         opus("DTS-HD Master Audio 7.1 (Opus)"),
-        "DTS-HD Master Audio 5.1 (Opus)",
-        "the channels are the track's own"
+        "DTS-HD Master Audio 7.1 (Opus 5.1)",
+        "the source layout from the title, the one written from the track"
+    );
+    assert_eq!(
+        opus("DTS-HD Master Audio 7.1 (Opus 5.1)"),
+        "DTS-HD Master Audio 7.1 (Opus 5.1)"
+    );
+    assert_eq!(
+        opus("PCM 12 channels (Opus 5.1)"),
+        "PCM 12 channels (Opus 5.1)"
     );
     assert_eq!(opus("DTS:X IMAX (Opus)"), "DTS:X IMAX 5.1 (Opus)");
-    for (title, format) in [
-        ("GER - AC3 (Opus)", "Dolby Digital"),
-        ("Deutsch DD 5.1 (Opus)", "Dolby Digital"),
-        ("E-AC-3 5.1 (Opus)", "Dolby Digital Plus"),
-        ("EAC3 (Opus)", "Dolby Digital Plus"),
-        ("German DD+ 5.1 (Opus)", "Dolby Digital Plus"),
-        ("DDP Atmos 5.1 (Opus)", "Dolby Digital Plus Atmos"),
-        ("TrueHD 7.1 (Opus)", "Dolby TrueHD"),
-        ("TrueHD Atmos 7.1 (Opus)", "Dolby TrueHD Atmos"),
-        ("DTS-HD HRA 7.1 (Opus)", "DTS-HD High Resolution"),
+    for (title, retitled) in [
+        ("GER - AC3 (Opus)", "Dolby Digital 5.1 (Opus)"),
+        ("Deutsch DD 5.1 (Opus)", "Dolby Digital 5.1 (Opus)"),
+        ("E-AC-3 5.1 (Opus)", "Dolby Digital Plus 5.1 (Opus)"),
+        ("EAC3 (Opus)", "Dolby Digital Plus 5.1 (Opus)"),
+        ("German DD+ 5.1 (Opus)", "Dolby Digital Plus 5.1 (Opus)"),
+        (
+            "DDP Atmos 5.1 (Opus)",
+            "Dolby Digital Plus Atmos 5.1 (Opus)",
+        ),
+        ("TrueHD 7.1 (Opus)", "Dolby TrueHD 7.1 (Opus 5.1)"),
+        (
+            "TrueHD Atmos 7.1 (Opus)",
+            "Dolby TrueHD Atmos 7.1 (Opus 5.1)",
+        ),
+        (
+            "DTS-HD HRA 7.1 (Opus)",
+            "DTS-HD High Resolution 7.1 (Opus 5.1)",
+        ),
         (
             "DTS-HD High Resolution Audio 7.1 (Opus)",
-            "DTS-HD High Resolution",
+            "DTS-HD High Resolution 7.1 (Opus 5.1)",
         ),
-        ("DTS-HD MA 7.1 (Opus)", "DTS-HD Master Audio"),
-        ("DTS-HD MA + DTS:X 7.1 (Opus)", "DTS:X"),
-        ("Dolby Digital EX 5.1 (Opus)", "Dolby Digital"),
-        ("LPCM 2.0 (Opus)", "PCM"),
+        ("DTS-HD MA 7.1 (Opus)", "DTS-HD Master Audio 7.1 (Opus 5.1)"),
+        ("DTS-HD MA + DTS:X 7.1 (Opus)", "DTS:X 7.1 (Opus 5.1)"),
+        ("Dolby Digital EX 5.1 (Opus)", "Dolby Digital 5.1 (Opus)"),
+        ("LPCM 2.0 (Opus)", "PCM 2.0 (Opus 5.1)"),
     ] {
-        assert_eq!(opus(title), format!("{format} 5.1 (Opus)"), "{title}");
+        assert_eq!(opus(title), retitled, "{title}");
     }
     assert_eq!(opus("DTS-HD 5.1 (Opus)"), "Opus 5.1");
     assert_eq!(opus("ADD (Opus)"), "Opus 5.1");
@@ -356,6 +396,9 @@ fn a_flagged_track_keeps_its_source_format_when_retitled_again() {
     let first = commentary("Deutsch DD 5.1 (Opus)");
     assert_eq!(first, "Dolby Digital 5.1 (Opus, Commentary)");
     assert_eq!(commentary(&first), first);
+    let mixed = commentary("Deutsch TrueHD 7.1 (Opus)");
+    assert_eq!(mixed, "Dolby TrueHD 7.1 (Opus 5.1, Commentary)");
+    assert_eq!(commentary(&mixed), mixed);
     assert_eq!(
         opus("Dolby Digital 5.1 (Commentary, Opus)"),
         "Dolby Digital 5.1 (Opus, Commentary)"
@@ -390,6 +433,14 @@ fn retitle_names_a_copied_track_by_its_own_codec() {
             &track("dts", Some("DTS-HD MA"), None)
         ),
         "DTS-HD Master Audio 5.1 (Commentary)"
+    );
+    assert_eq!(
+        retitle(
+            "{format} {channels} ({codec} {codec_channels})",
+            &track("ac3", None, Some("Dolby Digital (AC3 5.1)"))
+        ),
+        "Dolby Digital 5.1",
+        "a release title names the layout it has, not an earlier encode"
     );
     let subtitle = Track {
         kind: Kind::Subtitles,

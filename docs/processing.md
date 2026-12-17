@@ -24,4 +24,5 @@
 - Started in a terminal, avet draws the status view below its log lines. With `STATUS_VIEW=0`, `TERM=dumb` or its output redirected, it only logs.
 - `avet retitle` reads only `.mkv` files, skips files and folders whose name starts with a dot and doesn't go into linked folders.
 - `avet retitle` takes `{format}` of an encoded track from the title an earlier encode left, such as `DD+ 5.1 (Opus)`, by full names and short ones such as `DD+`, `TrueHD` or `DTS-HD MA`. Without a format it knows, the track is named like one that was never encoded, such as `Opus 5.1`, and `{title}` keeps the whole title, such as `English (Opus)`.
+- `avet retitle` takes `{channels}` of an encoded track from the same title. Without channels in that title, it takes them from the track. `{codec_channels}` comes from the track.
 - `avet retitle` reports a file it cannot read or change, goes on with the others and exits with 1 at the end.

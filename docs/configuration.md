@@ -60,14 +60,16 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `title` | - | text with placeholders, e.g. `"{format} {channels} ({codec})"` | Title of every audio track. Unset keeps the source title |
 
 - A `bitrate` table takes `mono`, `stereo`, `3.0`, `quad`, `5.0`, `5.1`, `6.1`, `7.1` and `default`. A layout missing without `default` gets the encoder's own bitrate.
+- A `bitrate` table goes by the layout written.
 - The whitelist matches both spellings (`deu` and `ger`). Tracks without a language or tagged `und` are always kept. The log names each track it leaves out.
 - A whitelist that matches no audio track keeps all of them, with a warning.
 - Language tags keep their region and script, such as `pt-BR` or `zh-Hant`.
 - Without `title`, re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
-- `title` takes `{format}`, `{channels}`, `{codec}`, `{flags}` and `{title}`.
+- `title` takes `{format}`, `{channels}`, `{codec}`, `{codec_channels}`, `{flags}` and `{title}`.
 - `{format}` is the source format, such as `Dolby Digital Plus Atmos`, `DTS-HD Master Audio` or `HE-AAC`.
-- `{channels}` is the layout written, such as `2.0`, `5.1` or `7.1.4`.
+- `{channels}` is the source layout, such as `2.0`, `5.1` or `7.1.4`.
 - `{codec}` is the codec avet encodes to, such as `Opus`. It is empty for a copied track.
+- `{codec_channels}` is the layout written, such as `5.1` for a 7.1 track encoded to E-AC-3. It is empty for a copied track and for an unchanged layout.
 - `{flags}` lists `Commentary` and `Audio Description`. They come from the track's flags or from the words commentary, description and descriptive in its title.
 - `{title}` is the source title without the codec an earlier encode added.
 - A group in parentheses that comes out empty is left out with the space before it. `{format} {channels} ({codec})` gives `Dolby Digital Plus 5.1` for a copied track and `Dolby Digital Plus 5.1 (Opus)` for an encoded one.
@@ -80,6 +82,8 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - A track that changes its channel layout midway is encoded in its widest layout.
 - A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.
 - Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) or 7.1.4 are mixed down, at most to 7.1.
+- Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
+- FLAC takes at most 8 channels. A wider track fails the file.
 
 ## `[audio.lossless]` and `[audio.codec_rules]`
 
@@ -89,6 +93,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 
 - `[audio.lossless]` applies to tracks with a lossless source, `dts` only as DTS-HD MA.
 - `[audio.codec_rules]` applies by source codec as [ffprobe](https://ffmpeg.org/ffprobe.html) names it, and wins over `[audio.lossless]`.
+- A key in `[audio.codec_rules]` can also be a source format in the spelling of `{format}`, such as `"Dolby TrueHD Atmos"` or `"DTS:X"`. A format key wins over a codec key.
 - A non-empty `options` replaces the one from `[audio]`.
 - FLAC stores floating-point PCM as 24-bit integers.
 
@@ -96,6 +101,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 [audio.codec_rules]
 opus = { mode = "copy" }
 eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
+"Dolby Digital Plus Atmos" = { mode = "copy" }
 ```
 
 ## `[subtitles]`

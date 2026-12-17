@@ -135,7 +135,7 @@ const LANGUAGE_CODE: &str = r"^\s*[A-Za-z]{3}([-_][\s\S]*)?\s*$";
 
 /// The templates `crate::title::check` takes.
 #[cfg(test)]
-const AUDIO_TITLE: &str = r"^([^{}]|\{(format|channels|codec|flags|title)\})*$";
+const AUDIO_TITLE: &str = r"^([^{}]|\{(format|channels|codec|codec_channels|flags|title)\})*$";
 #[cfg(test)]
 const SUBTITLE_TITLE: &str = r"^([^{}]|\{(format|flags|title)\})*$";
 
@@ -352,9 +352,12 @@ pub(crate) fn toml_value_to_arg(v: &toml::Value) -> String {
 }
 
 impl AudioConfig {
-    /// Resolve a track: codec_rules, then lossless override, then [audio].
-    pub fn resolve(&self, codec_name: &str, is_lossless: bool) -> ResolvedAudio<'_> {
-        if let Some(rule) = self.codec_rules.get(codec_name) {
+    pub fn resolve(&self, codec_name: &str, format: &str, is_lossless: bool) -> ResolvedAudio<'_> {
+        if let Some(rule) = self
+            .codec_rules
+            .get(format)
+            .or_else(|| self.codec_rules.get(codec_name))
+        {
             return self.overlay(rule);
         }
         if is_lossless && let Some(p) = &self.lossless {

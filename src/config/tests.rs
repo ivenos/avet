@@ -129,14 +129,48 @@ fn resolve_precedence_and_inheritance() {
             opus = { mode = "copy" }
             "#,
     );
-    assert_eq!(cfg.resolve("opus", false).mode, AudioMode::Copy);
+    assert_eq!(cfg.resolve("opus", "Opus", false).mode, AudioMode::Copy);
     // lossless override keeps inherited mode + bitrate
-    let r = cfg.resolve("truehd", true);
+    let r = cfg.resolve("truehd", "Dolby TrueHD", true);
     assert_eq!(r.mode, AudioMode::Encode);
     assert_eq!(r.codec, Some("flac"));
-    let r = cfg.resolve("eac3", false);
+    let r = cfg.resolve("eac3", "Dolby Digital Plus", false);
     assert_eq!(r.codec, Some("libopus"));
     assert!(matches!(r.bitrate, Some(Bitrate::Single(s)) if s == "192k"));
+}
+
+#[test]
+fn a_format_rule_wins_over_its_codec_rule_and_leaves_other_formats_to_it() {
+    let cfg = audio(
+        r#"
+            mode    = "encode"
+            codec   = "libopus"
+            bitrate = "192k"
+            [lossless]
+            codec   = "flac"
+            [codec_rules]
+            eac3                       = { codec = "aac" }
+            "Dolby Digital Plus Atmos" = { mode = "copy" }
+            "Dolby TrueHD Atmos"       = { mode = "copy" }
+            "DTS:X"                    = { mode = "copy" }
+            "#,
+    );
+    assert_eq!(
+        cfg.resolve("eac3", "Dolby Digital Plus Atmos", false).mode,
+        AudioMode::Copy
+    );
+    let plain = cfg.resolve("eac3", "Dolby Digital Plus", false);
+    assert_eq!((plain.mode, plain.codec), (AudioMode::Encode, Some("aac")));
+    assert_eq!(
+        cfg.resolve("truehd", "Dolby TrueHD Atmos", true).mode,
+        AudioMode::Copy
+    );
+    assert_eq!(cfg.resolve("dts", "DTS:X", true).mode, AudioMode::Copy);
+    let master = cfg.resolve("dts", "DTS-HD Master Audio", true);
+    assert_eq!(
+        (master.mode, master.codec),
+        (AudioMode::Encode, Some("flac"))
+    );
 }
 
 #[test]
@@ -160,15 +194,18 @@ fn override_options_replace_those_of_audio_and_empty_ones_inherit_them() {
             eac3 = { codec = "aac" }
             "#,
     );
-    assert_eq!(level(cfg.resolve("truehd", true)), Some(12));
-    let rule = cfg.resolve("ac3", false);
+    assert_eq!(level(cfg.resolve("truehd", "Dolby TrueHD", true)), Some(12));
+    let rule = cfg.resolve("ac3", "Dolby Digital", false);
     assert_eq!(
         rule.options.get("cutoff").and_then(toml::Value::as_integer),
         Some(18000)
     );
     assert_eq!(level(rule), None);
-    assert_eq!(level(cfg.resolve("eac3", false)), Some(5));
-    assert_eq!(level(cfg.resolve("aac", false)), Some(5));
+    assert_eq!(
+        level(cfg.resolve("eac3", "Dolby Digital Plus", false)),
+        Some(5)
+    );
+    assert_eq!(level(cfg.resolve("aac", "AAC", false)), Some(5));
 
     let cfg = audio(
         r#"
@@ -177,7 +214,7 @@ fn override_options_replace_those_of_audio_and_empty_ones_inherit_them() {
             codec   = "flac"
             "#,
     );
-    assert_eq!(level(cfg.resolve("truehd", true)), Some(5));
+    assert_eq!(level(cfg.resolve("truehd", "Dolby TrueHD", true)), Some(5));
 }
 
 #[test]

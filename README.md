@@ -77,7 +77,7 @@ avet retitle --profile input/movies output          # lists the new titles
 avet retitle --profile input/movies --apply output  # writes them
 ```
 
-- Without `--profile`, it uses `{format} {channels} ({codec}, {flags})` for audio and `{format} ({flags})` for subtitles.
+- Without `--profile`, it uses `{format} {channels} ({codec} {codec_channels}, {flags})` for audio and `{format} ({flags})` for subtitles.
 - `--apply` changes only the titles, in place, without a remux.
 
 How to run both commands in Docker is described in [docs/docker.md](docs/docker.md#commands).

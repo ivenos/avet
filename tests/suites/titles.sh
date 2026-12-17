@@ -118,6 +118,39 @@ case_latm() {
 }
 spawn case_latm
 
+# a track the encoder mixes down is logged and named by both layouts, tagged and given its bitrate by the one written, and retitled alike
+case_mixdown() {
+    I="$WORKDIR/7/in"
+    O="$WORKDIR/7/out"
+    mkdir -p "$I/p" "$O"
+    cp "$FIXTURES_DIR/tones_71.mkv" "$I/p/test.mkv"
+    cat >"$I/p/encode.toml" <<'EOF'
+[avet]
+video      = "copy"
+provenance = true
+[audio]
+mode    = "encode"
+codec   = "eac3"
+bitrate = { "5.1" = "448k", "7.1" = "768k" }
+title   = "{format} {channels} ({codec} {codec_channels}, {flags})"
+EOF
+    run_avet "$I" "$O" "$O/test.mkv" 120 || fail "mixdown titles: no output"
+    assert_audio_codec "$O/test.mkv" 0 eac3
+    assert_stream_value "$O/test.mkv" a:0 stream=channels 6
+    assert_log_contains "flac 7.1 (lossless) -> E-AC-3 448k as 5.1"
+    assert_stream_value "$O/test.mkv" a:0 stream_tags=title "FLAC 7.1 (E-AC-3 5.1)"
+    assert_stream_value "$O/test.mkv" a:0 stream_tags=ENCODER_SETTINGS "448 kb/s / 5.1"
+    SOURCE_TAG=$(stream_value "$O/test.mkv" a:0 stream_tags=SOURCE)
+    case $SOURCE_TAG in
+    "FLAC 7.1, "*" / test.mkv") ;;
+    *) fail "mixdown titles: the SOURCE tag is $SOURCE_TAG" ;;
+    esac
+    again=$(docker run --rm --label "avet-test-tools=${AVET_TEST_RUN:-$$}" --user "$(id -u):$(id -g)" \
+        -v "$O:/data:z" "$TEST_IMAGE" retitle /data) || fail "mixdown titles: retitle exit code $?"
+    [ -z "$again" ] || fail "mixdown titles: retitle lists changes: $again"
+}
+spawn case_mixdown
+
 # retitle lists what it would change, writes it with --apply, and goes on past a broken file
 case_retitle() {
     R="$WORKDIR/5/data"

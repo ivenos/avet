@@ -153,7 +153,7 @@ fn run_encode(
     started: Instant,
 ) -> Result<()> {
     crate::status::activity("reading the source");
-    let audio_plan = audio::plan(&job.source_file, &config.audio, stem)?;
+    let audio_plan = audio::plan(&job.source_file, &config.audio, stem, &temp.path)?;
     for line in audio_plan.summary_lines() {
         tracing::info!("[{stem}] audio {line}");
     }
@@ -2324,7 +2324,7 @@ fn run_copy(
         tracing::warn!("[{stem}] video = copy: ignoring {}", ignored.join(", "));
     }
 
-    let audio_plan = audio::plan(&job.source_file, &config.audio, stem)?;
+    let audio_plan = audio::plan(&job.source_file, &config.audio, stem, &temp.path)?;
     for line in audio_plan.summary_lines() {
         tracing::info!("[{stem}] audio {line}");
     }
