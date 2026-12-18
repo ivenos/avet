@@ -18,7 +18,7 @@ Everyone here follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
 - One concern per pull request, with tests and a changelog entry for behavior changes.
 - At most five open pull requests per person. Drafts don't count.
 - Only the author of a pull request and the maintainer commit to it.
-- `cargo fmt --check`, `cargo test` and `./tests/run.sh` must pass.
+- `cargo fmt --check`, `cargo test` and the integration tests in `tests/` must pass.
 - Fill in the pull request template. The test plan names the sources, profiles and suites you ran.
 - Pull requests are squash-merged. The title becomes the commit subject, so it follows [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 - Tick the [Contributor License Agreement](.github/CLA.md) box in the pull request description.
@@ -52,44 +52,44 @@ docker build -t avet:test .
 
 ### Tests
 
-- Tests live in `tests/`.
+- Unit tests live next to the code, the integration tests in `tests/`.
 
 ```bash
-cargo fmt --check              # formatting
-cargo test --locked            # unit tests
-./tests/run.sh                 # build the images, then run tests/suites/
-./tests/run.sh --no-build      # reuse the existing images
-./tests/run.sh --fixtures DIR  # copy the fixtures from DIR instead of generating them
-./tests/run.sh -j 4            # at most 4 cases at once, one per CPU core by default
-./tests/run.sh audio           # only suites matching "audio"
-./tests/run.sh --case case_cut # only case_cut, in the suites that have it
-./tests/run.sh --verbose       # print the container logs of a failed suite
+cargo fmt --check                       # formatting
+cargo test --locked                     # unit tests
+docker build -t avet:test .             # the image the integration tests run
+cd tests
+cargo nextest run                       # all integration tests
+cargo nextest run audio::               # only the suite tests/suites/audio.rs
+cargo nextest run job::short_join       # only this test
+cargo nextest run -j 4                  # at most 4 tests at once, one per CPU core by default
+cargo nextest run --partition slice:2/4 # the second of four equal shares of the tests
 ```
 
 - A failure proptest finds becomes a named unit test. `proptest-regressions/` is gitignored.
 - Unit tests of a module live in a file of their own, those of `src/job.rs` in `src/job/tests.rs`.
 - A change to the target quality search in `next_probe` keeps `the_measured_curves_are_solved_no_worse_than_before` passing.
-- The integration suites test the binary inside the image. Rebuild it after a change.
-- `run.sh` builds the avet image and `tests/tools.Dockerfile`, which adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for the fixtures in `tests/fixtures.sh`.
-- Assertions use the image's own ffmpeg and mkvtoolnix. `tests/suites/selftest.sh` checks that every assertion fails on a broken file.
-- A suite takes its scratch directory from `test_workdir`, ends with `test_done` and sets no EXIT trap of its own.
-- Each case is a function `case_<name>`, started with `spawn`. Cases of all suites run side by side, so a slow case goes first in its suite.
-- Blocks sharing a folder, a file or a variable are one case.
-- `selftest.sh` fails for an assertion of `tests/lib.sh` it never shows failing.
-- Output avet reads from a tool gets a check in `tests/suites/tools.sh`.
-- A case whose source makes avet repair its scene list sets `TEST_SCENE_REPAIR=1`.
-- `TEST_SOFTWARE_GPU=1` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device for target quality and scene detection. `target_quality.sh` runs the search that way.
-- avet in the suites checks every 0.1 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=100`. A case that tests the wait for a copy sets `TEST_STABLE_INTERVAL_MS=''` to keep avet's own interval.
+- The integration tests are a Rust package of their own in `tests/`, run with [cargo-nextest](https://nexte.st/). They test the binary inside the image `avet:test`, or the one `TEST_IMAGE` names. Rebuild it after a change.
+- The first test that needs a fixture generates all of them with `tests/src/fixtures/` into `tests/target/fixtures`, or into the folder `AVET_TEST_FIXTURES` names. A change to the image or the generator generates them again. `tests/tools.Dockerfile` adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for them.
+- The fixtures are shared by all tests and read-only. A test copies what it changes or hands to avet. A source that more than one test needs is a fixture, a test builds only what it alone needs.
+- A test is an `#[rstest]` function that takes `t: T`. `t.dir` is its scratch folder, which goes away with its containers when the test ends.
+- `t.fail()` and the assertions record a failed check and go on. The test fails at its end, with avet's log and every failed check in its output.
+- Assertions use the image's own ffmpeg and mkvtoolnix. `tests/suites/selftest.rs` checks that every assertion fails on a broken file.
+- `selftest.rs` fails for an assertion of `tests/src/assert.rs` it never shows failing.
+- Tests of all suites run side by side, each in its own process. Blocks sharing a folder, a file or a variable are one test.
+- Output avet reads from a tool gets a check in `tests/suites/tools.rs`.
+- A test whose source makes avet repair its scene list calls `.scene_repair()` on that run.
+- `.software_gpu()` passes `AVET_SOFTWARE_GPU=1`, with which avet accepts the image's software Vulkan device for target quality and scene detection. `target_quality.rs` runs the search that way.
+- avet in the tests checks every 0.1 s instead of every 3 s whether a new file still grows, with `AVET_STABLE_INTERVAL_MS=100`. A test of the wait for a copy calls `.stable_interval_ms("")` to keep avet's own interval.
 - `tests/local/` is gitignored for trying the image on your own samples.
-- A new case takes a `$WORKDIR/<n>` number no other case in its suite uses.
-- Slow a suite down with `TEST_CPUS`, not `TEST_CPUSET`.
-- While `tests/run.sh` runs, leave the suite files and its containers alone.
+- Slow a run down with `.cpus()`, not `.cpuset()`. `TEST_CPUS=2` gives every avet in the tests two CPUs.
+- While the tests run, leave their containers alone.
 - `.github/scripts/screenshots.sh` rebuilds the status view animation in the README from a throwaway avet with generated sample clips. Run it when a change alters what the status view shows.
 - The script needs a GPU for target quality and passes it with `--gpus all`. `GPUS=device=1` picks another one.
 
 ### Code style
 
-- Rust 2024, formatted with rustfmt.
+- Rust 2024, formatted with rustfmt. `tests/` is a package of its own: `cargo fmt --check --manifest-path tests/Cargo.toml`.
 - Formatters run with their defaults and `.editorconfig`, and CI checks the formatting.
 - Shell scripts pass [ShellCheck](https://www.shellcheck.net/) and [shfmt](https://github.com/mvdan/sh): `shellcheck -S warning $(git ls-files '*.sh')` and `shfmt -d $(git ls-files '*.sh')`.
 - American English in code, comments, tests and docs.

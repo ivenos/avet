@@ -1,0 +1,1063 @@
+//! The scan loop itself: files that arrive later, a job that fails beside a good one, a copy still running, a signaled stop, a crash and a killed encoder.
+
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use avet_tests::{
+    Avet, Container, Daemon, Job, T, copy, docker, image, mkdirs, read, sleep, write,
+};
+use regex::Regex;
+use rstest::rstest;
+
+use crate::t;
+
+const PROFILE: &str = "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n";
+
+fn setup(t: &T, name: &str, profile: &str) -> Job {
+    let job = t.job_in(name);
+    job.write_profile(profile);
+    job
+}
+
+// "no jobs" and the chunk lines are the only sign the loop came round again.
+fn avet_for<'a>(t: &'a T, job: &Job) -> Avet<'a> {
+    t.avet(&job.input, &job.output).rust_log("debug")
+}
+
+fn copy_in(from: &Path, to: &Path) {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let hidden = to.with_file_name(format!(".{name}"));
+    copy(from, &hidden);
+    rename(&hidden, to);
+}
+
+fn rename(from: &Path, to: &Path) {
+    std::fs::rename(from, to)
+        .unwrap_or_else(|error| panic!("rename {} to {}: {error}", from.display(), to.display()));
+}
+
+fn bytes(file: &Path) -> Vec<u8> {
+    std::fs::read(file).unwrap_or_else(|error| panic!("read {}: {error}", file.display()))
+}
+
+fn random(length: usize) -> Vec<u8> {
+    let mut data = vec![0; length];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut data))
+        .unwrap_or_else(|error| panic!("/dev/urandom: {error}"));
+    data
+}
+
+fn append(file: &Path, data: &[u8]) {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut file| file.write_all(data))
+        .unwrap_or_else(|error| panic!("append to {}: {error}", file.display()));
+}
+
+fn write_at(file: &Path, offset: u64, data: &[u8]) {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(file)
+        .and_then(|mut file| {
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(data)
+        })
+        .unwrap_or_else(|error| panic!("write into {}: {error}", file.display()));
+}
+
+fn chmod(file: &Path, mode: u32) {
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("chmod {}: {error}", file.display()));
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+// a file dropped in after the first scan is encoded on a later one
+#[rstest]
+fn rescan(t: T) {
+    let job = setup(&t, "rescan", PROFILE);
+    let avet = avet_for(&t, &job).start(2);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("rescan: avet never reported an idle scan");
+    }
+    copy_in(&t.fixture("sdr_simple.mkv"), &job.input.join("p/first.mkv"));
+    if !avet.wait_for_file(&job.output.join("first.mkv"), 180) {
+        t.fail("rescan: the file added after the first scan was never encoded");
+    }
+    copy_in(
+        &t.fixture("sdr_simple.mkv"),
+        &job.input.join("p/second.mkv"),
+    );
+    if !avet.wait_for_file(&job.output.join("second.mkv"), 180) {
+        t.fail("rescan: the second file was never encoded");
+    }
+    if !avet.wait_for_log("[second] done", 60) {
+        t.fail("rescan: second never finished");
+    }
+    avet.kill();
+    t.assert_video_codec(&job.output.join("first.mkv"), "av1");
+    t.assert_video_codec(&job.output.join("second.mkv"), "av1");
+    t.assert_file_exists(&job.input.join("processed/first.mkv"));
+    t.assert_file_exists(&job.input.join("processed/second.mkv"));
+}
+
+// a job that fails does not take the rest of the scan with it
+#[rstest]
+fn failing(t: T) {
+    let job = setup(&t, "failing", PROFILE);
+    copy(&t.fixture("audio_only.mkv"), &job.input.join("p/alpha.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/beta.mkv"));
+    let avet = avet_for(&t, &job).start(2);
+    if !avet.wait_for_file(&job.output.join("beta.mkv"), 240) {
+        t.fail("failing job: the file queued behind it was never encoded");
+    }
+    if !avet.wait_for_log("[beta] done", 60) {
+        t.fail("failing job: beta never finished");
+    }
+    avet.kill();
+    t.assert_log_contains("job failed");
+    t.assert_file_not_exists(&job.output.join("alpha.mkv"));
+    t.assert_file_exists(&job.output.join(".avet_alpha/.failed"));
+    t.assert_file_exists(&job.input.join("processed/beta.mkv"));
+    t.assert_file_exists(&job.input.join("p/alpha.mkv"));
+}
+
+// NOTIFY_URL gets a message for a file that gets .failed and one for a file that is done
+#[rstest]
+fn notify(t: T) {
+    let job = setup(&t, "notify", PROFILE);
+    let dir = t.dir.join("notify");
+    copy(
+        &t.fixture("audio_only.mkv"),
+        &job.input.join("p/extra/alpha.mkv"),
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/beta.mkv"));
+    write(
+        &dir.join("receiver.pl"),
+        r#"use IO::Socket::INET;
+my $server = IO::Socket::INET->new(LocalPort => 8000, Listen => 5, ReuseAddr => 1) or die "listen: $!";
+open(my $out, '>>', $ARGV[0]) or die "open: $!";
+$out->autoflush(1);
+while (my $client = $server->accept) {
+    my ($head, $line, $length) = (scalar <$client>, '', 0);
+    while (defined($line = <$client>) && $line ne "\r\n") {
+        $length = $1 if $line =~ /^content-length:\s*(\d+)/i;
+    }
+    read($client, my $body, $length);
+    print $out "$head$body\n";
+    print $client "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $client;
+}
+"#,
+    );
+    let receiver = Container::start(|run| {
+        run.arg("--user")
+            .arg(t.user())
+            .arg("-v")
+            .arg(format!("{}:/n:z", dir.display()))
+            .args("--entrypoint perl")
+            .arg(image())
+            .args("/n/receiver.pl /n/received")
+    });
+    if !receiver.running() {
+        t.fail("notify: could not start the receiver");
+    }
+    let ip = docker()
+        .args("inspect -f")
+        .arg("{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
+        .arg(receiver.name())
+        .stdout();
+    let avet = avet_for(&t, &job)
+        .docker_arg("-e")
+        .docker_arg(format!("NOTIFY_URL=http://{ip}:8000/notify/avet"))
+        .start(2);
+    if !avet.wait_for_log("[beta] done", 240) {
+        t.fail("notify: beta never finished");
+    }
+    let mut waited = 0;
+    while !(read(&dir.join("received")).contains("is done")
+        && read(&dir.join("received")).contains("alpha.mkv failed"))
+        && waited < 15
+    {
+        sleep(1.0);
+        waited += 1;
+    }
+    avet.kill();
+    receiver.remove();
+    let received = read(&dir.join("received"))
+        .trim_end_matches('\n')
+        .to_string();
+    if !received
+        .lines()
+        .any(|line| line.starts_with("POST /notify/avet "))
+    {
+        t.fail(format!(
+            "notify: no POST to the path of NOTIFY_URL: {received}"
+        ));
+    }
+    let json = Regex::new("[ \n]+")
+        .unwrap()
+        .replace_all(&received, " ")
+        .into_owned();
+    let failure = Regex::new(
+        r#"\{ ?"title": ?"avet: extra/alpha\.mkv failed", ?"body": ?"[^"]+", ?"type": ?"failure", ?"format": ?"text" ?\}"#,
+    )
+    .unwrap();
+    if !failure.is_match(&json) {
+        t.fail(format!("notify: no failure message for alpha: {received}"));
+    }
+    let success = Regex::new(
+        r#"\{ ?"title": ?"avet: beta\.mkv is done", ?"body": ?"[^"]* to [^"]* in [^"]*", ?"type": ?"success", ?"format": ?"text" ?\}"#,
+    )
+    .unwrap();
+    if !success.is_match(&json) {
+        t.fail(format!("notify: no success message for beta: {received}"));
+    }
+}
+
+// a copy still running is waited out, and the whole file is encoded
+#[rstest]
+fn growing(t: T) {
+    let job = setup(
+        &t,
+        "growing",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 8\ncrf = 40\n",
+    );
+    let source = t.fixture("pattern.mkv");
+    let file = job.input.join("p/test.mkv");
+    let done = t.dir.join("growing.done");
+    let avet = avet_for(&t, &job).stable_interval_ms("").start(2);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("growing: avet never reported an idle scan");
+    }
+    // Keeps growing until avet has said it noticed, so a descheduled container cannot miss
+    // the whole window and encode a file that was never growing for it.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while !done.is_file() && n < 90 {
+                append(&file, &random(30000));
+                n += 1;
+                sleep(1.0);
+            }
+            let pattern = bytes(&source);
+            let part = pattern.len() / 5 + 1;
+            let hidden = job.input.join("p/.test.mkv");
+            write(&hidden, &pattern[..part]);
+            rename(&hidden, &file);
+            // Each pause is longer than one 3 s interval of avet and shorter than two.
+            for k in 1..=4 {
+                sleep(4.0);
+                append(&file, &pattern[k * part..pattern.len().min((k + 1) * part)]);
+            }
+        });
+        if !avet.wait_for_log("still being written", 90) {
+            t.fail("growing: avet did not wait for the copy");
+        }
+        write(&done, "");
+    });
+    if !avet.wait_for_file(&job.output.join("test.mkv"), 180) {
+        t.fail("growing: never encoded after the copy finished");
+    }
+    avet.kill();
+    t.assert_log_not_contains("job failed");
+    // A fragment would encode and mux just as happily, only shorter.
+    t.assert_video_frames(&job.output.join("test.mkv"), 240);
+    t.assert_frames_match(&job.output.join("test.mkv"), &source);
+}
+
+// a copy that stalls halfway waits until it is whole: an MKV cut short, and a TS whose copier set the full size first
+#[rstest]
+fn stalled(t: T) {
+    let job = setup(
+        &t,
+        "stalled",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 8\ncrf = 40\n",
+    );
+    let mkv = bytes(&t.fixture("pattern.mkv"));
+    let ts = bytes(&t.fixture("gop_h264.ts"));
+    let cut = job.input.join("p/cut.mkv");
+    let sized = job.input.join("p/sized.ts");
+    write(&cut, &mkv[..mkv.len() / 2]);
+    write(&sized, &ts[..ts.len() / 2]);
+    append(&sized, &vec![0; ts.len() - ts.len() / 2]);
+    let avet = avet_for(&t, &job).start(1);
+    if !avet.wait_for_log("[cut] /input/p/cut.mkv ends before its container says", 60) {
+        t.fail("stalled: avet did not see that the MKV is cut short");
+    }
+    if !avet.wait_for_log("[sized] /input/p/sized.ts ends in zeros", 60) {
+        t.fail("stalled: avet did not see the zeros at the end of the TS");
+    }
+    sleep(3.0);
+    t.assert_dir_not_exists(&job.output.join(".avet_cut"));
+    t.assert_dir_not_exists(&job.output.join(".avet_sized"));
+    append(&cut, &mkv[mkv.len() / 2..]);
+    write_at(&sized, 0, &ts);
+    if !avet.wait_for_log("[cut] done", 180) {
+        t.fail("stalled: the MKV was never encoded once whole");
+    }
+    if !avet.wait_for_log("[sized] done", 180) {
+        t.fail("stalled: the TS was never encoded once whole");
+    }
+    avet.kill();
+    t.assert_log_not_contains("job failed");
+    t.assert_video_frames(&job.output.join("cut.mkv"), 240);
+    t.assert_frames_match(&job.output.join("cut.mkv"), &t.fixture("pattern.mkv"));
+    t.assert_video_frames(&job.output.join("sized.mkv"), 240);
+    t.assert_frames_match(&job.output.join("sized.mkv"), &t.fixture("gop_h264.ts"));
+}
+
+// files that hold still while they look unfinished: an AVI ffmpeg wrote to a pipe is whole, a MOV that ends in PCM silence
+// is taken after the wait, an MKV cut short fails until it grows, and a sparse file with a gap keeps waiting
+#[rstest]
+fn stalled_verdicts(t: T) {
+    let job = setup(
+        &t,
+        "verdicts",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
+    );
+    let piped = t
+        .ffmpeg()
+        .args("-nostdin -hide_banner -loglevel error")
+        .args("-f lavfi -i testsrc2=size=320x240:rate=24:duration=2 -c:v mpeg4 -q:v 3")
+        .args("-f avi pipe:1")
+        .bytes();
+    write(&job.input.join("p/piped.avi"), piped);
+    t.ffmpeg()
+        .args("-nostdin -hide_banner -loglevel error")
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24:duration=2")
+        .args("-f lavfi -i sine=frequency=440:duration=2,apad=whole_dur=4,aformat=channel_layouts=stereo")
+        .args("-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a pcm_s16le")
+        .args("-movflags +faststart")
+        .arg(job.input.join("p/silence.mov"))
+        .output();
+    let mkv = bytes(&t.fixture("pattern.mkv"));
+    let cut = job.input.join("p/cut.mkv");
+    let gap = job.input.join("p/gap.mkv");
+    write(&cut, &mkv[..mkv.len() / 2]);
+    write(&gap, &mkv[..65536]);
+    write_at(&gap, 4 * 65536, &mkv[4 * 65536..]);
+    let avet = avet_for(&t, &job).stalled_copy_ms("5000").start(1);
+    if !avet.wait_for_log("[piped] done", 120) {
+        t.fail("verdicts: the AVI from a pipe was not encoded");
+    }
+    if !avet.wait_for_log(
+        "[silence] /input/p/silence.mov has ended in zeros for 5s without changing - taken as finished",
+        120,
+    ) {
+        t.fail("verdicts: the MOV that ends in silence was not taken");
+    }
+    if !avet.wait_for_log("[silence] done", 120) {
+        t.fail("verdicts: the MOV that ends in silence was not encoded");
+    }
+    if !avet.wait_for_log("[cut] job failed - the source stays", 120) {
+        t.fail("verdicts: the MKV cut short did not fail");
+    }
+    let marker = read(&job.output.join(".avet_cut/.failed"));
+    if !marker.contains("ends before its container says and hasn't changed for 5s") {
+        t.fail(format!(
+            "verdicts: the marker of the MKV cut short holds '{}'",
+            marker.trim_end_matches('\n')
+        ));
+    }
+    append(&cut, &mkv[mkv.len() / 2..]);
+    if !avet.wait_for_log("[cut] done", 180) {
+        t.fail("verdicts: the MKV was not encoded once whole");
+    }
+    avet.kill();
+    t.assert_log_contains(
+        "[gap] /input/p/gap.mkv has gaps no data was written to - waiting for the copy to finish",
+    );
+    t.assert_dir_not_exists(&job.output.join(".avet_gap"));
+    t.assert_video_frames(&job.output.join("piped.mkv"), 48);
+    t.assert_video_frames(&job.output.join("silence.mkv"), 48);
+    t.assert_video_frames(&job.output.join("cut.mkv"), 240);
+}
+
+// a signal while a copy is still running starts no encode
+#[rstest]
+fn waiting(t: T) {
+    let job = setup(&t, "waiting", PROFILE);
+    let file = job.input.join("p/test.mkv");
+    let done = t.dir.join("waiting.done");
+    let avet = avet_for(&t, &job).stable_interval_ms("").start(2);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("waiting: avet never reported an idle scan");
+    }
+    let rc = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while !done.is_file() && n < 90 {
+                append(&file, &random(30000));
+                n += 1;
+                sleep(1.0);
+            }
+        });
+        if !avet.wait_for_log("still being written", 90) {
+            t.fail("waiting: avet did not wait for the copy");
+        }
+        let rc = avet.stop(20);
+        write(&done, "");
+        rc
+    });
+    if rc != 0 {
+        t.fail(format!(
+            "waiting: avet exited with {rc} while the copy still grew, expected 0"
+        ));
+    }
+    t.assert_log_contains("not starting, avet is stopping");
+    t.assert_dir_not_exists(&job.output.join(".avet_test"));
+}
+
+// SIGTERM mid-encode: the job is finished, then the loop ends
+#[rstest]
+fn sigterm(t: T) {
+    let job = setup(
+        &t,
+        "sigterm",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    let avet = avet_for(&t, &job).cpus("0.5").start(2);
+    if !avet.wait_for_log("chunk 1/", 240) {
+        t.fail("sigterm: no chunk was encoded before the signal");
+    }
+    let rc = avet.stop(300);
+    if rc != 0 {
+        t.fail(format!("sigterm: avet exited with {rc}, expected 0"));
+    }
+    let logs = t.logs();
+    let line_of = |text: &str| {
+        logs.lines()
+            .position(|line| line.contains(text))
+            .map(|line| line + 1)
+    };
+    let signal_line = line_of("signal received");
+    let merge_line = line_of("merging chunks");
+    if signal_line.unwrap_or(999999) >= merge_line.unwrap_or(0) {
+        t.fail("sigterm: the signal came after the last chunk, not mid-encode");
+    }
+    t.assert_log_contains("stopping after test");
+    // A marker here would lock out a file nothing is wrong with.
+    t.assert_log_not_contains("job failed");
+    t.assert_dir_not_exists(&job.output.join(".avet_test"));
+    t.assert_frames_match(&job.output.join("test.mkv"), &t.fixture("pattern.mkv"));
+    t.assert_decodes_cleanly(&job.output.join("test.mkv"));
+    if t.log_capture(r"\] chunk 1/[0-9]* - .* MB - ([0-9hms]*) left$")
+        .is_empty()
+    {
+        t.fail("sigterm: the first chunk line tells no time left");
+    }
+}
+
+// avet dying mid-job three times in a row locks the file out; a hangup it was told about is no such death
+#[rstest]
+fn crashes(t: T) {
+    let job = setup(
+        &t,
+        "crashes",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    // what the OOM killer or an abort in FFMS2 leaves: no signal avet could act on
+    let crash = || {
+        let avet = avet_for(&t, &job).cpus("0.5").start(2);
+        if !avet.wait_for_log("] encoding:", 240) {
+            t.fail("crashes: the job did not get to the encode");
+        }
+        avet.kill();
+    };
+    crash();
+    crash();
+    let avet = avet_for(&t, &job).cpus("0.5").start(2);
+    if !avet.wait_for_log("] encoding:", 240) {
+        t.fail("crashes: the job did not get to the encode before the stop");
+    }
+    avet.signal("HUP");
+    if !avet.wait_for_log("signal received", 30) {
+        t.fail("crashes: the hangup was not logged");
+    }
+    avet.kill();
+    // Had the stop counted, this start would be refused before the encode.
+    crash();
+    t.assert_file_not_exists(&job.output.join(".avet_test/.failed"));
+    avet_for(&t, &job).run_timed(60, "job failed");
+    t.assert_log_contains("stopped 3 times in a row");
+    t.assert_file_exists(&job.output.join(".avet_test/.failed"));
+    t.assert_file_not_exists(&job.output.join("test.mkv"));
+    t.assert_file_exists(&job.input.join("p/test.mkv"));
+}
+
+// an encoder killed three times in a row, as the out-of-memory killer does, locks the file out as well
+#[rstest]
+fn killed(t: T) {
+    let job = setup(
+        &t,
+        "killed",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    let avet = avet_for(&t, &job).cpus("0.5").start(1);
+    let mut kills = 0;
+    let mut waited = 0;
+    while !job.output.join(".avet_test/.failed").is_file() && waited < 240 {
+        if avet.exec().args("pkill -KILL -f SvtAv1EncApp").ok() {
+            kills += 1;
+        }
+        sleep(1.0);
+        waited += 1;
+    }
+    avet.kill();
+    if kills < 3 {
+        t.fail(format!("killed: only {kills} kills reached an encoder"));
+    }
+    t.assert_log_contains("stopped 3 times in a row");
+    t.assert_file_exists(&job.output.join(".avet_test/.failed"));
+    t.assert_file_not_exists(&job.output.join("test.mkv"));
+    t.assert_file_exists(&job.input.join("p/test.mkv"));
+}
+
+// a second signal stops it there and then
+#[rstest]
+fn twice(t: T) {
+    let job = setup(
+        &t,
+        "twice",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    let avet = avet_for(&t, &job).cpus("0.5").start(2);
+    if !avet.wait_for_log("chunk 1/", 240) {
+        t.fail("twice: no chunk was encoded before the signal");
+    }
+    avet.signal("TERM");
+    if !avet.wait_for_log("signal received", 30) {
+        t.fail("twice: the first signal was not logged");
+    }
+    let rc = avet.stop(60);
+    if rc != 130 {
+        t.fail(format!(
+            "twice: expected exit 130 after the second signal, got {rc}"
+        ));
+    }
+    t.assert_log_contains("second signal");
+    t.assert_file_not_exists(&job.output.join("test.mkv"));
+}
+
+// a second signal also ends a tool that writes nothing while it works, when no container ends with avet
+#[rstest]
+fn orphans(t: T) {
+    let job = setup(
+        &t,
+        "orphans",
+        "[avet]\nvideo = \"copy\"\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"96k\"\n",
+    );
+    t.ffmpeg()
+        .args("-nostdin -y -hide_banner -loglevel error -f lavfi -i color=size=64x64:rate=1")
+        .args("-f lavfi -i sine=frequency=440:sample_rate=48000 -t 1200 -c:v libx264 -c:a flac")
+        .arg(job.input.join("p/test.mkv"))
+        .output();
+    let avet = avet_for(&t, &job)
+        .cpus("0.25")
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("avet; echo \"avet exited with $?\"; exec sleep infinity")
+        .start(2);
+    let mut waited = 0;
+    while !avet
+        .exec()
+        .args("pgrep -f")
+        .arg(r"ffmpeg .*tracks\.mkv")
+        .ok()
+        && waited < 120
+    {
+        sleep(1.0);
+        waited += 1;
+    }
+    if waited >= 120 {
+        t.fail("orphans: the audio was never extracted");
+    }
+    avet.exec().args("pkill -TERM -x avet").output();
+    if !avet.wait_for_log("signal received", 30) {
+        t.fail("orphans: the first signal was not logged");
+    }
+    avet.exec().args("pkill -TERM -x avet").output();
+    if !avet.wait_for_log("avet exited with 130", 30) {
+        t.fail("orphans: avet did not exit with 130 after the second signal");
+    }
+    sleep(1.0);
+    let processes = avet.exec().args("ps -eo stat=,comm=").stdout();
+    let left = processes.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        let state = fields.next().unwrap_or_default();
+        !state.starts_with('Z') && fields.next() == Some("ffmpeg")
+    });
+    if left {
+        t.fail("orphans: ffmpeg kept running after avet stopped");
+    }
+    avet.kill();
+}
+
+// a second avet on the same folders waits, takes over once the first stops, and stops on a signal
+#[rstest]
+fn twin(t: T) {
+    let job = setup(&t, "twin", PROFILE);
+    let first = avet_for(&t, &job).start(2);
+    if !first.wait_for_log("no jobs", 30) {
+        t.fail("twin: the first avet never reported an idle scan");
+    }
+    let second = avet_for(&t, &job).start(2);
+    if !second.wait_for_log("another avet works on /output", 30) {
+        t.fail("twin: the second avet did not wait");
+    }
+    t.assert_log_not_contains("no jobs");
+    first.kill();
+    if !second.wait_for_log("no jobs", 30) {
+        t.fail("twin: the second avet did not take over");
+    }
+    let rc = second.stop(20);
+    if rc != 0 {
+        t.fail(format!("twin: the second avet exited with {rc}"));
+    }
+}
+
+// a second avet on the same input with an output folder of its own waits as well
+#[rstest]
+fn twin_input(t: T) {
+    let job = setup(&t, "twin_input", PROFILE);
+    let first = avet_for(&t, &job).start(2);
+    if !first.wait_for_log("no jobs", 30) {
+        t.fail("twin input: the first avet never reported an idle scan");
+    }
+    let other = Job {
+        input: job.input.clone(),
+        output: t.dir.join("twin_input/out.2"),
+    };
+    mkdirs(&other.output);
+    let second = avet_for(&t, &other).start(2);
+    if !second.wait_for_log("another avet works on /input", 30) {
+        t.fail("twin input: the second avet did not wait");
+    }
+    t.assert_log_not_contains("no jobs");
+    second.kill();
+    first.kill();
+}
+
+// with TERM=dumb the log carries no color codes, also on a terminal
+#[rstest]
+fn plain_log(t: T) {
+    let job = setup(&t, "plain_log", PROFILE);
+    let avet = avet_for(&t, &job).docker_args("-t -e TERM=dumb").start(2);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("plain log: avet never reported an idle scan");
+    }
+    avet.stop(20);
+    if t.logs_raw().contains('\x1b') {
+        t.fail("plain log: the log has color codes with TERM=dumb");
+    }
+}
+
+// a failure that clears on its own waits twice as long each time, not just for the next scan
+#[rstest]
+fn backoff(t: T) {
+    let job = setup(&t, "backoff", "encoder = \"nope\"\n");
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/test.mkv"));
+    let started = now();
+    let avet = avet_for(&t, &job).start(1);
+    if !avet.wait_for_log("retrying in 16s", 60) {
+        t.fail("backoff: no fifth attempt within 60 s");
+    }
+    let elapsed = now() - started;
+    avet.kill();
+    if elapsed < 12 {
+        t.fail(format!(
+            "backoff: five attempts within {elapsed}s at a 1 s poll"
+        ));
+    }
+    t.assert_log_not_contains("clears on its own");
+}
+
+// an encoder that cannot be started is retried like any failure that clears on its own, never locked out
+#[rstest]
+fn unstartable(t: T) {
+    let job = setup(&t, "unstartable", PROFILE);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/test.mkv"));
+    let encoder = t.dir.join("SvtAv1EncApp");
+    write(&encoder, "not a program\n");
+    chmod(&encoder, 0o644);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!(
+            "{}:/usr/local/bin/SvtAv1EncApp:ro,z",
+            encoder.display()
+        ))
+        .start(1);
+    if !avet.wait_for_log("retrying in 16s", 120) {
+        t.fail("unstartable: no fifth attempt within 120 s");
+    }
+    avet.kill();
+    t.assert_log_contains("start encoder");
+    t.assert_log_not_contains("stopped 3 times in a row");
+    t.assert_file_not_exists(&job.output.join(".avet_test/.failed"));
+}
+
+// a full output disk is waited out
+#[rstest]
+fn full(t: T) {
+    let job = setup(
+        &t,
+        "full",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 5\n",
+    );
+    let avet = avet_for(&t, &job)
+        .docker_args("--tmpfs /full:size=8m,mode=1777 -e OUTPUT_DIR=/full")
+        .start(5);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("full: avet never reported an idle scan");
+    }
+    avet.exec()
+        .args("sh -c")
+        .arg(r#"dd if=/dev/zero of=/full/filler bs=1024 count=$(( $(df -k /full | awk "NR == 2 { print \$4 }") - 64 )) 2>/dev/null"#)
+        .output();
+    copy_in(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    if !avet.wait_for_log("is the disk full?", 120) {
+        t.fail("full: no chunk ran out of space");
+    }
+    avet.exec().args("rm /full/filler").output();
+    if !avet.wait_for_log("[test] done", 120) {
+        t.fail("full: the job did not finish once there was space");
+    }
+    write(
+        &job.output.join("test.mkv"),
+        avet.exec().args("cat /full/test.mkv").bytes(),
+    );
+    avet.kill();
+    t.assert_log_not_contains("could not write failure marker");
+    t.assert_log_not_contains("source kept");
+    t.assert_video_frames(&job.output.join("test.mkv"), 240);
+    t.assert_file_exists(&job.input.join("processed/test.mkv"));
+}
+
+// a mux cut short by a full disk gives back what it wrote and what the next attempt writes again
+#[rstest]
+fn full_mux(t: T) {
+    let job = setup(&t, "full_mux", PROFILE);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/test.mkv"));
+    let mkvmerge = t.dir.join("mkvmerge");
+    write(
+        &mkvmerge,
+        r#"#!/bin/sh
+out=""
+for arg; do
+    [ "$out" = next ] && out=$arg
+    [ "$arg" = -o ] && out=next
+done
+case "$out" in
+*/muxed.mkv)
+    head -c 100000 /dev/zero >"$out"
+    echo "Error: No space left to write to '$out'." | tee /dev/stderr
+    exit 2
+    ;;
+esac
+exec /usr/bin/mkvmerge "$@"
+"#,
+    );
+    chmod(&mkvmerge, 0o755);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!(
+            "{}:/usr/local/bin/mkvmerge:ro,z",
+            mkvmerge.display()
+        ))
+        .start(60);
+    if !avet.wait_for_log("[test] job failed - retrying", 120) {
+        t.fail("full_mux: the mux did not fail as one that clears on its own");
+    }
+    avet.kill();
+    t.assert_file_not_exists(&job.output.join(".avet_test/muxed.mkv"));
+    t.assert_file_not_exists(&job.output.join(".avet_test/tracks.mkv"));
+    t.assert_file_not_exists(&job.output.join(".avet_test/video.ivf"));
+    let chunks = std::fs::read_dir(job.output.join(".avet_test/chunks"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+                .count()
+        })
+        .unwrap_or(0);
+    if chunks == 0 {
+        t.fail("full_mux: the chunks a resume needs are gone");
+    }
+}
+
+// started with nohup, a hangup leaves avet running
+#[rstest]
+fn nohup(t: T) {
+    let job = setup(&t, "nohup", PROFILE);
+    let avet = avet_for(&t, &job)
+        .docker_args("--entrypoint nohup")
+        .arg("avet")
+        .start(2);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("nohup: avet never reported an idle scan");
+    }
+    avet.signal("HUP");
+    sleep(5.0);
+    if !avet.running() {
+        t.fail("nohup: a hangup stopped avet");
+    }
+    let rc = avet.stop(20);
+    if rc != 0 {
+        t.fail(format!("nohup: avet did not stop on SIGTERM (rc {rc})"));
+    }
+}
+
+// until avet exits on its own, at most 10 s
+fn start_once(avet: Avet<'_>) -> i32 {
+    let avet = avet.start(2);
+    let mut waited = 0;
+    while avet.running() && waited < 10 {
+        sleep(1.0);
+        waited += 1;
+    }
+    avet.stop(20)
+}
+
+// avet refuses at the start what would run it on the wrong folders
+#[rstest]
+fn refused(t: T) {
+    let job = setup(&t, "nested", PROFILE);
+    let rc = start_once(avet_for(&t, &job).docker_args("-e OUTPUT_DIR=/input/p/out"));
+    if rc == 0 || rc == 124 {
+        t.fail(format!("nested: avet started anyway (rc {rc})"));
+    }
+    t.assert_log_contains("is inside INPUT_DIR");
+    if job.input.join("p/out").exists() {
+        t.fail("nested: the refused output folder was created");
+    }
+    let rc = start_once(avet_for(&t, &job).arg("--help-me"));
+    if rc == 0 || rc == 124 {
+        t.fail(format!("argument: avet started anyway (rc {rc})"));
+    }
+    t.assert_log_contains(
+        "takes no argument other than --version, --help, status or retitle, got: --help-me",
+    );
+    let rc = start_once(avet_for(&t, &job).args("--version --version"));
+    if rc == 0 || rc == 124 {
+        t.fail(format!("two arguments: avet took them (rc {rc})"));
+    }
+    let rc = start_once(avet_for(&t, &job).arg("--help"));
+    if rc != 0 {
+        t.fail(format!("--help: exited with {rc}"));
+    }
+    t.assert_log_contains("usage: avet [--version | --help]");
+    let job = setup(&t, "readonly", PROFILE);
+    chmod(&job.input, 0o555);
+    let rc = start_once(avet_for(&t, &job));
+    chmod(&job.input, 0o755);
+    if rc == 0 || rc == 124 {
+        t.fail(format!("read-only input: avet started anyway (rc {rc})"));
+    }
+    t.assert_log_contains("INPUT_DIR /input has to be writable");
+}
+
+// SIGTERM while idle: the poll sleep ends with it, it is not slept out
+#[rstest]
+fn idle(t: T) {
+    let job = setup(&t, "idle", PROFILE);
+    let avet = avet_for(&t, &job).start(120);
+    if !avet.wait_for_log("no jobs", 30) {
+        t.fail("idle: avet never reported an idle scan");
+    }
+    let rc = avet.stop(20);
+    if rc != 0 {
+        t.fail(format!(
+            "idle: avet did not stop within 20s of SIGTERM (rc {rc})"
+        ));
+    }
+    t.assert_log_contains("signal received");
+}
+
+// a broken file named like a full disk is failed, not waited out
+#[rstest]
+fn full_name(t: T) {
+    let job = setup(&t, "500", "[avet]\nvideo = \"copy\"\n");
+    write(
+        &job.input.join("p/No space left on device.mkv"),
+        random(4096),
+    );
+    let avet = avet_for(&t, &job).start(1);
+    if !avet.wait_for_file(
+        &job.output.join(".avet_No space left on device/.failed"),
+        60,
+    ) {
+        t.fail("disk full name: the broken file got no .failed");
+    }
+    avet.kill();
+    t.assert_log_not_contains("retrying");
+}
+
+// ffmpeg answers SIGTERM with exit code 255: retried, and three in a row lock the file out
+fn stopped_ffmpeg<'a>(t: &'a T, name: &str, times: u32) -> (Job, Daemon<'a>) {
+    let job = setup(
+        t,
+        name,
+        "[avet]\nvideo = \"copy\"\n[audio]\nmode = \"encode\"\ncodec = \"flac\"\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    let wrap = t.dir.join(name).join("wrap");
+    write(&wrap.join("left"), format!("{times}\n"));
+    write(
+        &wrap.join("ffmpeg"),
+        r#"#!/bin/sh
+left=$(cat /wrap/left)
+case " $* " in *tracks.mkv*)
+    if [ "$left" -gt 0 ]; then
+        echo $((left - 1)) > /wrap/left
+        /usr/local/bin/ffmpeg -re "$@" &
+        p=$!
+        sleep 0.5
+        kill -TERM $p
+        wait $p
+        exit $?
+    fi ;;
+esac
+exec /usr/local/bin/ffmpeg "$@"
+"#,
+    );
+    chmod(&wrap.join("ffmpeg"), 0o755);
+    let avet = avet_for(t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/wrap:z", wrap.display()))
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("cp /usr/local/bin/avet /wrap/avet && exec /wrap/avet")
+        .start(1);
+    (job, avet)
+}
+
+#[rstest]
+fn ffmpeg_stopped_once(t: T) {
+    let (job, avet) = stopped_ffmpeg(&t, "501", 1);
+    if !avet.wait_for_log("[test] done", 120) {
+        t.fail("ffmpeg stopped once: the job was not retried to the end");
+    }
+    avet.kill();
+    t.assert_log_contains("job failed - retrying");
+    t.assert_file_not_exists(&job.output.join(".avet_test/.failed"));
+    t.assert_file_exists(&job.output.join("test.mkv"));
+}
+
+#[rstest]
+fn ffmpeg_stopped_always(t: T) {
+    let (job, avet) = stopped_ffmpeg(&t, "502", 99);
+    if !avet.wait_for_file(&job.output.join(".avet_test/.failed"), 120) {
+        t.fail("ffmpeg stopped every time: no .failed");
+    }
+    avet.kill();
+    t.assert_log_contains("stopped 3 times in a row");
+    t.assert_file_not_exists(&job.output.join("test.mkv"));
+}
+
+// a line break in a file name stays on its log line
+#[rstest]
+fn line_break(t: T) {
+    let job = setup(&t, "503", "[avet]\nvideo = \"copy\"\n");
+    copy(
+        &t.fixture("sdr_simple.mkv"),
+        &job.input
+            .join("p/film\n2026-01-01T00:00:00.000000Z ERROR forged.mkv"),
+    );
+    let avet = avet_for(&t, &job).start(1);
+    if !avet.wait_for_log("done", 60) {
+        t.fail("line break: the job did not finish");
+    }
+    avet.kill();
+    if Regex::new("(?m)^2026-01-01T00:00:00.000000Z ERROR forged")
+        .unwrap()
+        .is_match(&t.logs_raw())
+    {
+        t.fail("line break: the file name forged a log line");
+    }
+    t.assert_log_contains("[film\\n2026-01-01T00:00:00.000000Z ERROR forged] starting");
+}
+
+// ffmpeg stopped before the scene detector's first byte is retried as well
+#[rstest]
+fn ffmpeg_first_byte(t: T) {
+    let job = setup(
+        &t,
+        "504",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/test.mkv"));
+    let wrap = t.dir.join("504/wrap");
+    write(
+        &wrap.join("ffmpeg"),
+        r#"#!/bin/sh
+case " $* " in *"yuv4mpegpipe pipe:1"*)
+    if [ ! -e /wrap/fired ]; then
+        touch /wrap/fired
+        exit 255
+    fi ;;
+esac
+exec /usr/local/bin/ffmpeg "$@"
+"#,
+    );
+    chmod(&wrap.join("ffmpeg"), 0o755);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/wrap:z", wrap.display()))
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("cp /usr/local/bin/avet /wrap/avet && exec /wrap/avet")
+        .start(1);
+    if !avet.wait_for_log("[test] done", 120) {
+        t.fail("ffmpeg stopped before its first byte: the job was not retried to the end");
+    }
+    avet.kill();
+    t.assert_log_contains("job failed - retrying");
+    t.assert_file_not_exists(&job.output.join(".avet_test/.failed"));
+    t.assert_file_exists(&job.output.join("test.mkv"));
+}
+
+// cropdetect stopped from outside each time reaches the limit of three killed runs
+#[rstest]
+fn cropdetect_stopped(t: T) {
+    let job = setup(
+        &t,
+        "505",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\ncrop = true\n",
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/test.mkv"));
+    let wrap = t.dir.join("505/wrap");
+    write(
+        &wrap.join("ffmpeg"),
+        r#"#!/bin/sh
+case " $* " in *cropdetect*) exit 255 ;; esac
+exec /usr/local/bin/ffmpeg "$@"
+"#,
+    );
+    chmod(&wrap.join("ffmpeg"), 0o755);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/wrap:z", wrap.display()))
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("cp /usr/local/bin/avet /wrap/avet && exec /wrap/avet")
+        .start(1);
+    if !avet.wait_for_file(&job.output.join(".avet_test/.failed"), 60) {
+        t.fail("cropdetect stopped each time: no .failed after three runs");
+    }
+    avet.kill();
+    t.assert_file_exists(&job.input.join("p/test.mkv"));
+}

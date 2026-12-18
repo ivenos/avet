@@ -1,0 +1,16 @@
+[package]
+name = "avet-tests"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+regex = "1.13"
+
+[dev-dependencies]
+rstest = "0.29"
+
+[[test]]
+name = "suites"
+path = "suites/main.rs"

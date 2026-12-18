@@ -49,7 +49,9 @@ jobs:
           components: rustfmt
 
       - name: Check formatting
-        run: cargo fmt --check
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path tests/Cargo.toml
 
       - name: Install dependencies
         run: |
@@ -91,7 +93,6 @@ jobs:
           esac
           echo "AVET_VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      # Not tests/run.sh's own build, which has no layer cache.
       - name: Build test image
         uses: docker/build-push-action@v7
         with:
@@ -101,14 +102,6 @@ jobs:
           outputs: type=docker,dest=${{ runner.temp }}/avet-test.tar
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
-
-      - name: Build fixture tools image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: tests/tools.Dockerfile
-          tags: avet:fixture-tools
-          outputs: type=docker,dest=${{ runner.temp }}/avet-fixture-tools.tar
 
       - name: Every bundled tool starts
         run: |
@@ -128,20 +121,26 @@ jobs:
             [ "$(avet --version)" = "avet $AVET_VERSION" ]
           '
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
       - name: Generate fixtures
+        env:
+          AVET_TEST_FIXTURES: ${{ runner.temp }}/fixtures
+          # The builder of setup-buildx-action keeps an image out of the Docker image store.
+          BUILDX_BUILDER: default
         run: |
-          docker load -i "$RUNNER_TEMP/avet-fixture-tools.tar"
-          mkdir "$RUNNER_TEMP/fixtures"
-          FIXTURES_DIR="$RUNNER_TEMP/fixtures" TEST_IMAGE=avet:test TOOLS_IMAGE=avet:fixture-tools sh tests/fixtures.sh
+          cargo run --locked --manifest-path tests/Cargo.toml --bin fixtures
           tar -C "$RUNNER_TEMP/fixtures" --zstd -cf "$RUNNER_TEMP/fixtures.tar.zst" .
 
-      - name: Upload test images and fixtures
+      - name: Upload test image and fixtures
         uses: actions/upload-artifact@v7
         with:
           name: avet-test-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/avet-test.tar
-            ${{ runner.temp }}/avet-fixture-tools.tar
             ${{ runner.temp }}/fixtures.tar.zst
           if-no-files-found: error
           retention-days: 1
@@ -167,21 +166,36 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
 
-      - name: Download test images and fixtures
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
+
+      - name: Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests
+
+      - name: Download test image and fixtures
         uses: actions/download-artifact@v8
         with:
           name: avet-test-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
           path: ${{ runner.temp }}
 
-      - name: Load test images
-        run: |
-          docker load -i "$RUNNER_TEMP/avet-test.tar"
-          docker load -i "$RUNNER_TEMP/avet-fixture-tools.tar"
+      - name: Load test image
+        run: docker load -i "$RUNNER_TEMP/avet-test.tar"
 
       - name: Run integration tests
+        working-directory: tests
         env:
           SHARD: ${{ matrix.shard }}
+          AVET_TEST_FIXTURES: ${{ runner.temp }}/fixtures
         run: |
-          mkdir "$RUNNER_TEMP/fixtures"
-          tar -C "$RUNNER_TEMP/fixtures" --zstd -xf "$RUNNER_TEMP/fixtures.tar.zst"
-          ./tests/run.sh --no-build --verbose --fixtures "$RUNNER_TEMP/fixtures" --shard "$SHARD" -j 8
+          mkdir "$AVET_TEST_FIXTURES"
+          tar -C "$AVET_TEST_FIXTURES" --zstd -xf "$RUNNER_TEMP/fixtures.tar.zst"
+          cargo nextest run --locked --partition "slice:$SHARD" -j 8

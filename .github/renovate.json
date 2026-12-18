@@ -114,6 +114,12 @@
       "postUpgradeTasks": { "commands": [] }
     },
     {
+      "matchDepNames": ["cargo-nextest"],
+      "commitMessagePrefix": "ci:",
+      "automerge": true,
+      "postUpgradeTasks": { "commands": [] }
+    },
+    {
       "matchUpdateTypes": ["replacement"],
       "automerge": false
     }
@@ -276,6 +282,13 @@
       "autoReplaceStringTemplate": "runner: ubuntu-{{{newValue}}}-arm",
       "datasourceTemplate": "github-runners",
       "depNameTemplate": "ubuntu"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/test\\.yml$/"],
+      "matchStrings": ["tool: nextest@(?<currentValue>[0-9.]+)"],
+      "datasourceTemplate": "crate",
+      "depNameTemplate": "cargo-nextest"
     },
     {
       "customType": "regex",

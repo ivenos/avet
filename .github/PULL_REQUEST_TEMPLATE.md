@@ -22,7 +22,7 @@
 - [ ] I understand the problem, what this change does and why it's built this way
 - [ ] Tests added for the behavior that changed
 - [ ] An entry under `Unreleased` in `CHANGELOG.md` for what users will notice
-- [ ] `cargo fmt --check`, `cargo test` and `./tests/run.sh` pass
+- [ ] `cargo fmt --check`, `cargo test` and `cargo nextest run` in `tests/` pass
 
 ---
 
