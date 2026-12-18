@@ -254,82 +254,6 @@ fn the_aspect_ratio_becomes_an_mkvmerge_option() {
 }
 
 #[test]
-fn a_container_crop_is_the_picture_in_ffms2s_frame() {
-    let cropped = source_video(
-        r#"{"streams": [{"avg_frame_rate": "24/1", "side_data_list": [
-            {"side_data_type": "Frame Cropping", "crop_top": 8, "crop_bottom": 12, "crop_left": 0, "crop_right": 2}]}]}"#,
-    );
-    assert_eq!(
-        cropped.visible(640, 296),
-        Crop {
-            w: 638,
-            h: 276,
-            x: 0,
-            y: 8
-        }
-    );
-    assert_eq!(
-        cropped.visible(10, 10),
-        Crop {
-            w: 10,
-            h: 10,
-            x: 0,
-            y: 0
-        }
-    );
-
-    let odd = source_video(
-        r#"{"streams": [{"avg_frame_rate": "24/1", "side_data_list": [
-            {"side_data_type": "Frame Cropping", "crop_top": 7, "crop_bottom": 76, "crop_left": 3, "crop_right": 0}]}]}"#,
-    );
-    assert_eq!(
-        odd.visible(640, 360),
-        Crop {
-            w: 636,
-            h: 276,
-            x: 4,
-            y: 8
-        }
-    );
-
-    let plain = source_video(
-        r#"{"streams": [{"avg_frame_rate": "24/1", "side_data_list": [{"rotation": 90}]}]}"#,
-    );
-    assert_eq!(
-        plain.visible(640, 360),
-        Crop {
-            w: 640,
-            h: 360,
-            x: 0,
-            y: 0
-        }
-    );
-    assert_eq!(
-        plain.visible(321, 181),
-        Crop {
-            w: 321,
-            h: 181,
-            x: 0,
-            y: 0
-        }
-    );
-
-    let sliver = source_video(
-        r#"{"streams": [{"avg_frame_rate": "24/1", "side_data_list": [
-            {"side_data_type": "Frame Cropping", "crop_top": 0, "crop_bottom": 0, "crop_left": 3, "crop_right": 6}]}]}"#,
-    );
-    assert_eq!(
-        sliver.visible(10, 10),
-        Crop {
-            w: 10,
-            h: 10,
-            x: 0,
-            y: 0
-        }
-    );
-}
-
-#[test]
 fn an_untagged_hd_source_brought_below_651_lines_is_tagged_as_bt709() {
     let all = [
         "--color-primaries",
@@ -594,6 +518,36 @@ fn only_timestamps_that_drift_from_the_frame_rate_are_kept() {
     backwards.swap(40, 41);
     assert_eq!(vfr_timestamps(&backwards, 45, 1, "t"), None);
     assert_eq!(vfr_timestamps(&[], 24, 1, "t"), None);
+}
+
+#[test]
+fn only_more_than_60_frames_per_second_over_the_time_they_play_is_refused() {
+    let at = |fps: f64, frames: usize| -> Vec<f64> {
+        (0..frames).map(|i| i as f64 * 1000.0 / fps).collect()
+    };
+    assert_eq!(above_60_fps(&at(60000.0 / 1001.0, 600)), None);
+    assert_eq!(above_60_fps(&at(60.0, 600)), None);
+    assert_eq!(above_60_fps(&at(60.4, 600)), None);
+    let refused = |ts: &[f64], fps: f64| above_60_fps(ts).is_some_and(|f| (f - fps).abs() < 1e-6);
+    assert!(refused(&at(60.6, 600), 60.6));
+    assert!(refused(&at(120.0, 24), 120.0));
+    assert!(refused(&at(120000.0 / 1001.0, 1199), 120000.0 / 1001.0));
+
+    let every_fifth_of_119_88: Vec<f64> =
+        (0..240).map(|i| (5 * i) as f64 * 1001.0 / 120.0).collect();
+    assert_eq!(above_60_fps(&every_fifth_of_119_88), None);
+    let burst_in_slower_video: Vec<f64> = at(24.0, 48)
+        .into_iter()
+        .chain(at(90.0, 180).into_iter().map(|t| t + 2000.0))
+        .collect();
+    assert_eq!(above_60_fps(&burst_in_slower_video), None);
+    let second_recording_from_zero: Vec<f64> =
+        at(50.0, 500).into_iter().chain(at(50.0, 500)).collect();
+    assert_eq!(above_60_fps(&second_recording_from_zero), None);
+
+    assert_eq!(above_60_fps(&[]), None);
+    assert_eq!(above_60_fps(&[40.0]), None);
+    assert_eq!(above_60_fps(&[40.0, 40.0, 40.0]), None);
 }
 
 #[test]

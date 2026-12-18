@@ -36,6 +36,9 @@ jobs:
           image=$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile)
           [ "$image" = "$RUST_VERSION" ] \
             || { echo "::error::RUST_VERSION is '$image' in the Dockerfile and '$RUST_VERSION' in this workflow"; ok=0; }
+          crate=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)
+          [ "$crate" = "$RUST_VERSION" ] \
+            || { echo "::error::rust-version is '$crate' in Cargo.toml and RUST_VERSION '$RUST_VERSION' in this workflow"; ok=0; }
           [ "$ok" = 1 ]
 
       # The version the image builds with, not `stable`, which accepts newer APIs.
@@ -55,32 +58,6 @@ jobs:
 
       - name: Run unit tests
         run: cargo test --locked
-
-  msrv:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
-
-      - name: Read rust-version
-        id: msrv
-        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust ${{ steps.msrv.outputs.version }}
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: ${{ steps.msrv.outputs.version }}
-
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libffms2-dev nasm
-
-      - name: Check
-        run: cargo check --locked --all-targets
 
   image:
     name: image (${{ matrix.arch }})

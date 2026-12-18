@@ -29,7 +29,7 @@ pub struct EncodeOptions {
     /// First and last frame of each soft telecine run: MPEG-2 repeats fields of progressive frames only.
     pub film_frames: Vec<(u64, u64)>,
     pub chroma_loc: Option<&'static str>,
-    /// FPS from ffprobe; FFMS2 reports 0/0 for some exotic containers (e.g. DV) which breaks IVF timestamps.
+    /// FFMS2's own rate is the average of the timestamps, such as 1000000/31227 for VFR.
     pub fps_num: u32,
     pub fps_den: u32,
     pub target_bit_depth: Option<u8>,
@@ -208,11 +208,6 @@ pub fn write_reference(
     let encoder_args = merged_encoder_args(config, opts);
     let mut filters = filter_chain(opts, scene);
     filters.push(reference_tags(&encoder_args));
-    let range = if arg_value(&encoder_args, "--color-range") == Some("1") {
-        "pc"
-    } else {
-        "tv"
-    };
 
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     cmd.args([
@@ -238,9 +233,6 @@ pub fn write_reference(
         "3",
         "-g",
         "1",
-        // Unless the output names a range, ffmpeg converts full-range frames to limited for FFV1.
-        "-color_range",
-        range,
         "-f",
         "matroska",
     ])
@@ -282,14 +274,7 @@ pub fn write_reference(
 fn reference_tags(encoder_args: &[String]) -> String {
     let value = |flag: &str| arg_value(encoder_args, flag);
     let mut tags = vec![
-        format!(
-            "range={}",
-            if value("--color-range") == Some("1") {
-                "pc"
-            } else {
-                "tv"
-            }
-        ),
+        "range=tv".to_string(),
         // AV1 has no center siting, so FFVship takes the encode for left sited there too.
         format!(
             "chroma_location={}",
@@ -317,7 +302,7 @@ pub fn spawn_reference_decoder(
 ) -> Result<std::process::Child> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     cmd
-        // Without -r, the rate comes back from Matroska's millisecond timestamps: 29011/242 for 120000/1001.
+        // Without -r, the rate comes back from Matroska's millisecond timestamps: 19001/317 for 60000/1001.
         .args([
             "-hide_banner",
             "-loglevel",
@@ -621,34 +606,32 @@ fn encoder_to_blame(ff_ok: bool, ff_stderr: &str, enc_ok: bool, enc_stderr: &str
 
 fn spawn_filter(vf: &str, fps_num: u32, fps_den: u32) -> Result<std::process::Child> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
-    cmd
-        // Without -r, ffmpeg rounds a Y4M rate near 120 or 240 fps and drops or doubles frames.
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "yuv4mpegpipe",
-            "-r",
-            &format!("{fps_num}/{fps_den}"),
-            "-i",
-            "pipe:0",
-        ])
-        // -strict -1: yuv4mpegpipe muxer needs it to write >8-bit Y4M.
-        .args([
-            "-vf",
-            vf,
-            "-fps_mode",
-            "passthrough",
-            "-strict",
-            "-1",
-            "-f",
-            "yuv4mpegpipe",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "yuv4mpegpipe",
+        "-r",
+        &format!("{fps_num}/{fps_den}"),
+        "-i",
+        "pipe:0",
+    ])
+    // -strict -1: yuv4mpegpipe muxer needs it to write >8-bit Y4M.
+    .args([
+        "-vf",
+        vf,
+        "-fps_mode",
+        "passthrough",
+        "-strict",
+        "-1",
+        "-f",
+        "yuv4mpegpipe",
+        "pipe:1",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     crate::ext::spawn(&mut cmd, "ffmpeg filter")
 }
 

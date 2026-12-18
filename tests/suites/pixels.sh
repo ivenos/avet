@@ -45,8 +45,8 @@ case_scaled_chroma() {
 }
 spawn case_scaled_chroma
 
-# what ADR-0001 leaves out fails before the source is indexed
-case_refused() { # FIXTURE MESSAGE
+# what ADR-0001 leaves out fails before the source is indexed, a frame rate FFMS2 counts before the scenes are detected
+case_refused() { # FIXTURE MESSAGE [STEP]
     I="$WORKDIR/refused_$1/in"
     O="$WORKDIR/refused_$1/out"
     mkdir -p "$I/p" "$O"
@@ -54,7 +54,7 @@ case_refused() { # FIXTURE MESSAGE
     printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 55\n' >"$I/p/encode.toml"
     run_avet_timed "$I" "$O" 60 "job failed"
     assert_log_contains "$2"
-    assert_log_not_contains "indexing"
+    assert_log_not_contains "${3:-indexing}"
     assert_file_exists "$O/.avet_test/.failed"
     assert_file_not_exists "$O/test.mkv"
 }
@@ -69,6 +69,8 @@ spawn case_refused pattern_422.mkv "the video is yuv422p10le"
 spawn case_refused pattern_444.mkv "the video is yuv444p"
 spawn case_refused pattern_12bit.mkv "the video is yuv420p12le"
 spawn case_refused pattern_dv.avi "the video is yuv411p"
+spawn case_refused pattern_pixcrop.mkv "the video is cropped by its container"
+spawn case_refused pattern_120fps.mkv "frames per second on average, and avet takes up to 60 only" "scene detection"
 
 # interlaced: one frame per frame, fields kept apart; flagged alone, left as it is
 case_interlaced() {

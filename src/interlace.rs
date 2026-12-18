@@ -220,26 +220,20 @@ fn frames_flagged(source: &Path, intervals: &str) -> Result<bool> {
 
 fn run_idet(source: &Path, seek_secs: u64) -> Result<Counts> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
-    cmd.args([
-        "-hide_banner",
-        "-nostdin",
-        "-noautorotate",
-        "-ss",
-        &seek_secs.to_string(),
-    ])
-    .arg("-i")
-    .arg(source)
-    .args([
-        "-map",
-        "0:v:0",
-        "-frames:v",
-        "200",
-        "-vf",
-        "idet",
-        "-f",
-        "null",
-        "-",
-    ]);
+    cmd.args(["-hide_banner", "-nostdin", "-ss", &seek_secs.to_string()])
+        .arg("-i")
+        .arg(source)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "200",
+            "-vf",
+            "idet",
+            "-f",
+            "null",
+            "-",
+        ]);
     let out = crate::ext::output_with_timeout(&mut cmd, 300, "ffmpeg idet")?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {

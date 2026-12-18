@@ -4,14 +4,13 @@ use std::path::Path;
 use crate::ext::external_bin;
 use crate::ffms2::Crop;
 
-/// "crop=W:H:X:Y" in FFMS2's frame, or None if `visible` has nothing to cut. Cached in the job's temp dir.
+/// "crop=W:H:X:Y", or None if the frame has nothing to cut. Cached in the job's temp dir.
 pub fn detect(
     source_file: &Path,
     duration_secs: f64,
     cache_path: &Path,
     stem: &str,
-    frame: (u32, u32),
-    visible: Crop,
+    (orig_w, orig_h): (u32, u32),
 ) -> Result<Option<String>> {
     // Read as "no black bars", an unreadable cache would change the fingerprint and discard the chunks.
     match std::fs::read_to_string(cache_path) {
@@ -20,15 +19,8 @@ pub fn detect(
             return Ok(None);
         }
         Ok(cached) => {
-            let inside_visible = |c: Crop| {
-                let inner = Crop {
-                    x: c.x.checked_sub(visible.x)?,
-                    y: c.y.checked_sub(visible.y)?,
-                    ..c
-                };
-                (inner.normalized(visible.w, visible.h) == Some(inner)).then_some(c)
-            };
-            if let Some(c) = Crop::from_str(cached.trim()).and_then(inside_visible) {
+            let inside_frame = |c: Crop| (c.normalized(orig_w, orig_h) == Some(c)).then_some(c);
+            if let Some(c) = Crop::from_str(cached.trim()).and_then(inside_frame) {
                 tracing::info!("[{stem}] auto-crop: {} (cached)", c.to_filter());
                 return Ok(Some(c.to_filter()));
             }
@@ -45,8 +37,6 @@ pub fn detect(
         ),
     }
 
-    let (orig_w, orig_h) = (visible.w, visible.h);
-
     tracing::debug!("[{stem}] auto-crop: running cropdetect...");
     let _doing = crate::status::doing("detecting crop");
 
@@ -57,7 +47,7 @@ pub fn detect(
         let handles: Vec<_> = windows
             .into_iter()
             .chain([None])
-            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek, frame, visible)))
+            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek, (orig_w, orig_h))))
             .collect();
         handles.into_iter().map(|h| h.join()).collect()
     });
@@ -122,14 +112,7 @@ pub fn detect(
         cacheable = false;
     }
 
-    let result = detected.map(|c| {
-        Crop {
-            x: c.x + visible.x,
-            y: c.y + visible.y,
-            ..c
-        }
-        .to_filter()
-    });
+    let result = detected.map(Crop::to_filter);
     if cacheable {
         cache_result(cache_path, result.as_deref().unwrap_or(""), stem);
     }
@@ -166,16 +149,13 @@ fn is_bars(c: &Crop, src_w: u32, src_h: u32) -> bool {
         && centered(c.y, src_h.saturating_sub(c.y + c.h), src_h)
 }
 
-/// The last box inside `visible`, which cropdetect accumulates: ten seconds from `seek_secs`, or every keyframe.
+/// The last box, which cropdetect accumulates: ten seconds from `seek_secs`, or every keyframe.
 fn run_cropdetect(
     source_file: &Path,
     seek_secs: Option<u64>,
     (width, height): (u32, u32),
-    visible: Crop,
 ) -> Result<Option<Crop>> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
-    // FFMS2 decodes in storage orientation and without a container's crop.
-    cmd.args(["-noautorotate", "-apply_cropping", "codec"]);
     let timeout = match seek_secs {
         Some(seek) => {
             cmd.args(["-ss", &seek.to_string(), "-t", "10"]);
@@ -194,11 +174,7 @@ fn run_cropdetect(
         // 640x352 for a clean 640x360 source.
         .args([
             "-vf",
-            &format!(
-                "{},{},cropdetect=0.094:2:0",
-                frame_size(width, height),
-                visible.to_filter()
-            ),
+            &format!("{},cropdetect=0.094:2:0", frame_size(width, height)),
             "-f",
             "null",
             "-",

@@ -1,7 +1,7 @@
 #![allow(non_camel_case_types, non_snake_case)]
 
 use anyhow::{Context, Result, bail};
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::os::raw::{c_char, c_double, c_int, c_uint};
 use std::path::Path;
@@ -306,9 +306,8 @@ fn pixfmt_for(depth: u8) -> Option<c_int> {
     }
 }
 
-/// SVT-AV1 accepts only 8/10-bit 4:2:0.
 pub fn output_depth(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> u8 {
-    target_bit_depth.unwrap_or(decoded.bit_depth.min(10) as u8)
+    target_bit_depth.unwrap_or(decoded.bit_depth as u8)
 }
 
 pub fn conversion_note(decoded: &PixelFormat, target_bit_depth: Option<u8>) -> Option<String> {
@@ -377,7 +376,7 @@ pub fn pixel_layout_of(name: &str) -> Option<PixelLayout> {
     pixel_layout(get_pixel_format(name))
 }
 
-fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
+fn descriptor(pix_fmt: c_int) -> Option<&'static AVPixFmtDescriptor> {
     type DescGet = unsafe extern "C" fn(c_int) -> *const AVPixFmtDescriptor;
     unsafe extern "C" {
         fn dlsym(handle: *mut std::ffi::c_void, symbol: *const c_char) -> *mut std::ffi::c_void;
@@ -389,8 +388,11 @@ fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
         (!symbol.is_null())
             .then(|| unsafe { std::mem::transmute::<*mut std::ffi::c_void, DescGet>(symbol) })
     }))?;
+    unsafe { desc_get(pix_fmt).as_ref() }
+}
 
-    let desc = unsafe { desc_get(pix_fmt).as_ref() }?;
+fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
+    let desc = descriptor(pix_fmt)?;
     let comp = &desc.comp[..usize::from(desc.nb_components.min(4))];
     let depth = comp.iter().map(|c| c.depth).max().unwrap_or(0).max(0) as u32;
     let odd = AV_PIX_FMT_FLAG_BE
@@ -417,24 +419,27 @@ fn pixel_layout(pix_fmt: c_int) -> Option<PixelLayout> {
     })
 }
 
-fn detect_pixel_format(pix_fmt: c_int) -> PixelFormat {
-    let converted = |bit_depth: u8| PixelFormat {
-        pix_fmt: pixfmt_for(bit_depth).expect("pixfmt_for names 8 and 10 bits"),
-        bit_depth: u32::from(bit_depth),
-    };
-    let Some(layout) = pixel_layout(pix_fmt) else {
-        tracing::warn!("unrecognized FFMS pixel format {pix_fmt} - converting it to 10-bit 4:2:0");
-        return converted(10);
-    };
-    if layout.plain_yuv && layout.is_420() && matches!(layout.depth, 8 | 10) {
-        return PixelFormat {
+fn detect_pixel_format(pix_fmt: c_int) -> Result<PixelFormat> {
+    if let Some(layout) = pixel_layout(pix_fmt)
+        && layout.plain_yuv
+        && layout.is_420()
+        && matches!(layout.depth, 8 | 10)
+    {
+        return Ok(PixelFormat {
             pix_fmt,
             bit_depth: layout.depth,
-        };
+        });
     }
-    // A real format, not the source's own: FFMS2 skips the conversion for a target it
-    // already has, and the Y4M header would describe a layout the data does not have.
-    converted(if layout.depth > 8 { 10 } else { 8 })
+    let video = match descriptor(pix_fmt)
+        .filter(|d| !d.name.is_null())
+        .and_then(|d| unsafe { CStr::from_ptr(d.name) }.to_str().ok())
+    {
+        Some(name) => format!("is {name}"),
+        None => "has an unknown pixel format".to_string(),
+    };
+    bail!(
+        "the video {video}, and avet takes 4:2:0 at 8 or 10 bits only: convert the source to yuv420p or yuv420p10le first"
+    )
 }
 
 struct Index(*mut FFMS_Index);
@@ -556,7 +561,13 @@ impl VideoSource {
             bail!("FFMS_GetFrame(0) failed: {}", ei2.message());
         }
         let raw_pix_fmt = unsafe { (*first_frame).encoded_pixel_format };
-        let decoded = detect_pixel_format(raw_pix_fmt);
+        let decoded = match detect_pixel_format(raw_pix_fmt) {
+            Ok(decoded) => decoded,
+            Err(e) => {
+                unsafe { FFMS_DestroyVideoSource(ptr) }
+                return Err(e);
+            }
+        };
         let mut pixel_format = decoded;
 
         let out_w = unsafe { (*first_frame).encoded_width };

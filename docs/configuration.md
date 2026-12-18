@@ -42,7 +42,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - `keyint` in `[encoder_params]` wins over `keyint`.
 - `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
 - `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
-- Without `dv`, and for other profiles, only the Dolby Vision base layer is kept.
+- Without `dv`, only the Dolby Vision base layer is kept.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
@@ -85,9 +85,9 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
 - A track that changes its channel layout midway is encoded in the widest layout found at 40 points spread over it. A short stretch in a wider layout that falls between them, such as a trailer, is mixed down.
 - A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.
-- Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) or 7.1.4 are mixed down, at most to 7.1.
+- Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) are mixed down to the Opus layout with as many channels, here 7.1.
 - Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
-- FLAC takes at most 8 channels. A wider track fails the file.
+- Encoding a track with more than 8 channels fails the file. `mode = "copy"` in `[audio.codec_rules]` keeps such a track.
 
 ## `[audio.lossless]` and `[audio.codec_rules]`
 

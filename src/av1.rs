@@ -193,7 +193,6 @@ pub fn insert_t35_metadata(path: &Path, messages: &[Vec<Vec<u8>>]) -> Result<()>
 #[derive(Debug, PartialEq)]
 pub struct SequenceHeader {
     pub film_grain: bool,
-    pub full_range: bool,
 }
 
 /// The first sequence header of an IVF file.
@@ -317,11 +316,13 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
     } else {
         (2, 2, 2)
     };
-    let full_range = if mono_chrome {
-        b.flag()?
+    if mono_chrome {
+        b.f(1)?;
     } else {
         let srgb = (primaries, transfer, matrix) == (1, 13, 0);
-        let full_range = srgb || b.flag()?;
+        if !srgb {
+            b.f(1)?;
+        }
         let subsampled_420 = !srgb
             && match profile {
                 0 => true,
@@ -332,11 +333,9 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
             b.f(2)?;
         }
         let _separate_uv_delta_q = b.f(1)?;
-        full_range
-    };
+    }
     Some(SequenceHeader {
         film_grain: b.flag()?,
-        full_range,
     })
 }
 

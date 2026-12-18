@@ -263,6 +263,14 @@
     },
     {
       "customType": "regex",
+      "managerFilePatterns": ["/^Cargo\\.toml$/"],
+      "matchStrings": ["rust-version\\s*=\\s*\"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "rust",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/(build-publish|test)\\.yml$/"],
       "matchStrings": ["runner: ubuntu-(?<currentValue>[0-9]+\\.[0-9]+)-arm"],
       "autoReplaceStringTemplate": "runner: ubuntu-{{{newValue}}}-arm",

@@ -344,6 +344,32 @@ case_twin() {
 }
 spawn case_twin
 
+# a second avet on the same input with an output folder of its own waits as well
+case_twin_input() {
+    setup twin_input
+    start_avet "$I" "$O" 2
+    FIRST=$AVET_CID
+    wait_for_log "no jobs" 30 || fail "twin input: the first avet never reported an idle scan"
+    mkdir -p "$O.2"
+    start_avet "$I" "$O.2" 2
+    wait_for_log "another avet works on /input" 30 || fail "twin input: the second avet did not wait"
+    assert_log_not_contains "no jobs"
+    kill_avet
+    AVET_CID=$FIRST
+    kill_avet
+}
+spawn case_twin_input
+
+# with TERM=dumb the log carries no color codes, also on a terminal
+case_plain_log() {
+    setup plain_log
+    start_avet "$I" "$O" 2 -t -e TERM=dumb "$TEST_IMAGE"
+    wait_for_log "no jobs" 30 || fail "plain log: avet never reported an idle scan"
+    stop_avet 20
+    case "$RUN_LOGS" in *"$_ESC"*) fail "plain log: the log has color codes with TERM=dumb" ;; esac
+}
+spawn case_plain_log
+
 # a failure that clears on its own waits twice as long each time, not just for the next scan
 case_backoff() {
     setup backoff 'encoder = "nope"\n'
@@ -460,6 +486,12 @@ case_refused() {
     start_once "$TEST_IMAGE" --help
     [ "$AVET_RC" = 0 ] || fail "--help: exited with $AVET_RC"
     assert_log_contains "usage: avet [--version | --help]"
+    setup readonly
+    chmod 555 "$I"
+    start_once "$TEST_IMAGE"
+    chmod 755 "$I"
+    [ "$AVET_RC" != 0 ] && [ "$AVET_RC" != 124 ] || fail "read-only input: avet started anyway (rc $AVET_RC)"
+    assert_log_contains "INPUT_DIR /input has to be writable"
 }
 spawn case_refused
 

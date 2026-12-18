@@ -238,4 +238,20 @@ case_single_cpu() {
 }
 spawn case_single_cpu
 
+# what the decoder hands out other than plain 4:2:0 fails before the encode
+case_decoded_format() {
+    I="$WORKDIR/13/in"
+    O="$WORKDIR/13/out"
+    mkdir -p "$I/p" "$O"
+    ffmpeg -nostdin -y -hide_banner -loglevel error -f lavfi -i "testsrc2=size=320x180:rate=24" -frames:v 24 \
+        -c:v ffv1 -pix_fmt yuva420p "$I/p/test.mkv"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n' >"$I/p/encode.toml"
+    run_avet_timed "$I" "$O" 60 "job failed"
+    assert_log_contains "the video is yuva420p, and avet takes 4:2:0 at 8 or 10 bits only"
+    assert_log_not_contains "scene detection"
+    assert_file_exists "$O/.avet_test/.failed"
+    assert_file_not_exists "$O/test.mkv"
+}
+spawn case_decoded_format
+
 test_done

@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::audio;
-use crate::config::{Config, Encoder, TargetQualityConfig, VideoMode};
+use crate::config::{Config, TargetQualityConfig, VideoMode};
 use crate::encode::{self, EncodeOptions};
 use crate::ffms2::{self, Crop};
 use crate::hdr::DynamicHdr;
@@ -175,9 +175,7 @@ fn run_encode(
     };
     let mut video_source = open_indexed(&video_file, &temp.index_path, stem)?;
     if video_source.info.rotated_or_mirrored {
-        bail!(
-            "the video is rotated or mirrored on playback, and avet takes upright video only: rotate the picture itself first"
-        );
+        bail!(crate::hdr::ROTATED);
     }
     let source_video = probe_source_video(&job.source_file)?;
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
@@ -200,6 +198,11 @@ fn run_encode(
         video_file = matroska_copy(&job.source_file, temp)?;
         video_source = open_indexed(&video_file, &temp.index_path, stem)?;
         source_timestamps = video_source.timestamps_ms()?;
+    }
+    if let Some(shown_fps) = above_60_fps(&source_timestamps) {
+        bail!(
+            "the video has {shown_fps:.2} frames per second on average, and avet takes up to 60 only: convert the source to 60 fps or less first"
+        );
     }
     let linear_decode = reads_linearly(&source_video, &source_timestamps, &transport_packets);
     if linear_decode {
@@ -243,18 +246,6 @@ fn run_encode(
         .unwrap_or(6);
 
     let fps = fps_num as f64 / fps_den as f64;
-
-    // The encoders refuse more than 240 or, the HDR fork, 480 fps, so they get a fraction and the timestamps the rest.
-    let max_fps = if config.encoder == Some(Encoder::SvtAv1Hdr) {
-        480.0
-    } else {
-        240.0
-    };
-    let fps_divisor = if fps > max_fps {
-        (fps / max_fps).ceil() as u32
-    } else {
-        1
-    };
 
     let chroma_center = hdr.chroma_center;
     let hevc_source = hdr.codec_name == "hevc";
@@ -354,7 +345,6 @@ fn run_encode(
         let _doing = crate::status::doing("checking the colors");
         crate::hdr::refuse_changing_colors(&video_file, duration_secs)?;
     }
-    let visible = source_video.visible(video_info.width, video_info.height);
     let crop_str: Option<String> = if config.avet.crop {
         crate::crop::detect(
             &video_file,
@@ -362,29 +352,10 @@ fn run_encode(
             &temp.crop_cache,
             stem,
             (video_info.width, video_info.height),
-            visible,
         )?
     } else {
         None
     };
-    let crop_str = crop_str.or_else(|| {
-        let whole = Crop {
-            w: video_info.width,
-            h: video_info.height,
-            x: 0,
-            y: 0,
-        };
-        (visible != whole).then(|| {
-            tracing::info!(
-                "[{stem}] the container crops the picture to {}x{} at {},{}",
-                visible.w,
-                visible.h,
-                visible.x,
-                visible.y
-            );
-            visible.to_filter()
-        })
-    });
     let deinterlace =
         crate::interlace::detect(&video_file, duration_secs, &temp.interlace_cache, stem)?;
 
@@ -444,7 +415,7 @@ fn run_encode(
             None
         };
 
-    let (encoder_fps_num, encoder_fps_den) = reduced_rate(fps_num, fps_den * fps_divisor);
+    let (encoder_fps_num, encoder_fps_den) = reduced_rate(fps_num, fps_den);
     let encode_opts = EncodeOptions {
         hdr_args,
         keyint: auto_keyint,
@@ -591,15 +562,6 @@ fn run_encode(
     let timestamps = match vfr_timestamps(&shown_timestamps, fps_num, fps_den, stem) {
         Some(ts) => {
             tracing::info!("[{stem}] variable frame rate: keeping the source timestamps");
-            write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
-            Some((temp.timestamps_path.as_path(), (fps_num, fps_den)))
-        }
-        None if fps_divisor > 1 => {
-            tracing::info!(
-                "[{stem}] {fps:.3} fps: encoding at a 1/{fps_divisor} rate, the source timestamps keep the real one"
-            );
-            let first = shown_timestamps.first().copied().unwrap_or(0.0);
-            let ts: Vec<f64> = shown_timestamps.iter().map(|t| t - first).collect();
             write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
             Some((temp.timestamps_path.as_path(), (fps_num, fps_den)))
         }
@@ -2425,17 +2387,9 @@ fn run_copy(
     );
     // mkvmerge times the B-frames of an AVI no better than FFMS2 orders them.
     let video_file = frame_accurate_source(&job.source_file, temp, stem)?;
-    let video_tracks = if source_video.container == "mpegts" {
-        first_program_video_tracks(&video_file, audio_plan.probe(), stem)?
-    } else {
-        None
-    };
     let video = MuxVideo {
         path: &video_file,
-        args: video_tracks.map_or_else(Vec::new, |ids| {
-            let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-            vec!["--video-tracks".to_string(), ids.join(",")]
-        }),
+        args: Vec::new(),
         timestamps: None,
         source_shift_ms,
         chapter_shift_ms,
@@ -2455,103 +2409,6 @@ fn run_copy(
         started,
         &[],
     )
-}
-
-/// mkvmerge's IDs of the video tracks in the first video's program, when another program has video too.
-fn first_program_video_tracks(
-    source: &Path,
-    options: &[&str],
-    stem: &str,
-) -> Result<Option<Vec<u64>>> {
-    #[derive(serde::Deserialize)]
-    struct Probe {
-        #[serde(default)]
-        programs: Vec<Program>,
-        #[serde(default)]
-        streams: Vec<Stream>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Program {
-        #[serde(default)]
-        streams: Vec<Member>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Member {
-        index: usize,
-    }
-    #[derive(serde::Deserialize)]
-    struct Stream {
-        index: usize,
-        #[serde(default)]
-        codec_type: String,
-        id: Option<String>,
-    }
-
-    let probe: Probe = match crate::ext::ffprobe_json(
-        &[
-            options,
-            audio::STREAMS_ONLY,
-            &[
-                "-v",
-                "error",
-                "-show_entries",
-                "program_stream=index:stream=index,codec_type,id",
-                "-of",
-                "json",
-            ],
-        ]
-        .concat(),
-        source,
-    )
-    .context("probe the programs")
-    {
-        Ok(probe) => probe,
-        Err(e) if is_transient(&e) => return Err(e),
-        Err(e) => {
-            tracing::warn!("[{stem}] keeping the video of every program: {e:#}");
-            return Ok(None);
-        }
-    };
-    let videos: Vec<&Stream> = probe
-        .streams
-        .iter()
-        .filter(|s| s.codec_type == "video")
-        .collect();
-    let Some(first) = videos.first() else {
-        return Ok(None);
-    };
-    let own: Vec<usize> = probe
-        .programs
-        .iter()
-        .filter(|p| p.streams.iter().any(|m| m.index == first.index))
-        .flat_map(|p| p.streams.iter().map(|m| m.index))
-        .collect();
-    if own.is_empty() || videos.iter().all(|s| own.contains(&s.index)) {
-        return Ok(None);
-    }
-    let tracks = crate::subtitle::identify(source, "video", options)?;
-    let mut ids = Vec::new();
-    for (n, video) in videos.iter().enumerate() {
-        if !own.contains(&video.index) {
-            continue;
-        }
-        match crate::subtitle::same_track(
-            &tracks,
-            |t| t.number,
-            n,
-            video.id.as_deref(),
-            videos.len(),
-        )[..]
-        {
-            [track] => ids.push(track.id),
-            _ => return Ok(None),
-        }
-    }
-    tracing::info!(
-        "[{stem}] {} video track(s) of another program of the transport stream left out",
-        videos.len() - ids.len()
-    );
-    Ok(Some(ids))
 }
 
 fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
@@ -3088,6 +2945,13 @@ fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
     Some(cum)
 }
 
+/// Frames per second over the time they play, when above ADR-0001's 60. A joined recording's step back in time doesn't play.
+fn above_60_fps(ts: &[f64]) -> Option<f64> {
+    let playing_ms: f64 = ts.windows(2).map(|w| (w[1] - w[0]).max(0.0)).sum();
+    let fps = ts.len().saturating_sub(1) as f64 * 1000.0 / playing_ms;
+    (playing_ms > 0.0 && fps > 60.5).then_some(fps)
+}
+
 /// Rebased to 0, or None while every frame is within half a frame of the encoder's rate.
 fn vfr_timestamps(ts: &[f64], fps_num: u32, fps_den: u32, stem: &str) -> Option<Vec<f64>> {
     let first = *ts.first()?;
@@ -3223,49 +3087,12 @@ struct SourceVideo {
     matroska_start_ms: i64,
     chapter_start_ms: i64,
     sar: Option<(u32, u32)>,
-    /// Matroska PixelCrop or MP4 `clap` as left, top, right, bottom.
-    container_crop: [u32; 4],
     container: String,
     codec: String,
     has_b_frames: u32,
 }
 
 impl SourceVideo {
-    /// The picture a player shows, in FFMS2's frame: ffmpeg applies a container crop, FFMS2 does not.
-    fn visible(&self, width: u32, height: u32) -> Crop {
-        let [left, top, right, bottom] = self.container_crop;
-        if self.container_crop == [0; 4] {
-            return Crop {
-                w: width,
-                h: height,
-                x: 0,
-                y: 0,
-            };
-        }
-        let w = width
-            .checked_sub(left.saturating_add(right))
-            .filter(|&w| w > 0);
-        let h = height
-            .checked_sub(top.saturating_add(bottom))
-            .filter(|&h| h > 0);
-        // What a container hides is no picture, an odd edge included.
-        let (x, y) = ((left + 1) & !1, (top + 1) & !1);
-        match (w, h) {
-            (Some(w), Some(h)) if left + w > x + 1 && top + h > y + 1 => Crop {
-                w: (left + w - x) & !1,
-                h: (top + h - y) & !1,
-                x,
-                y,
-            },
-            _ => Crop {
-                w: width,
-                h: height,
-                x: 0,
-                y: 0,
-            },
-        }
-    }
-
     fn display_args(&self, width: u32, height: u32) -> Vec<String> {
         let mut args = Vec::new();
         if let Some((n, d)) = self.sar.filter(|&(n, d)| n > 0 && d > 0 && n != d) {
@@ -3296,15 +3123,6 @@ struct VideoProbeStream {
     r_frame_rate: String,
     start_time: Option<String>,
     sample_aspect_ratio: Option<String>,
-    #[serde(default)]
-    side_data_list: Vec<VideoProbeSideData>,
-}
-#[derive(serde::Deserialize)]
-struct VideoProbeSideData {
-    crop_top: Option<u32>,
-    crop_bottom: Option<u32>,
-    crop_left: Option<u32>,
-    crop_right: Option<u32>,
 }
 #[derive(serde::Deserialize, Default)]
 struct VideoProbeFormat {
@@ -3317,7 +3135,6 @@ fn probe_source_video(source: &Path) -> Result<SourceVideo> {
     let probe: VideoProbe = crate::ext::ffprobe_json(
         &["-v", "error", "-select_streams", "v:0",
           "-show_entries", "stream=codec_name,has_b_frames,avg_frame_rate,r_frame_rate,start_time,sample_aspect_ratio",
-          "-show_entries", "stream_side_data=crop_top,crop_bottom,crop_left,crop_right",
           "-show_entries", "format=format_name,start_time",
           "-of", "json"],
         source,
@@ -3352,13 +3169,6 @@ impl SourceVideo {
             .as_deref()
             .and_then(|r| r.split_once(':'))
             .and_then(|(n, d)| Some((n.parse().ok()?, d.parse().ok()?)));
-        let container_crop = stream
-            .side_data_list
-            .iter()
-            .find(|s| s.crop_top.is_some())
-            .map_or([0; 4], |s| {
-                [s.crop_left, s.crop_top, s.crop_right, s.crop_bottom].map(|e| e.unwrap_or(0))
-            });
 
         Ok(SourceVideo {
             fps_num,
@@ -3371,7 +3181,6 @@ impl SourceVideo {
                 container_start.max(0)
             },
             sar,
-            container_crop,
             container: probe.format.format_name,
             codec: stream.codec_name,
             has_b_frames: stream.has_b_frames,

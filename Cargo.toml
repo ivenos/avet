@@ -3,7 +3,7 @@ name = "avet"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-3.0-only"
-rust-version = "1.95"
+rust-version = "1.100.1"
 
 [dependencies]
 serde              = { version = "1.0",   features = ["derive"] }

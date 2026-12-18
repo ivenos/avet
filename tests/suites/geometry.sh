@@ -22,42 +22,15 @@ case_crop() {
 }
 spawn case_crop
 
-# a container's crop is the picture, and auto-crop looks inside it
-case_pixcrop() {
-    encode pixcrop pattern_pixcrop.mkv
-    assert_log_contains "the container crops the picture to 640x276 at 0,8"
-    assert_frames_match "$O/test.mkv" "$SRC"
-}
-spawn case_pixcrop
-
-case_pixcrop_crop() {
-    encode pixcrop_crop pattern_pixcrop.mkv 'crop = true'
-    assert_log_contains "auto-crop: detected crop=480:276:72:8"
-    assert_frames_match "$O/test.mkv" "$SRC" "crop=480:276:72:0"
-}
-spawn case_pixcrop_crop
-
-case_pixcrop_odd_crop() {
-    encode pixcrop_odd_crop pattern_pixcrop_odd.mkv 'crop = true'
-    assert_log_contains "auto-crop: detected crop=480:274:72:8"
-    assert_stream_value "$O/test.mkv" v:0 stream=width,height "480 274"
-}
-spawn case_pixcrop_odd_crop
-
-# an interlaced picture a container crops from row 2 starts two rows further in, never on a hidden row
-case_interlaced_pixcrop() {
-    I="$WORKDIR/interlaced_pixcrop/in"
-    O="$WORKDIR/interlaced_pixcrop/out"
-    mkdir -p "$I/p" "$O"
-    mkvmerge -q -o "$WORKDIR/interlaced_pixcrop.mkv" --cropping 0:0,2,0,2 "$FIXTURES_DIR/pattern_interlaced.mkv"
-    cp "$WORKDIR/interlaced_pixcrop.mkv" "$I/p/test.mkv"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 8\ncrf = 40\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "interlaced_pixcrop: no output"
+# auto-crop of an interlaced picture from row 6 starts two rows further in, where the fields keep their chroma rows
+case_interlaced_crop() {
+    encode interlaced_crop pattern_interlaced_bars.mkv 'crop = true'
     assert_log_contains "interlaced, top field first"
-    assert_stream_value "$O/test.mkv" v:0 stream=width,height "320 174"
-    assert_frames_match "$O/test.mkv" "$WORKDIR/interlaced_pixcrop.mkv" "crop=320:174:0:2,bwdif=mode=send_frame:parity=tff:deint=all"
+    assert_log_contains "auto-crop: detected crop=320:172:0:6"
+    assert_stream_value "$O/test.mkv" v:0 stream=width,height "320 170"
+    assert_frames_match "$O/test.mkv" "$SRC" "crop=320:170:0:8,bwdif=mode=send_frame:parity=tff:deint=all"
 }
-spawn case_interlaced_pixcrop
+spawn case_interlaced_crop
 
 # crop, then scale what is left: wider than 16:9, it fills the width of the frame
 case_crop_scale() {
@@ -137,11 +110,11 @@ case_turned() { # NAME
     assert_file_exists "$O/.avet_test/.failed"
     assert_file_not_exists "$O/test.mkv"
 }
-for name in rot90 hflip; do
+for name in rot90 hflip sei_vflip; do
     spawn case_turned "$name"
 done
 
-# video = copy keeps the rotation and the aspect ratio
+# video = copy keeps the aspect ratio
 # Each fixture with the property it is here for: expected and actual come from the same
 # probe, so an entry the probe stops reporting would compare "-" against "-".
 case_copy() { # FIXTURE ENTRY
@@ -158,11 +131,7 @@ case_copy() { # FIXTURE ENTRY
     [ "$EXPECTED" = "-" ] && fail "$name: the fixture carries no $entry"
     assert_stream_value "$O/test.mkv" v:0 "$entry" "$EXPECTED"
 }
-for pair in "pattern_rot90.mp4 stream_side_data=rotation" \
-    "pattern_anamorphic.mkv stream=sample_aspect_ratio,display_aspect_ratio"; do
-    set -- $pair
-    spawn case_copy "$1" "$2"
-done
+spawn case_copy pattern_anamorphic.mkv stream=sample_aspect_ratio,display_aspect_ratio
 
 # a stream that turns interlaced after its start is found and deinterlaced
 case_late_interlaced() {

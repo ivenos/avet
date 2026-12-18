@@ -40,7 +40,7 @@ pub fn detect(
         run(&mut cmd, cfg, false, stem)
     };
     let (results, decoder_errors) = match gpu
-        .filter(|g| gpu_decodes(&hdr, g))
+        .filter(|_| gpu_decodes(&hdr))
         .and_then(|g| Some((g, vulkan_device()?)))
     {
         Some((frames, device)) => {
@@ -73,9 +73,8 @@ pub fn detect(
     Ok((scenes, decoder_errors))
 }
 
-/// 8 or 10-bit 4:2:0, which Vulkan Video decodes and swscale converts after the download.
-fn gpu_decodes(hdr: &HdrInfo, frames: &GpuFrames) -> bool {
-    VULKAN_VIDEO_CODECS.contains(&hdr.codec_name.as_str()) && frames.bit_depth <= 10
+fn gpu_decodes(hdr: &HdrInfo) -> bool {
+    VULKAN_VIDEO_CODECS.contains(&hdr.codec_name.as_str())
 }
 
 fn vulkan_device() -> Option<VulkanDevice> {
@@ -132,18 +131,10 @@ fn cpu_command(
 ) -> Command {
     let vf = build_detection_vf(vf_filter, downscale_height);
     let mut cmd = Command::new(external_bin("ffmpeg"));
-    // FFMS2 decodes in storage orientation and without a container's crop: the crop filter's frame.
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-noautorotate",
-        "-apply_cropping",
-        "codec",
-    ])
-    .arg("-i")
-    .arg(source_file)
-    .args(["-map", "0:v:0"]);
+    cmd.args(["-hide_banner", "-loglevel", "error"])
+        .arg("-i")
+        .arg(source_file)
+        .args(["-map", "0:v:0"]);
     if let Some(ref vf) = vf {
         cmd.args(["-vf", vf]);
     }
@@ -158,15 +149,10 @@ fn gpu_command(
     downscale_height: Option<u32>,
 ) -> Command {
     let mut cmd = Command::new(external_bin("ffmpeg"));
-    cmd.args(["-hide_banner", "-loglevel", "error", "-noautorotate"])
+    cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(["-init_hw_device", &format!("vulkan=vk:{}", device.index)])
         .args(["-hwaccel", "vulkan", "-hwaccel_device", "vk"])
-        .args([
-            "-hwaccel_output_format",
-            "vulkan",
-            "-apply_cropping",
-            "codec",
-        ])
+        .args(["-hwaccel_output_format", "vulkan"])
         .arg("-i")
         .arg(source_file)
         .args(["-map", "0:v:0"])

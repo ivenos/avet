@@ -28,12 +28,6 @@ fn a_letterbox_is_a_crop_and_a_lit_corner_of_a_dark_scene_is_not() {
 #[test]
 fn a_cache_that_cannot_be_read_is_not_read_as_no_black_bars() {
     let dir = tempfile::TempDir::new().unwrap();
-    let whole = Crop {
-        w: 640,
-        h: 360,
-        x: 0,
-        y: 0,
-    };
     let cached = |path: &Path| {
         detect(
             Path::new("/nonexistent/film.mkv"),
@@ -41,7 +35,6 @@ fn a_cache_that_cannot_be_read_is_not_read_as_no_black_bars() {
             path,
             "film",
             (640, 360),
-            whole,
         )
     };
 
@@ -63,15 +56,9 @@ fn a_cache_that_cannot_be_read_is_not_read_as_no_black_bars() {
 }
 
 #[test]
-fn only_a_box_inside_the_visible_picture_is_taken_from_the_cache() {
+fn only_a_box_inside_the_frame_is_taken_from_the_cache() {
     let dir = tempfile::TempDir::new().unwrap();
     let cache = dir.path().join("crop.cache");
-    let visible = Crop {
-        w: 640,
-        h: 276,
-        x: 0,
-        y: 8,
-    };
     let cached = |text: &str| {
         std::fs::write(&cache, text).unwrap();
         detect(
@@ -80,7 +67,6 @@ fn only_a_box_inside_the_visible_picture_is_taken_from_the_cache() {
             &cache,
             "film",
             (640, 360),
-            visible,
         )
     };
 
@@ -89,14 +75,14 @@ fn only_a_box_inside_the_visible_picture_is_taken_from_the_cache() {
         Some("crop=480:276:72:8")
     );
     assert_eq!(
-        cached("crop=640:276:0:8").unwrap().as_deref(),
-        Some("crop=640:276:0:8")
+        cached("crop=640:276:0:84").unwrap().as_deref(),
+        Some("crop=640:276:0:84")
     );
     for text in [
         "crop=640:276",
         "garbage",
-        "crop=640:296:0:0",
-        "crop=640:276:0:10",
+        "crop=640:362:0:0",
+        "crop=640:276:0:86",
         "crop=480:276:73:8",
     ] {
         assert!(cached(text).is_err(), "{text:?} was taken as the crop");

@@ -393,29 +393,27 @@ cat hybrid_video.m2v hybrid_soft.m2v hybrid_video.m2v >hybrid.m2v
 mkvmerge -q -o pattern_hybrid.mkv hybrid.m2v
 rm pulldown.pl film.m2v soft_telecine.m2v hybrid_film.m2v hybrid_soft.m2v hybrid_video.m2v hybrid.m2v
 
-echo "  pattern_interlaced.mkv, pattern_interlaced_bff.mkv, pattern_flagged.mkv, pattern_300fps.mkv, pattern_500fps.mkv"
+echo "  pattern_interlaced.mkv, pattern_interlaced_bff.mkv, pattern_interlaced_bars.mkv, pattern_flagged.mkv"
 $FF -f lavfi -i "$(pattern 320x180 50 yuv420p)" -frames:v 120 -vf "tinterlace=mode=interleave_top,setfield=tff" \
     -c:v libx264 -qp 0 -preset ultrafast -flags +ildct+ilme -x264opts tff=1 pattern_interlaced.mkv
 $FF -f lavfi -i "$(pattern 320x180 50 yuv420p)" -frames:v 120 -vf "tinterlace=mode=interleave_bottom,setfield=bff" \
     -c:v libx264 -qp 0 -preset ultrafast -flags +ildct+ilme -x264opts bff=1 pattern_interlaced_bff.mkv
+$FF -f lavfi -i "$(pattern 320x172 50 yuv420p)" -frames:v 120 -vf "tinterlace=mode=interleave_top,pad=320:180:0:6:black,setfield=tff" \
+    -c:v libx264 -qp 0 -preset ultrafast -flags +ildct+ilme -x264opts tff=1 pattern_interlaced_bars.mkv
 $FF -f lavfi -i "$(pattern 320x180 25 yuv420p)" -frames:v 120 \
     -c:v libx264 -qp 0 -preset ultrafast -flags +ildct+ilme -x264opts tff=1 pattern_flagged.mkv
-$FF -f lavfi -i "$(pattern 320x180 300 yuv420p)" -frames:v 300 \
-    -c:v libx264 -qp 0 -preset ultrafast pattern_300fps.mkv
-$FF -f lavfi -i "$(pattern 320x180 500 yuv420p)" -frames:v 250 \
-    -c:v libx264 -qp 0 -preset ultrafast pattern_500fps.mkv
 
 echo "  pattern_dv.avi"
 $FF -f lavfi -i "$(pattern 720x480 30000/1001 yuv411p)" -frames:v 12 -c:v dvvideo pattern_dv.avi
 
-echo "  pattern_119.mkv"
-$FF -f lavfi -i "$(pattern 160x90 120000/1001 yuv420p)" -frames:v 1199 \
-    -c:v libx264 -qp 0 -preset ultrafast pattern_119.mkv
+echo "  pattern_120fps.mkv"
+$FF -f lavfi -i "$(pattern 320x180 120 yuv420p)" -frames:v 24 -c:v libx264 -qp 0 -preset ultrafast pattern_120fps.mkv
 
-echo "  pattern_rot90.mp4, pattern_hflip.mp4"
+echo "  pattern_rot90.mp4, pattern_hflip.mp4, pattern_sei_vflip.mp4"
 $FF -i pattern_av.mkv -map 0:v -c:v copy pattern_plain.mp4
 $FF -display_rotation 90 -i pattern_plain.mp4 -c copy pattern_rot90.mp4
 $FF -display_hflip -i pattern_plain.mp4 -c copy pattern_hflip.mp4
+$FF -i pattern_plain.mp4 -c copy -bsf:v h264_metadata=display_orientation=insert:flip=vertical pattern_sei_vflip.mp4
 
 echo "  pattern_anamorphic.mkv"
 $FF -f lavfi -i "$(pattern 360x288 25 yuv420p),setsar=64/45" -frames:v 100 \
@@ -426,12 +424,8 @@ echo "  pattern_bars.mkv"
 $FF -f lavfi -i "nullsrc=size=640x276:rate=24,$PATTERN,format=yuv420p,pad=640:360:0:44:black" -frames:v 96 \
     -c:v libx264 -qp 0 -preset ultrafast pattern_bars.mkv
 
-echo "  pattern_pixcrop.mkv, pattern_pixcrop_odd.mkv"
-$FF -f lavfi -i "nullsrc=size=480x276:rate=24,$PATTERN,format=yuv420p,pad=640:276:72:0:black,pad=640:296:0:8:red" \
-    -frames:v 24 -c:v libx264 -qp 0 -preset ultrafast pixcrop_full.mkv
-mkvmerge -q -o pattern_pixcrop.mkv --cropping 0:0,8,0,12 pixcrop_full.mkv
-mkvmerge -q -o pattern_pixcrop_odd.mkv --cropping 0:0,7,0,13 pixcrop_full.mkv
-rm pixcrop_full.mkv
+echo "  pattern_pixcrop.mkv"
+mkvmerge -q -o pattern_pixcrop.mkv --cropping 0:0,60,0,60 sdr_blackbars.mkv
 
 echo "  pattern_dark.mkv"
 $FF -f lavfi -i "color=c=black:size=320x180:rate=24" -frames:v 48 \
@@ -618,13 +612,9 @@ FL+FR+LFE+BC 300 500 90 700
 LAYOUTS
 $FF -i pattern.mkv $inputs -map 0:v -c:v copy $maps -c:a pcm_s16le -frames:v 48 tones_layouts.mov
 
-echo "  tones_714.mov, tones_714_bed.mov"
-for name in "714:0 0 700 90 0 0 1300 1500 300 500 1100 1900" "714_bed:300 500 700 90 1100 1900 1300 1500 0 0 0 0"; do
-    exprs=""
-    for f in ${name#*:}; do exprs="$exprs${exprs:+|}0.4*sin(2*PI*$f*t)"; done
-    $FF -i pattern.mkv -f lavfi -i "aevalsrc=exprs=$exprs:c=7.1.4:s=48000:d=2" \
-        -map 0:v -map 1:a -c:v copy -c:a pcm_s16le -frames:v 48 "tones_${name%%:*}.mov"
-done
+echo "  tones_714.mov"
+$FF -i pattern.mkv -f lavfi -i "aevalsrc=exprs=0.4*sin(2*PI*440*t):c=7.1.4:s=48000:d=2" \
+    -map 0:v -map 1:a -c:v copy -c:a pcm_s16le -frames:v 48 tones_714.mov
 
 echo "  tone_32k.mkv"
 $FF -i pattern.mkv -f lavfi -i "aevalsrc=exprs=0.4*sin(2*PI*13000*t):c=mono:s=32000:d=2" \

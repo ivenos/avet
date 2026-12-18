@@ -132,6 +132,8 @@ Every key is described in [docs/configuration.md](docs/configuration.md).
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute and how the project is maintained.
 
+TV recordings are tested with generated files only. If one fails or its output looks wrong, please write a detailed bug report. [TV recordings in docs/processing.md](docs/processing.md#tv-recordings) lists what it should contain.
+
 ## License
 
 Copyright © Iven Schlösser. avet is free software, licensed under the [GNU General Public License v3.0 only](LICENSE). You may use, modify and redistribute it. Anyone distributing a modified version must release it under the same license and make its source code available.

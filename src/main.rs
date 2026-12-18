@@ -108,7 +108,12 @@ fn main() -> Result<()> {
     };
 
     let shutdown = shutdown_signal();
-    let Some(_lock) = lock_output(&output_dir, &shutdown)? else {
+    let Some(_output_lock) = lock_folder(&output_dir, &shutdown)? else {
+        return Ok(());
+    };
+    let Some(_input_lock) = lock_folder(&input_dir, &shutdown)
+        .with_context(|| format!("INPUT_DIR {} has to be writable", input_dir.display()))?
+    else {
         return Ok(());
     };
     let _status = status::start(&input_dir, &output_dir, ctx.poll, shows_view());
@@ -192,10 +197,12 @@ fn with_program_name(
 }
 
 fn shows_view() -> bool {
+    env_u64("STATUS_VIEW", 1) != 0 && color_terminal()
+}
+
+fn color_terminal() -> bool {
     use std::io::IsTerminal;
-    env_u64("STATUS_VIEW", 1) != 0
-        && std::env::var("TERM").is_ok_and(|term| term != "dumb")
-        && std::io::stdout().is_terminal()
+    std::env::var("TERM").is_ok_and(|term| term != "dumb") && std::io::stdout().is_terminal()
 }
 
 fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
@@ -254,12 +261,9 @@ fn shutdown_signal() -> Arc<AtomicBool> {
     flag
 }
 
-/// A second instance would encode the same files into the same chunks, so it waits.
-fn lock_output(
-    output_dir: &std::path::Path,
-    shutdown: &AtomicBool,
-) -> Result<Option<std::fs::File>> {
-    let path = output_dir.join(".avet.lock");
+/// A second instance on the same input or output would encode the same files, so it waits.
+fn lock_folder(dir: &std::path::Path, shutdown: &AtomicBool) -> Result<Option<std::fs::File>> {
+    let path = dir.join(".avet.lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -273,7 +277,7 @@ fn lock_output(
             Err(std::fs::TryLockError::WouldBlock) if !announced => {
                 tracing::warn!(
                     "another avet works on {} - waiting until it stops",
-                    output_dir.display()
+                    dir.display()
                 );
                 announced = true;
             }
@@ -304,8 +308,6 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 fn init_logging() {
-    use std::io::IsTerminal;
-
     let filter = log_filter(std::env::var("RUST_LOG").ok());
 
     let name_length = std::env::var("LOG_NAME_LENGTH").ok();
@@ -315,7 +317,7 @@ fn init_logging() {
         .filter(|&n| n > 0);
     let log = tracing_subscriber::fmt::layer()
         .with_target(false)
-        .with_ansi(std::io::stdout().is_terminal())
+        .with_ansi(color_terminal())
         .fmt_fields(ShortNames(max))
         .with_writer(terminal::LogWriter);
     tracing_subscriber::registry()

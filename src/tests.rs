@@ -209,18 +209,18 @@ fn status_is_a_subcommand_and_the_name_avet_can_be_started_under() {
 }
 
 #[test]
-fn a_second_instance_on_the_same_output_waits_and_stops_on_a_signal() {
+fn a_second_instance_on_the_same_folder_waits_and_stops_on_a_signal() {
     let dir = tempfile::TempDir::new().unwrap();
-    let first = lock_output(dir.path(), &AtomicBool::new(false)).unwrap();
+    let first = lock_folder(dir.path(), &AtomicBool::new(false)).unwrap();
     assert!(first.is_some());
     assert!(
-        lock_output(dir.path(), &AtomicBool::new(true))
+        lock_folder(dir.path(), &AtomicBool::new(true))
             .unwrap()
             .is_none()
     );
     drop(first);
     assert!(
-        lock_output(dir.path(), &AtomicBool::new(true))
+        lock_folder(dir.path(), &AtomicBool::new(true))
             .unwrap()
             .is_some()
     );

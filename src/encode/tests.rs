@@ -151,13 +151,6 @@ fn what_the_encode_leaves_untagged_the_reference_does_too_so_ffvship_guesses_bot
         reference_tags(&args(&[("--crf", "30")])),
         "setparams=range=tv:chroma_location=left"
     );
-    assert_eq!(
-        reference_tags(&args(&[
-            ("--color-range", "1"),
-            ("--chroma-sample-position", "1")
-        ])),
-        "setparams=range=pc:chroma_location=left"
-    );
 }
 
 #[test]

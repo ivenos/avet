@@ -395,7 +395,7 @@ fn parse_codecs_picks_audio_lossless_and_decodable() {
     assert!(!set.contains("aac"));
     assert!(!set.contains("ffv1"));
 
-    let decodable = codecs.decodable.unwrap();
+    let decodable = &codecs.decodable;
     assert!(decodable.contains("aac") && decodable.contains("dts"));
     assert!(!decodable.contains("ac4") && !decodable.contains("ffv1") && !decodable.contains("="));
 }
@@ -482,6 +482,10 @@ fn every_source_channel_gets_a_place_in_the_opus_layout() {
         target("downmix", 2).1,
         "channelmap=map=DL-FL|DR-FR,aformat=channel_layouts=stereo"
     );
+    assert_eq!(
+        target("binaural", 2).1,
+        "channelmap=map=BIL-FL|BIR-FR,aformat=channel_layouts=stereo"
+    );
 }
 
 #[test]
@@ -494,39 +498,42 @@ fn a_layout_without_a_place_for_every_channel_keeps_the_channel_count() {
     assert_eq!(opus_layout(Some("6.0(front)"), Some(6)).0, "5.1");
     assert_eq!(opus_layout(Some("6 channels"), Some(6)).0, "5.1");
     assert_eq!(opus_layout(None, Some(1)).0, "mono");
-    assert_eq!(opus_layout(Some("7.1.4"), Some(12)).0, "7.1");
 }
 
 #[test]
 fn channels_swresample_would_drop_are_mixed_into_their_place_first() {
     assert_eq!(
-        opus_layout(Some("7.1.4"), Some(12)).1,
-        "aformat=sample_fmts=fltp,pan=FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR|FL=FL|FR=FR|FC=FC|LFE=LFE\
-             |BL=BL+0.7071*TBL|BR=BR+0.7071*TBR|SL=SL|SR=SR|TFL=TFL|TFR=TFR,aformat=channel_layouts=7.1"
+        opus_layout(Some("8 channels (FL+FR+FC+LFE+SL+SR+WL+WR)"), Some(8)).1,
+        "aformat=sample_fmts=fltp,pan=FL+FR+FC+LFE+SL+SR|FL=FL+0.7071*WL|FR=FR+0.7071*WR\
+             |FC=FC|LFE=LFE|SL=SL|SR=SR,aformat=channel_layouts=7.1"
     );
-    let seven_two_three = opus_layout(Some("7.2.3"), Some(12)).1;
-    assert!(
-        seven_two_three.contains("|LFE=LFE+0.7071*LFE2|"),
-        "{seven_two_three}"
+    assert_eq!(
+        opus_layout(Some("8 channels (FL+FR+FC+LFE+BL+BR+SDL+SDR)"), Some(8)).1,
+        "aformat=sample_fmts=fltp,pan=FL+FR+FC+LFE+BL+BR|FL=FL|FR=FR|FC=FC|LFE=LFE\
+             |BL=BL+0.7071*SDL|BR=BR+0.7071*SDR,aformat=channel_layouts=7.1"
     );
-    assert!(
-        seven_two_three.contains("|BL=BL+0.7071*TBC|BR=BR+0.7071*TBC|"),
-        "{seven_two_three}"
-    );
-    assert!(
-        opus_layout(Some("5.1.4"), Some(10))
-            .1
-            .contains("|SL=SL+0.7071*TBL|SR=SR+0.7071*TBR|")
-    );
+}
 
-    assert_eq!(
-        opus_layout(Some("7.1(wide)"), Some(8)).1,
-        "aformat=channel_layouts=7.1"
-    );
-    assert_eq!(
-        opus_layout(Some("binaural"), Some(2)).1,
-        "channelmap=map=BIL-FL|BIR-FR,aformat=channel_layouts=stereo"
-    );
+#[test]
+fn channels_swresample_places_in_a_downmix_itself_are_left_to_it() {
+    for (layout, channels) in [
+        ("cube", 8),
+        ("7.1(wide)", 8),
+        ("8 channels (FL+FR+FC+LFE+BC+SL+SR+TBC)", 8),
+        ("8 channels (FL+FR+FC+LFE+SL+SR+TSL+TSR)", 8),
+        ("7 channels (FL+FR+FC+LFE+SL+SR+TC)", 7),
+        ("7 channels (FL+FR+FC+LFE+SL+SR+TFC)", 7),
+        ("8 channels (FL+FR+LFE+BL+BR+SL+SR+LFE2)", 8),
+        ("7 channels (FL+FR+FC+LFE+SL+SR+BFC)", 7),
+        ("8 channels (FL+FR+FC+LFE+SL+SR+BFL+BFR)", 8),
+    ] {
+        let (name, filter) = opus_layout(Some(layout), Some(channels));
+        assert_eq!(
+            filter,
+            format!("aformat=channel_layouts={name}"),
+            "{layout}"
+        );
+    }
 }
 
 #[test]

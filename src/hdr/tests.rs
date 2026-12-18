@@ -118,6 +118,18 @@ fn what_adr_0001_leaves_out_is_refused() {
             "{transfer}"
         );
     }
+    let cropping = |edges: [u32; 4]| {
+        format!(
+            r#""side_data_list": [{{"side_data_type": "Frame Cropping", "crop_top": {}, "crop_bottom": {}, "crop_left": {}, "crop_right": {}}}]"#,
+            edges[0], edges[1], edges[2], edges[3]
+        )
+    };
+    for edges in [[8, 12, 0, 0], [0, 0, 0, 2], [1, 0, 0, 0]] {
+        assert!(
+            refusal(&cropping(edges)).contains("the video is cropped by its container"),
+            "{edges:?}"
+        );
+    }
     for fmt in [
         "yuv422p",
         "yuv422p10le",
@@ -146,9 +158,64 @@ fn what_adr_0001_leaves_out_is_refused() {
         r#""color_space": "bt470bg", "color_transfer": "smpte170m""#,
         r#""color_space": "bt2020nc", "color_transfer": "arib-std-b67""#,
         r#""color_space": "unknown""#,
+        &cropping([0; 4]),
+        r#""side_data_list": [{"side_data_type": "DOVI configuration record", "dv_profile": 8}]"#,
     ] {
         assert_eq!(probed(kept).unsupported(), None, "{kept}");
     }
+}
+
+#[test]
+fn a_frame_turned_or_mirrored_by_its_display_matrix_is_refused() {
+    let refusal = |rows: [&str; 3]| {
+        let matrix: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| format!("\\n{i:08}: {row}"))
+            .collect();
+        HdrInfo::from_probe(
+            serde_json::from_str(&format!(
+                r#"{{"streams": [{{}}], "frames": [{{"side_data_list": [
+                    {{"side_data_type": "3x3 displaymatrix", "displaymatrix": "{matrix}\n"}}
+                ]}}]}}"#
+            ))
+            .unwrap(),
+        )
+        .unsupported()
+    };
+    let last = "0           0  1073741824";
+    for turned in [
+        [
+            "0      -65536           0",
+            "65536           0           0",
+            last,
+        ],
+        [
+            "0       65536           0",
+            "65536           0           0",
+            last,
+        ],
+        [
+            "-65536           0           0",
+            "0       65536           0",
+            last,
+        ],
+        [
+            "65536           0           0",
+            "0      -65536           0",
+            last,
+        ],
+    ] {
+        assert_eq!(refusal(turned).as_deref(), Some(ROTATED), "{turned:?}");
+    }
+    assert_eq!(
+        refusal([
+            "65536           0           0",
+            "0       65536           0",
+            last
+        ]),
+        None
+    );
 }
 
 #[test]

@@ -18,9 +18,7 @@ static SPAWNING: RwLock<()> = RwLock::new(());
 
 /// Resolves an external CLI tool: sibling of the avet binary first, then PATH.
 pub fn external_bin(name: &str) -> OsString {
-    let file_name = with_exe_suffix(name);
-
-    if let Some(sibling) = sibling_of_exe(&file_name)
+    if let Some(sibling) = sibling_of_exe(name)
         && is_executable(&sibling)
     {
         return sibling.into_os_string();
@@ -31,24 +29,8 @@ pub fn external_bin(name: &str) -> OsString {
 
 /// A neighbor that exists but is not executable must not shadow a working copy on PATH.
 fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
-}
-
-fn with_exe_suffix(name: &str) -> String {
-    let suffix = std::env::consts::EXE_SUFFIX;
-    if suffix.is_empty() || name.ends_with(suffix) {
-        name.to_string()
-    } else {
-        format!("{name}{suffix}")
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 fn sibling_of_exe(file_name: &str) -> Option<PathBuf> {

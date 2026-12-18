@@ -243,14 +243,6 @@ case_layouts() {
 }
 spawn case_layouts
 
-case_layouts_714() { # FIXTURE
-    run "layouts_${1%.mov}" "$1" '[audio]\nmode = "encode"\ncodec = "libopus"\nbitrate = "256k"\n'
-    assert_channel_frequencies "$O/test.mkv" 0 "300 500 700 90 1100 1900 1300 1500"
-}
-for fixture in tones_714.mov tones_714_bed.mov; do
-    spawn case_layouts_714 "$fixture"
-done
-
 case_layouts_flac() {
     run layouts_flac tones_layouts.mov '[audio]\nmode = "encode"\ncodec = "flac"\n'
     i=0

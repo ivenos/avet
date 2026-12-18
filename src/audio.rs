@@ -53,47 +53,20 @@ const NAMED_LAYOUTS: &[(&str, &str)] = &[
     ("5.1.2(back)", "FL+FR+FC+LFE+BL+BR+TFL+TFR"),
     ("octagonal", "FL+FR+FC+BL+BR+BC+SL+SR"),
     ("cube", "FL+FR+BL+BR+TFL+TFR+TBL+TBR"),
-    ("5.1.4", "FL+FR+FC+LFE+SL+SR+TFL+TFR+TBL+TBR"),
-    ("7.1.2", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR"),
-    ("7.1.4", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR+TBL+TBR"),
-    ("7.2.3", "FL+FR+FC+LFE+BL+BR+SL+SR+TFL+TFR+TBC+LFE2"),
-    ("9.1.4", "FL+FR+FC+LFE+BL+BR+FLC+FRC+SL+SR+TFL+TFR+TBL+TBR"),
-    (
-        "9.1.6",
-        "FL+FR+FC+LFE+BL+BR+FLC+FRC+SL+SR+TFL+TFR+TBL+TBR+TSL+TSR",
-    ),
     (
         "hexadecagonal",
         "FL+FR+FC+BL+BR+BC+SL+SR+TFL+TFC+TFR+TBL+TBC+TBR+WL+WR",
     ),
     ("binaural", "BIL+BIR"),
     ("downmix", "DL+DR"),
-    (
-        "22.2",
-        "FL+FR+FC+LFE+BL+BR+FLC+FRC+BC+SL+SR+TC+TFL+TFC+TFR+TBL+TBC+TBR+LFE2+TSL+TSR+BFC+BFL+BFR",
-    ),
 ];
 
 /// Channels swresample drops from a downmix, and where each goes instead, by preference.
 const FOLDS: &[(&str, &[&[&str]])] = &[
-    ("TBL", &[&["BL"], &["SL"], &["FL"]]),
-    ("TBR", &[&["BR"], &["SR"], &["FR"]]),
-    (
-        "TBC",
-        &[&["BC"], &["BL", "BR"], &["SL", "SR"], &["FL", "FR"]],
-    ),
-    ("TSL", &[&["SL"], &["BL"], &["FL"]]),
-    ("TSR", &[&["SR"], &["BR"], &["FR"]]),
-    ("TC", &[&["FC"], &["FL", "FR"]]),
-    ("TFC", &[&["FC"], &["FL", "FR"]]),
-    ("LFE2", &[&["LFE"]]),
     ("WL", &[&["FL"]]),
     ("WR", &[&["FR"]]),
     ("SDL", &[&["SL"], &["BL"], &["FL"]]),
     ("SDR", &[&["SR"], &["BR"], &["FR"]]),
-    ("BFC", &[&["FC"], &["FL", "FR"]]),
-    ("BFL", &[&["FL"]]),
-    ("BFR", &[&["FR"]]),
 ];
 
 #[derive(Deserialize)]
@@ -163,26 +136,17 @@ struct AudioTrack {
 
 struct AudioCodecs {
     lossless: HashSet<String>,
-    decodable: Option<HashSet<String>>,
+    decodable: HashSet<String>,
 }
 
 static AUDIO_CODECS: OnceLock<AudioCodecs> = OnceLock::new();
 
-fn audio_codecs() -> &'static AudioCodecs {
-    static FALLBACK: OnceLock<AudioCodecs> = OnceLock::new();
+fn audio_codecs() -> Result<&'static AudioCodecs> {
     if let Some(codecs) = AUDIO_CODECS.get() {
-        return codecs;
+        return Ok(codecs);
     }
-    match probe_audio_codecs() {
-        Ok(codecs) => AUDIO_CODECS.get_or_init(|| codecs),
-        Err(e) => {
-            tracing::warn!("ffmpeg -codecs query failed ({e:#}); using built-in lossless list");
-            FALLBACK.get_or_init(|| AudioCodecs {
-                lossless: fallback_lossless_codecs(),
-                decodable: None,
-            })
-        }
-    }
+    let codecs = probe_audio_codecs()?;
+    Ok(AUDIO_CODECS.get_or_init(|| codecs))
 }
 
 fn probe_audio_codecs() -> Result<AudioCodecs> {
@@ -220,23 +184,18 @@ fn parse_audio_codecs(stdout: &str) -> AudioCodecs {
     }
     AudioCodecs {
         lossless,
-        decodable: Some(decodable),
+        decodable,
     }
 }
 
 static AUDIO_ENCODERS: OnceLock<HashSet<String>> = OnceLock::new();
 
-fn audio_encoders() -> Option<&'static HashSet<String>> {
+fn audio_encoders() -> Result<&'static HashSet<String>> {
     if let Some(set) = AUDIO_ENCODERS.get() {
-        return Some(set);
+        return Ok(set);
     }
-    match probe_audio_encoders() {
-        Ok(set) => Some(AUDIO_ENCODERS.get_or_init(|| set)),
-        Err(e) => {
-            tracing::warn!("ffmpeg -encoders query failed ({e:#}); codec names go unchecked");
-            None
-        }
-    }
+    let set = probe_audio_encoders()?;
+    Ok(AUDIO_ENCODERS.get_or_init(|| set))
 }
 
 fn probe_audio_encoders() -> Result<HashSet<String>> {
@@ -271,28 +230,6 @@ fn parse_audio_encoders(stdout: &str) -> HashSet<String> {
         }
     }
     set
-}
-
-fn fallback_lossless_codecs() -> HashSet<String> {
-    [
-        "truehd",
-        "mlp",
-        "flac",
-        "alac",
-        "ape",
-        "tta",
-        "wavpack",
-        "tak",
-        "shorten",
-        "ralf",
-        "wmalossless",
-        "mp4als",
-        "als",
-        "dts",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect()
 }
 
 fn is_lossless(codec_name: &str, profile: Option<&str>, lossless: &HashSet<String>) -> bool {
@@ -1017,7 +954,7 @@ impl Written {
         }
     }
 
-    /// Matroska stores no layout for PCM, and Vorbis has none past 8 channels.
+    /// Matroska stores no layout for PCM.
     fn or_source(self, track: &AudioTrack) -> Self {
         if self.layout.is_none() && self.channels == track.channels {
             Written::source(track)
@@ -1147,8 +1084,7 @@ pub struct AudioPlan {
 }
 
 /// A rule keyed by a name ffprobe never reports, such as `ac-3`, leaves its tracks on the default.
-fn warn_about_unknown_codec_rules(config: &AudioConfig, decodable: Option<&HashSet<String>>) {
-    let Some(decodable) = decodable else { return };
+fn warn_about_unknown_codec_rules(config: &AudioConfig, decodable: &HashSet<String>) {
     for key in unknown_codec_rules(config.codec_rules.keys(), decodable) {
         tracing::warn!(
             "audio.codec_rules.{key} is neither a codec name ffmpeg knows nor a format, so it matches no track"
@@ -1266,8 +1202,8 @@ pub fn plan(
         return Ok(none());
     }
 
-    let codecs = audio_codecs();
-    warn_about_unknown_codec_rules(config, codecs.decodable.as_ref());
+    let codecs = audio_codecs().context("list the audio codecs of ffmpeg")?;
+    warn_about_unknown_codec_rules(config, &codecs.decodable);
     let mut planned = Vec::with_capacity(kept.len());
     let mut span = None;
     let mut identified = None;
@@ -1277,10 +1213,7 @@ pub fn plan(
             track.profile.as_deref(),
             &codecs.lossless,
         );
-        let decodable = codecs
-            .decodable
-            .as_ref()
-            .is_none_or(|d| d.contains(&track.codec_name));
+        let decodable = codecs.decodable.contains(&track.codec_name);
         let format = crate::title::audio_format(&track.codec_name, track.profile.as_deref());
         let r = config.resolve(&track.codec_name, &format, lossless);
         let action = if r.mode == AudioMode::Copy || !decodable {
@@ -1319,7 +1252,10 @@ pub fn plan(
                     track.audio_index
                 )
             })?;
-            if audio_encoders().is_some_and(|known| !known.contains(codec)) {
+            if !audio_encoders()
+                .context("list the audio encoders of ffmpeg")?
+                .contains(codec)
+            {
                 anyhow::bail!(
                     "audio track {}: ffmpeg has no encoder '{codec}'",
                     track.audio_index
@@ -1342,6 +1278,13 @@ pub fn plan(
                 );
                 track.channel_layout = Some(layout.clone());
                 track.channels = Some(*channels);
+            }
+            if let Some(channels) = track.channels.filter(|&c| c > 8) {
+                anyhow::bail!(
+                    "audio track {} has {channels} channels, and avet encodes tracks with up to 8 channels only: copy it with {} = {{ mode = \"copy\" }} in [audio.codec_rules]",
+                    track.audio_index,
+                    track.codec_name
+                );
             }
             let widen = switched.map(|(layout, _)| format!("aformat=channel_layouts={layout}"));
             let layout = if codec.contains("opus") {

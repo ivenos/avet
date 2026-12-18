@@ -36,7 +36,7 @@ Everyone here follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
 
 ### Build
 
-Rust 1.95 or newer, plus the FFMS2 headers and `nasm`:
+Rust at the version `rust-version` in `Cargo.toml` names or newer, plus the FFMS2 headers and `nasm`:
 
 ```bash
 sudo apt-get install -y libffms2-dev nasm
@@ -92,7 +92,6 @@ cargo test --locked            # unit tests
 - Rust 2024, formatted with rustfmt.
 - Formatters run with their defaults and `.editorconfig`, and CI checks the formatting.
 - Shell scripts pass [ShellCheck](https://www.shellcheck.net/) and [shfmt](https://github.com/mvdan/sh): `shellcheck -S warning $(git ls-files '*.sh')` and `shfmt -d $(git ls-files '*.sh')`.
-- `rust-version` is 1.95, and CI checks that the code builds with it.
 - American English in code, comments, tests and docs.
 - Errors are `anyhow::Result` with a `.context()` naming the failed step. A failed job must never stop the scan loop.
 - Failures that clear on their own carry `job::Transient` and are retried. Everything else writes a `.failed` marker, which an edit of `encode.toml` lifts.
@@ -197,7 +196,7 @@ Fixed
 ### Dependencies
 
 - `Cargo.lock` is committed and CI builds with `--locked`.
-- The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well.
+- The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well, and `rust-version` in `Cargo.toml`.
 - Both apply `packaging/ffms2-frame-hdr-metadata.patch` to FFMS2.
 - The Ubuntu base image is bumped by hand.
 - CI fails while one of these versions differs between the image and the AppImage.

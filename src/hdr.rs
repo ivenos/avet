@@ -32,6 +32,8 @@ pub struct HdrInfo {
     /// HDR10+ in the probed frames; also set under Dolby Vision, which wins `hdr_type`.
     pub hdr10plus: bool,
     pub matrix: String,
+    pub container_crop: bool,
+    pub rotated_or_mirrored: bool,
 }
 
 impl HdrInfo {
@@ -87,6 +89,10 @@ impl HdrInfo {
             )
         } else if matches!(self.transfer_characteristics, Some(9 | 10)) {
             "the video has a logarithmic transfer, which avet doesn't take: convert the source to BT.601, BT.709 or BT.2020 colors first".to_string()
+        } else if self.rotated_or_mirrored {
+            ROTATED.to_string()
+        } else if self.container_crop {
+            "the video is cropped by its container, and avet takes uncropped video only: remove the crop first, such as with mkvpropedit FILE --edit track:v1 --delete pixel-crop-top --delete pixel-crop-bottom --delete pixel-crop-left --delete pixel-crop-right. avet's own crop = true removes black bars".to_string()
         } else {
             return None;
         })
@@ -121,6 +127,8 @@ impl HdrInfo {
         missing
     }
 }
+
+pub const ROTATED: &str = "the video is rotated or mirrored on playback, and avet takes upright video only: rotate the picture itself first";
 
 const FULL_RANGE: &str = "the video is full range, and avet takes limited range only: convert the source to limited range first";
 
@@ -182,6 +190,15 @@ struct SideData {
     dv_profile: Option<serde_json::Value>,
     dv_bl_signal_compatibility_id: Option<serde_json::Value>,
     vdr_rpu_profile: Option<serde_json::Value>,
+    displaymatrix: Option<String>,
+    #[serde(default)]
+    crop_top: u32,
+    #[serde(default)]
+    crop_bottom: u32,
+    #[serde(default)]
+    crop_left: u32,
+    #[serde(default)]
+    crop_right: u32,
 }
 
 pub fn detect(source_file: &Path) -> Result<HdrInfo> {
@@ -193,7 +210,7 @@ pub fn detect(source_file: &Path) -> Result<HdrInfo> {
                 "-read_intervals", interval,
                 "-show_entries", "stream=codec_name,pix_fmt,color_primaries,color_transfer,color_space,chroma_location,color_range",
                 // Sections accumulate, so this does not replace the two around it.
-                "-show_entries", "stream_side_data=dv_profile,dv_bl_signal_compatibility_id",
+                "-show_entries", "stream_side_data=dv_profile,dv_bl_signal_compatibility_id,crop_top,crop_bottom,crop_left,crop_right",
                 "-show_frames",
                 "-show_entries", "frame=side_data_list,color_transfer,color_primaries,color_space",
                 "-print_format", "json",
@@ -330,7 +347,7 @@ fn same_transfer(a: &str, b: &str) -> bool {
 fn detect_with(mut probe: impl FnMut(&str) -> Result<ProbeOutput>) -> Result<HdrInfo> {
     // A source whose first HDR10+ message sits on a later frame would read as HDR10.
     let mut output = probe("%+#48")?;
-    // A recording joined mid-GOP decodes nothing before its first IRAP, which can be seconds in.
+    // A recording cut mid-GOP decodes nothing before its first IRAP, which can be seconds in.
     if output.frames.is_empty() {
         output = probe("%+10")?;
     }
@@ -388,6 +405,11 @@ impl HdrInfo {
             .flat_map(|f| f.side_data_list)
             .collect();
 
+        info.rotated_or_mirrored = side_data
+            .iter()
+            .filter_map(|s| s.displaymatrix.as_deref())
+            .any(turns_the_picture);
+
         let has_side_type = |needle: &str| {
             side_data
                 .iter()
@@ -399,6 +421,10 @@ impl HdrInfo {
             .iter()
             .find_map(|s| s.dv_profile.as_ref())
             .map(|v| val_to_i64(v) as u32);
+        info.container_crop = stream
+            .side_data_list
+            .iter()
+            .any(|s| [s.crop_top, s.crop_bottom, s.crop_left, s.crop_right] != [0; 4]);
         info.dv_bl_compatibility = stream
             .side_data_list
             .iter()
@@ -775,6 +801,17 @@ fn val_to_i64(v: &serde_json::Value) -> i64 {
         serde_json::Value::String(s) => s.parse().unwrap_or(0),
         _ => 0,
     }
+}
+
+/// ffprobe prints the matrix in rows of "index: a b c", in 16.16 fixed point with 2.30 in the last column.
+fn turns_the_picture(matrix: &str) -> bool {
+    let values: Vec<i64> = matrix
+        .lines()
+        .filter_map(|row| row.split_once(':'))
+        .flat_map(|(_, row)| row.split_whitespace())
+        .map(|v| v.parse().unwrap_or(i64::MIN))
+        .collect();
+    values != [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30]
 }
 
 #[cfg(test)]

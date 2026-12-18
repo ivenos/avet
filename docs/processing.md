@@ -2,6 +2,8 @@
 
 - Only the first video track is encoded, as 4:2:0 at 8 or 10 bits. An odd frame size loses its last column or row.
 - Video that isn't 4:2:0 at 8 or 10 bits, full-range video, a color matrix other than BT.601, BT.709 or BT.2020 non-constant luminance, a logarithmic transfer and video that plays rotated or mirrored fail with a `.failed` marker, and the log names the reason. Convert such a source first: `ffmpeg -i in.mov -vf scale=out_range=tv,format=yuv420p10le -c:v ffv1 -c:a copy out.mkv` makes a lossless copy that is upright, 4:2:0 and limited range. `video = "copy"` copies it as it is.
+- Video with more than 60 frames per second on average fails with a `.failed` marker.
+- Video its container crops, such as with Matroska's PixelCrop or an MP4 `clap` box, fails with a `.failed` marker. `crop = true` removes black bars.
 - Interlaced video is deinterlaced with [bwdif](https://ffmpeg.org/ffmpeg-filters.html#bwdif) at its frame rate, when the stream is flagged interlaced at its start or at 20, 50 or 80 % of its length and [ffmpeg](https://ffmpeg.org)'s idet finds its frames combed.
 - A video with soft telecine throughout is encoded at the film's 23.976 or 24 frames per second.
 - Where soft telecine covers only parts of a video, its film frames get even timestamps and aren't deinterlaced.
@@ -9,6 +11,7 @@
 - The flags of each track, such as default and forced, are kept. MPEG-TS, AVI and FLV have no default flag, so from them the first video and the first audio track are marked default.
 - A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker. avet checks the start and the points at 20, 50 and 80 % of the video. A change it doesn't see there, and any switch between SDR and HLG, leaves the whole output with the colors of the start.
 - From a transport stream with several programs, only the video, sound and subtitles of the first video's program are kept.
+- With `video = "copy"`, a transport stream with several programs keeps the video of every program.
 - A TS joined from several recordings can show wrong pictures at a seam where its parts overlap by part of a frame or where one starts inside a group of pictures.
 - A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
 - A bitmap subtitle still on screen at the first picture starts there. Earlier bitmap subtitles are dropped.
@@ -26,7 +29,8 @@
 - An `encode.toml` avet cannot read or rejects, a missing GPU, a tool that does not start, a timeout or a full disk is retried: on the next scan, then at doubling intervals of up to 60 scans, and at once after a change of `encode.toml`.
 - Any other failure, such as an option the encoder refuses, writes `.failed`. So does a file during which avet or one of its tools is killed three times in a row. A stop by signal does not count.
 - On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file. On a second signal it exits at once and ends the tools it started. Started with `nohup`, it ignores `SIGHUP`.
-- A second avet on the same output folder waits until the first one stops.
+- A second avet on the same input or output folder waits until the first one stops.
+- avet doesn't start without write access to `INPUT_DIR`.
 - avet doesn't start with an `OUTPUT_DIR` inside `INPUT_DIR`. That check doesn't follow links, so an `OUTPUT_DIR` inside a profile folder that is a link goes unnoticed, and avet takes its own output for new input.
 - `avet --version` prints the version, and the `avet started` log line names it.
 - `avet status` reads the state that the running avet writes to `avet-<user ID>/` in the temp folder whenever it changes. It has to run as the same user, with the same temp folder and `OUTPUT_DIR`.
@@ -36,3 +40,12 @@
 - `avet retitle` takes `{format}` of an encoded track from the title an earlier encode left, such as `DD+ 5.1 (Opus)`, by full names and short ones such as `DD+`, `TrueHD` or `DTS-HD MA`. Without a format it knows, the track is named like one that was never encoded, such as `Opus 5.1`, and `{title}` keeps the whole title, such as `English (Opus)`.
 - `avet retitle` takes `{channels}` of an encoded track from the same title. Without channels in that title, it takes them from the track. `{codec_channels}` comes from the track.
 - `avet retitle` reports a file it cannot read or change, goes on with the others and exits with 1 at the end.
+
+## TV recordings
+
+- TV recordings are tested with generated MPEG-TS files only, not with real broadcasts.
+- The generated recordings cover MPEG-2, H.264 and HEVC, cuts at any point, timestamps that wrap, several programs, audio tracks that start late or change their channel layout, DVB subtitles, closed captions and HLG as DVB sends it.
+- A real broadcast can hold what they don't, such as a switch to a regional program or an ad break in the middle of a recording.
+- If a TV recording fails, or its output looks or sounds wrong, please open a bug report with as much detail as you can: the log with `RUST_LOG=avet=debug`, how the recording was received and made (DVB-C, DVB-S or DVB-T2, the channel, the receiver or recording software), whether and with which tool it was cut, and the time in the output where the problem shows.
+- Please add the timestamps of its video, as [ffprobe](https://ffmpeg.org/ffprobe.html) lists them: `ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,dts_time,flags -of csv recording.ts > times.csv`
+- The recording itself isn't needed.

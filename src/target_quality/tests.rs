@@ -311,20 +311,6 @@ fn ffvships_own_reading_of_the_two_files_is_what_is_compared() {
         .hdr()
     );
 
-    let rgb = ["RGB", "Full", "RGB", "sRGB", "BT709"];
-    let (source, encoded) = parse_readings(&verbose(
-        rgb,
-        ["YUV", "Limited", "BT470_BG", "sRGB", "BT709"],
-    ))
-    .unwrap();
-    assert!(source.same_picture(&encoded));
-    let (source, encoded) = parse_readings(&verbose(
-        rgb,
-        ["YUV", "Limited", "BT470_BG", "BT470_BG", "BT470_BG"],
-    ))
-    .unwrap();
-    assert!(!source.same_picture(&encoded));
-
     assert_eq!(
         parse_readings("Successfully read index from [src.ffindex]\n[|||] 12/12"),
         None

@@ -844,8 +844,6 @@ fn without_grain(
         "3",
         "-g",
         "1",
-        "-color_range",
-        if header.full_range { "pc" } else { "tv" },
         "-f",
         "matroska",
     ])
@@ -879,12 +877,11 @@ impl Reading {
         matches!(self.transfer.as_str(), "PQ" | "HLG")
     }
 
-    /// RGB reaches the encoder as limited-range BT.470BG YUV, so there only the light compares.
     fn same_picture(&self, encoded: &Reading) -> bool {
         self.transfer == encoded.transfer
             && self.primaries == encoded.primaries
-            && (self.family == "RGB"
-                || (self.matrix == encoded.matrix && self.range == encoded.range))
+            && self.matrix == encoded.matrix
+            && self.range == encoded.range
     }
 }
 

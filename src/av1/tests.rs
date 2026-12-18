@@ -405,84 +405,43 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 // Sequence headers from SVT-AV1, SVT-AV1-Essential, SVT-AV1-HDR and aomenc, with the
-// film_grain_params_present and color_range that ffmpeg's trace_headers reads in them.
-const SEQUENCE_HEADERS: &[(&str, &str, bool, bool)] = &[
-    ("svt-av1", "020000051daff5895f2808", false, false),
-    (
-        "svt-av1 --film-grain 20",
-        "020000051daff5895f2818",
-        true,
-        false,
-    ),
-    (
-        "svt-av1 --film-grain 20 --color-range 1",
-        "020000051daff5895f2918",
-        true,
-        true,
-    ),
-    (
-        "essential --film-grain -1",
-        "020000051daff5895f2818",
-        true,
-        false,
-    ),
-    ("hdr --noise 50", "020000051daff5895f2838", true, false),
-    (
-        "hdr with PQ tags",
-        "020000051daff5895f2a12201228",
-        false,
-        false,
-    ),
-    ("aomenc", "00000002afff9b5f3008", false, false),
-    (
-        "aomenc --denoise-noise-level",
-        "00000002afff9b5f3018",
-        true,
-        false,
-    ),
-    ("aomenc monochrome", "00000002afff9b5f3440", false, false),
-    (
-        "aomenc monochrome grain",
-        "00000002afff9b5f34c0",
-        true,
-        false,
-    ),
-    ("aomenc 12-bit", "40000002afff9b5f3c61", false, false),
-    ("aomenc 12-bit grain", "40000002afff9b5f3c63", true, false),
-    ("aomenc 4:2:2", "40000002afff9b5f3830", true, false),
-    ("aomenc 4:4:4", "20000002afff9b5f30c0", true, false),
-    ("aomenc sRGB", "20000002afff9b5f3404340180", true, true),
+// film_grain_params_present that ffmpeg's trace_headers reads in them.
+const SEQUENCE_HEADERS: &[(&str, &str, bool)] = &[
+    ("svt-av1", "020000051daff5895f2808", false),
+    ("svt-av1 --film-grain 20", "020000051daff5895f2818", true),
+    ("essential --film-grain -1", "020000051daff5895f2818", true),
+    ("hdr --noise 50", "020000051daff5895f2838", true),
+    ("hdr with PQ tags", "020000051daff5895f2a12201228", false),
+    ("aomenc", "00000002afff9b5f3008", false),
+    ("aomenc --denoise-noise-level", "00000002afff9b5f3018", true),
+    ("aomenc monochrome", "00000002afff9b5f3440", false),
+    ("aomenc monochrome grain", "00000002afff9b5f34c0", true),
+    ("aomenc 12-bit", "40000002afff9b5f3c61", false),
+    ("aomenc 12-bit grain", "40000002afff9b5f3c63", true),
+    ("aomenc 4:2:2", "40000002afff9b5f3830", true),
+    ("aomenc 4:4:4", "20000002afff9b5f30c0", true),
+    ("aomenc sRGB", "20000002afff9b5f3404340180", true),
     (
         "aomenc timing info",
         "040000000400000063400000baafff9b5f3018",
         true,
-        false,
     ),
     (
         "aomenc decoder model",
         "040000000400000061780000000a530000035f915f90baafff9b5f3018",
         true,
-        false,
     ),
-    ("aomenc frame ids", "00000002affff036be6030", true, false),
-    (
-        "aomenc level 4.0 with tier",
-        "0000006157ffcdaf980c",
-        true,
-        false,
-    ),
-    ("aomenc still picture", "18157ffdb018", true, false),
+    ("aomenc frame ids", "00000002affff036be6030", true),
+    ("aomenc level 4.0 with tier", "0000006157ffcdaf980c", true),
+    ("aomenc still picture", "18157ffdb018", true),
 ];
 
 #[test]
-fn film_grain_and_range_are_read_from_every_kind_of_sequence_header() {
-    for &(made_by, hex, film_grain, full_range) in SEQUENCE_HEADERS {
+fn film_grain_is_read_from_every_kind_of_sequence_header() {
+    for &(made_by, hex, film_grain) in SEQUENCE_HEADERS {
         assert_eq!(
             parse_sequence_header(&unhex(hex)),
-            Some(SequenceHeader {
-                film_grain,
-                full_range
-            }),
+            Some(SequenceHeader { film_grain }),
             "{made_by}"
         );
     }
@@ -516,10 +475,7 @@ fn the_sequence_header_is_found_in_the_file() {
     std::fs::write(&path, ivf(&[tu, [obu(TD, &[]), frame.clone()].concat()])).unwrap();
     assert_eq!(
         sequence_header(&path).unwrap(),
-        SequenceHeader {
-            film_grain: true,
-            full_range: false
-        }
+        SequenceHeader { film_grain: true }
     );
 
     std::fs::write(&path, ivf(&[[obu(TD, &[]), frame].concat()])).unwrap();

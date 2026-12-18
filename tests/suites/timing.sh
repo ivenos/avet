@@ -61,7 +61,7 @@ case_vfr() {
 }
 spawn case_vfr
 
-# 23.976 fps without drift, 300 fps past SvtAv1EncApp's limit of 240 and 500 past SvtAv1EncApp-hdr's of 480
+# 23.976 fps without drift
 case_ntsc() {
     encode ntsc pattern_ntsc.mkv
     assert_frames_match "$O/test.mkv" "$SRC"
@@ -80,43 +80,6 @@ case_soft_telecine() {
     assert_av_sync "$O/test.mkv" "$FIXTURES_DIR/pattern_ntsc.mkv"
 }
 spawn case_soft_telecine
-
-case_fps300() {
-    encode fps300 pattern_300fps.mkv
-    assert_log_contains "encoding at a 1/2 rate"
-    assert_frames_match "$O/test.mkv" "$SRC"
-    assert_frame_times_match "$O/test.mkv" "$SRC"
-    assert_stream_value "$O/test.mkv" v:0 stream=r_frame_rate 300/1
-}
-spawn case_fps300
-
-case_fps500() {
-    I="$WORKDIR/fps500/in"
-    O="$WORKDIR/fps500/out"
-    mkdir -p "$I/p" "$O"
-    SRC="$FIXTURES_DIR/pattern_500fps.mkv"
-    cp "$SRC" "$I/p/test.mkv"
-    printf 'encoder = "svt-av1-hdr"\n[encoder_params]\npreset = 12\ncrf = 50\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "fps500: no output"
-    assert_log_contains "encoding at a 1/2 rate"
-    assert_video_frames "$O/test.mkv" 250
-    assert_frame_times_match "$O/test.mkv" "$SRC"
-}
-spawn case_fps500
-
-# 119.88 fps through the filter stage, which rounds a rate near 120 on its own
-case_fps119() {
-    I="$WORKDIR/fps119/in"
-    O="$WORKDIR/fps119/out"
-    mkdir -p "$I/p" "$O"
-    SRC="$FIXTURES_DIR/pattern_119.mkv"
-    cp "$SRC" "$I/p/test.mkv"
-    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nscale = 64\n' >"$I/p/encode.toml"
-    run_avet "$I" "$O" "$O/test.mkv" 180 || fail "fps119: no output"
-    assert_video_frames "$O/test.mkv" 1199
-    assert_frame_times_match "$O/test.mkv" "$SRC"
-}
-spawn case_fps119
 
 # video that starts after the audio, and audio that starts after the video
 case_delay() { # NAME

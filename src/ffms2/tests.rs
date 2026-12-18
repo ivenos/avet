@@ -31,50 +31,11 @@ fn the_frame_struct_is_laid_out_like_ffms_h() {
 }
 
 #[test]
-fn a_format_other_than_plain_420_is_converted_to_it_at_8_or_10_bits() {
+fn a_decoded_format_other_than_plain_420_at_8_or_10_bits_is_refused() {
     FFMS_INIT.call_once(|| unsafe { FFMS_Init(0, 0) });
-    // Passed through, FFMS2 skips swscale and the Y4M header describes the wrong layout.
-    for (name, depth) in [
-        ("nv12", 8),
-        ("nv21", 8),
-        ("yuv410p", 8),
-        ("gray", 8),
-        ("gray16le", 10),
-        ("pal8", 8),
-        ("yuva420p", 8),
-        ("yuv420p9le", 10),
-        ("yuv420p12le", 10),
-        ("yuv420p16le", 10),
-        ("yuv411p", 8),
-        ("yuyv422", 8),
-        ("y210le", 10),
-        ("yuv422p", 8),
-        ("yuvj422p", 8),
-        ("yuv422p10le", 10),
-        ("yuv422p10be", 10),
-        ("yuv440p", 8),
-        ("yuv444p", 8),
-        ("yuv444p12le", 10),
-        ("gbrp", 8),
-        ("rgb24", 8),
-        ("gbrp10le", 10),
-        ("rgba", 8),
-        ("yuva444p10le", 10),
-    ] {
-        let raw = get_pixel_format(name);
-        assert!(raw >= 0, "{name} is unknown to this libavutil");
-        let detected = detect_pixel_format(raw);
-        let target = if depth > 8 { "yuv420p10le" } else { "yuv420p" };
-        assert_eq!(
-            (detected.pix_fmt, detected.bit_depth),
-            (get_pixel_format(target), depth),
-            "{name}"
-        );
-    }
-
     for (known, depth) in [("yuv420p", 8), ("yuvj420p", 8), ("yuv420p10le", 10)] {
         let raw = get_pixel_format(known);
-        let detected = detect_pixel_format(raw);
+        let detected = detect_pixel_format(raw).unwrap();
         assert_eq!(
             (detected.pix_fmt, detected.bit_depth),
             (raw, depth),
@@ -82,10 +43,22 @@ fn a_format_other_than_plain_420_is_converted_to_it_at_8_or_10_bits() {
         );
     }
 
-    let unknown = detect_pixel_format(-1);
-    assert_eq!(
-        (unknown.pix_fmt, unknown.bit_depth),
-        (get_pixel_format("yuv420p10le"), 10)
+    for name in ["nv12", "p010le", "yuva420p", "yuv420p12le", "yuv422p"] {
+        let raw = get_pixel_format(name);
+        assert!(raw >= 0, "{name} is unknown to this libavutil");
+        assert_eq!(
+            detect_pixel_format(raw).unwrap_err().to_string(),
+            format!(
+                "the video is {name}, and avet takes 4:2:0 at 8 or 10 bits only: convert the source to yuv420p or yuv420p10le first"
+            )
+        );
+    }
+
+    assert!(
+        detect_pixel_format(-1)
+            .unwrap_err()
+            .to_string()
+            .starts_with("the video has an unknown pixel format, and avet takes 4:2:0")
     );
 }
 

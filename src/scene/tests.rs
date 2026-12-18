@@ -194,82 +194,43 @@ fn no_listing_means_no_device() {
     );
 }
 
-fn hevc_main10() -> (HdrInfo, GpuFrames) {
-    (
-        HdrInfo {
-            codec_name: "hevc".into(),
-            ..Default::default()
-        },
-        GpuFrames {
-            crop: None,
-            scale: None,
-            bit_depth: 10,
-        },
-    )
+fn main10() -> GpuFrames {
+    GpuFrames {
+        crop: None,
+        scale: None,
+        bit_depth: 10,
+    }
+}
+
+fn codec(name: &str) -> HdrInfo {
+    HdrInfo {
+        codec_name: name.into(),
+        ..Default::default()
+    }
 }
 
 #[test]
-fn the_gpu_takes_8_and_10_bit_420_hevc_av1_and_vp9() {
-    let (hdr, frames) = hevc_main10();
-    assert!(gpu_decodes(&hdr, &frames));
-    for codec in ["av1", "vp9"] {
-        let hdr = HdrInfo {
-            codec_name: codec.into(),
-            ..hdr.clone()
-        };
-        assert!(
-            gpu_decodes(
-                &hdr,
-                &GpuFrames {
-                    bit_depth: 8,
-                    ..frames
-                }
-            ),
-            "{codec}"
-        );
+fn the_gpu_takes_hevc_av1_and_vp9() {
+    for name in ["hevc", "av1", "vp9"] {
+        assert!(gpu_decodes(&codec(name)), "{name}");
     }
 }
 
 #[test]
 fn h264_stays_on_the_cpu_because_ffmpeg_decodes_it_with_errors_through_vulkan() {
-    let (hdr, frames) = hevc_main10();
-    let h264 = HdrInfo {
-        codec_name: "h264".into(),
-        ..hdr
-    };
-    for bit_depth in [8, 10] {
-        assert!(!gpu_decodes(
-            &h264,
-            &GpuFrames {
-                bit_depth,
-                ..frames
-            }
-        ));
-    }
+    assert!(!gpu_decodes(&codec("h264")));
 }
 
 #[test]
 fn other_sources_stay_on_the_cpu() {
-    let (hdr, frames) = hevc_main10();
-    for codec in ["mpeg2video", "vc1", "ffv1", "prores"] {
-        let hdr = HdrInfo {
-            codec_name: codec.into(),
-            ..hdr.clone()
-        };
-        assert!(!gpu_decodes(&hdr, &frames), "{codec}");
+    for name in ["mpeg2video", "vc1", "ffv1", "prores"] {
+        assert!(!gpu_decodes(&codec(name)), "{name}");
     }
-    assert!(!gpu_decodes(
-        &hdr,
-        &GpuFrames {
-            bit_depth: 12,
-            ..frames
-        }
-    ));
 }
 
 #[test]
 fn the_gpu_filter_crops_and_scales_like_the_cpu_filter() {
-    let (_, frames) = hevc_main10();
+    let frames = main10();
     let crop = Some(Crop {
         w: 3840,
         h: 1606,
@@ -305,7 +266,7 @@ fn the_gpu_filter_crops_and_scales_like_the_cpu_filter() {
 
 #[test]
 fn the_gpu_command_decodes_on_the_chosen_device() {
-    let (_, frames) = hevc_main10();
+    let frames = main10();
     let device = VulkanDevice {
         index: 2,
         name: "NVIDIA GeForce RTX 5060 Ti".into(),
@@ -317,9 +278,6 @@ fn the_gpu_command_decodes_on_the_chosen_device() {
         .collect();
     let joined = args.join(" ");
     assert!(joined.contains("-init_hw_device vulkan=vk:2 -hwaccel vulkan -hwaccel_device vk -hwaccel_output_format vulkan"), "{joined}");
-    let input = args.iter().position(|a| a == "-i").unwrap();
-    let cropping = args.iter().position(|a| a == "-apply_cropping").unwrap();
-    assert!(cropping < input, "{joined}");
     assert!(
         joined.ends_with("-pix_fmt yuv420p -fps_mode passthrough -f yuv4mpegpipe pipe:1"),
         "{joined}"

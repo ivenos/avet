@@ -559,17 +559,23 @@ EOF
 }
 spawn case_refused_option
 
-case_refused_channels() {
-    I="$WORKDIR/24/in"
-    O="$WORKDIR/24/out"
+# encoding a track with more than 8 channels fails, as ADR-0001 leaves it out
+case_refused_channels() { # CODEC
+    I="$WORKDIR/24/$1/in"
+    O="$WORKDIR/24/$1/out"
     mkdir -p "$I/p" "$O"
     cp "$FIXTURES_DIR/tones_714.mov" "$I/p/test.mov"
-    printf '[avet]\nvideo = "copy"\n[audio]\nmode = "encode"\ncodec = "flac"\n' >"$I/p/encode.toml"
+    printf 'encoder = "svt-av1"\n[encoder_params]\npreset = 12\ncrf = 50\n[audio]\nmode = "encode"\ncodec = "%s"\nbitrate = "256k"\n' "$1" \
+        >"$I/p/encode.toml"
     run_avet_timed "$I" "$O" 60 "job failed"
-    assert_log_contains "channels not supported"
+    assert_log_contains 'audio track 0 has 12 channels, and avet encodes tracks with up to 8 channels only: copy it with pcm_s16le = { mode = "copy" } in [audio.codec_rules]'
+    assert_log_not_contains "scene detection"
     assert_file_exists "$O/.avet_test/.failed"
+    assert_file_not_exists "$O/test.mkv"
 }
-spawn case_refused_channels
+for codec in flac libopus; do
+    spawn case_refused_channels "$codec"
+done
 
 # a track that turns from a stereo lead-in to 5.1 keeps all six channels
 case_layout_switch() {
