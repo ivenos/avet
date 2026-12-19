@@ -119,7 +119,23 @@ jobs:
             ffmsindex 2>&1 | grep -qi usage
             FFVship --list-gpu             >/dev/null
             [ "$(avet --version)" = "avet $AVET_VERSION" ]
+            if ldd /usr/local/bin/FFVship | grep -E "lib(av|sw|ffms|x26|postproc)" | grep -v _vship; then
+              echo "FFVship links a GPL library"; exit 1
+            fi
           '
+
+      - name: Record the layers of the tested image
+        run: |
+          mkdir "$RUNNER_TEMP/layers"
+          docker inspect --format '{{json .RootFS.Layers}}' avet:test > "$RUNNER_TEMP/layers/layers.json"
+
+      - name: Upload the layers of the tested image
+        uses: actions/upload-artifact@v7
+        with:
+          name: avet-layers-${{ inputs.ref || github.sha }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/layers/layers.json
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@v1

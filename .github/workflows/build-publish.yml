@@ -154,7 +154,26 @@ jobs:
             ffmsindex 2>&1 | grep -qi usage
             FFVship --list-gpu             >/dev/null
             [ "$(avet --version)" = "avet $AVET_VERSION" ]
+            if ldd /usr/local/bin/FFVship | grep -E "lib(av|sw|ffms|x26|postproc)" | grep -v _vship; then
+              echo "FFVship links a GPL library"; exit 1
+            fi
           '
+
+      - name: Download the layers of the tested image
+        uses: actions/download-artifact@v8
+        with:
+          name: avet-layers-${{ inputs.tag || github.sha }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tested
+
+      - name: The pushed image is the tested one
+        env:
+          REF: ${{ env.GITHUB_IMAGE }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker inspect --format '{{json .RootFS.Layers}}' "$REF" > "$RUNNER_TEMP/pushed.json"
+          if ! cmp -s "$RUNNER_TEMP/tested/layers.json" "$RUNNER_TEMP/pushed.json"; then
+            echo "::error::The pushed image has other layers than the tested one - refusing to tag it."
+            exit 1
+          fi
 
       - name: Export digest
         run: |

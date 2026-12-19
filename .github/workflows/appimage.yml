@@ -13,10 +13,10 @@ on:
         required: true
         type: string
   pull_request:
-    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**"]
+    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "Cargo.toml", "Cargo.lock"]
   push:
     branches: [main]
-    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**"]
+    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "Cargo.toml", "Cargo.lock"]
 
 env:
   SVT_AV1_VERSION: v4.3.1
@@ -210,13 +210,47 @@ jobs:
           sudo make install
           sudo ldconfig
 
+      - name: Build FFmpeg and FFMS2 for FFVship
+        # Vship's license forbids a use the GPL allows, so FFVship can't link the GPL FFmpeg above.
+        run: |
+          git clone --depth 1 --branch "$FFMPEG_VERSION" \
+            https://github.com/FFmpeg/FFmpeg.git /tmp/ffmpeg-vship
+          cd /tmp/ffmpeg-vship
+          ./configure \
+            --prefix=/opt/vship \
+            --build-suffix=_vship \
+            --enable-shared --disable-static \
+            --disable-programs --disable-doc \
+            --disable-avdevice --disable-avfilter --disable-network \
+            --disable-encoders --disable-muxers \
+            --enable-libdav1d
+          make -j"$(nproc)"
+          sudo make install
+          for lib in libavformat libavcodec libswscale libswresample libavutil; do
+            sudo ln -s "${lib}_vship.pc" "/opt/vship/lib/pkgconfig/${lib}.pc"
+          done
+          echo /opt/vship/lib | sudo tee /etc/ld.so.conf.d/vship.conf
+          sudo ldconfig
+          git clone --depth 1 --branch "$FFMS2_VERSION" \
+            https://github.com/FFMS/ffms2.git /tmp/ffms2-vship
+          cd /tmp/ffms2-vship
+          git apply "$GITHUB_WORKSPACE/packaging/ffms2-frame-hdr-metadata.patch"
+          mkdir -p src/config
+          autoreconf -fiv
+          PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig \
+            ./configure --prefix=/opt/vship --enable-shared=no --enable-static=yes
+          make -j"$(nproc)" src/core/libffms2.la
+          sudo make install-libLTLIBRARIES install-includeHEADERS install-pkgconfigDATA
+
       - name: Build Vship (FFVship, Vulkan backend)
+        env:
+          PKG_CONFIG_PATH: /opt/vship/lib/pkgconfig
         run: |
           git clone --depth 1 --branch "$VSHIP_VERSION" \
             https://codeberg.org/Line-fr/Vship.git /tmp/vship
           cd /tmp/vship
-          make buildVulkan
-          PKG_CONFIG_PATH=/usr/local/lib/pkgconfig make buildFFVSHIP
+          make build BACKEND=Vulkan CXX=clang++
+          make buildFFVSHIP LDFLAGS="$(pkg-config --static --libs ffms2)"
           sudo install -m755 FFVship /usr/local/bin/FFVship
           sudo install -m755 libvship.so /usr/local/lib/libvship.so
           sudo ldconfig
@@ -318,6 +352,10 @@ jobs:
             "$BIN/ffmsindex" 2>&1 | grep -qi usage
             [ "$("$BIN/avet" --version)" = "avet $APP_VERSION" ]
             [ -x "$BIN/FFVship" ]
+            if ldd "$BIN/FFVship" | grep -E "lib(av|sw|ffms|x26|postproc)" | grep -v _vship; then
+              echo "::error::FFVship links a GPL library"
+              exit 1
+            fi
             # The runner has no GPU.
             "$BIN/FFVship" --list-gpu >ffvship.log 2>&1 || true
             if grep -qiE "error while loading|symbol lookup error|cannot open shared object|error relocating|symbol not found" ffvship.log; then

@@ -156,19 +156,50 @@ RUN git clone --depth 1 --branch ${FFMS2_VERSION} \
     install -Dm644 -t /licenses/ffms2 COPYING && \
     rm -rf /ffms2
 
-FROM ffms2 AS vship
+# Vship's license forbids a use the GPL allows, so FFVship can't link the GPL FFmpeg above.
+FROM base AS vship
 
+ARG FFMPEG_VERSION
+ARG FFMS2_VERSION
 ARG VSHIP_VERSION
 
-RUN git clone --depth 1 --branch ${VSHIP_VERSION} \
+COPY packaging/ffms2-frame-hdr-metadata.patch /tmp/
+RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
+        https://github.com/FFmpeg/FFmpeg.git /ffmpeg && \
+    cd /ffmpeg && \
+    ./configure \
+        --prefix=/opt/vship \
+        --build-suffix=_vship \
+        --enable-shared --disable-static \
+        --disable-programs --disable-doc \
+        --disable-avdevice --disable-avfilter --disable-network \
+        --disable-encoders --disable-muxers \
+        --enable-libdav1d && \
+    make -j$(nproc) && \
+    make install && \
+    for lib in libavformat libavcodec libswscale libswresample libavutil; do \
+        ln -s ${lib}_vship.pc /opt/vship/lib/pkgconfig/${lib}.pc; \
+    done && \
+    git clone --depth 1 --branch ${FFMS2_VERSION} \
+        https://github.com/FFMS/ffms2.git /ffms2 && \
+    cd /ffms2 && \
+    git apply /tmp/ffms2-frame-hdr-metadata.patch && \
+    mkdir -p src/config && \
+    autoreconf -fiv && \
+    PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig ./configure --prefix=/opt/vship --enable-shared=no --enable-static=yes && \
+    make -j$(nproc) src/core/libffms2.la && \
+    make install-libLTLIBRARIES install-includeHEADERS install-pkgconfigDATA && \
+    git clone --depth 1 --branch ${VSHIP_VERSION} \
         https://codeberg.org/Line-fr/Vship.git /vship && \
     cd /vship && \
-    make buildVulkan && \
-    PKG_CONFIG_PATH=/usr/local/lib/pkgconfig make buildFFVSHIP && \
-    install -m755 FFVship /usr/local/bin/FFVship && \
-    install -m755 libvship.so /usr/local/lib/libvship.so && \
+    make build BACKEND=Vulkan CXX=clang++ && \
+    export PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig && \
+    make buildFFVSHIP LDFLAGS="$(pkg-config --static --libs ffms2)" && \
+    install -Dm755 FFVship /out/bin/FFVship && \
+    install -Dm755 libvship.so /out/lib/libvship.so && \
+    cp -a /opt/vship/lib/lib*_vship.so.* /out/lib/ && \
     install -Dm644 -t /licenses/vship LICENSE && \
-    rm -rf /vship
+    rm -rf /ffmpeg /ffms2 /vship
 
 FROM base AS vmaf
 
@@ -275,8 +306,8 @@ COPY --from=svt-av1-hdr       /usr/local/hdr/bin/SvtAv1EncApp       /usr/local/b
 COPY --from=svt-av1-essential /usr/local/essential/bin/SvtAv1EncApp /usr/local/bin/SvtAv1EncApp-essential
 COPY --from=ffms2             /usr/local/bin/ffmsindex              /usr/local/bin/ffmsindex
 COPY --from=builder           /avet                                 /usr/local/bin/avet
-COPY --from=vship             /usr/local/bin/FFVship                /usr/local/bin/FFVship
-COPY --from=vship             /usr/local/lib/libvship.so            /usr/local/lib/
+COPY --from=vship             /out/bin/FFVship                      /usr/local/bin/FFVship
+COPY --from=vship             /out/lib/                             /usr/local/lib/
 COPY --from=vmaf              /usr/local/bin/vmaf                   /usr/local/bin/vmaf
 RUN ldconfig && ln -s avet /usr/local/bin/status
 

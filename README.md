@@ -141,7 +141,7 @@ Copyright © Iven Schlösser. avet is free software, licensed under the [GNU Gen
 The Docker image bundles third-party software, each under its own license:
 
 - [SVT-AV1](https://github.com/AOMediaCodec/SVT-AV1), [SVT-AV1-HDR](https://github.com/juliobbv-p/svt-av1-hdr) and [SVT-AV1-Essential](https://github.com/nekotrix/SVT-AV1-Essential): BSD 3-Clause Clear License with the Alliance for Open Media Patent License 1.0
-- [FFmpeg](https://ffmpeg.org): GPL-2.0-or-later
+- [FFmpeg](https://ffmpeg.org): GPL-2.0-or-later, and LGPL-2.1-or-later in the build FFVship uses
 - [FFMS2](https://github.com/FFMS/ffms2): MIT as source, GPL as a binary built against FFmpeg
 - [av-scenechange](https://github.com/rust-av/av-scenechange): MIT, BSD-2-Clause and ISC
 - [Vship](https://codeberg.org/Line-fr/Vship): MIT NON-AI License
