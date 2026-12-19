@@ -174,7 +174,11 @@ pub fn exit_within(
 pub fn short_reason(reason: &str) -> String {
     let mut lines = reason.lines().map(str::trim).filter(|l| !l.is_empty());
     let step = lines.next().unwrap_or_default();
-    match lines.filter(|l| !aftermath(l)).next_back().map(without_address) {
+    match lines
+        .filter(|l| !aftermath(l))
+        .next_back()
+        .map(without_address)
+    {
         Some(cause) if step.ends_with(':') => format!("{step} {cause}"),
         Some(cause) => format!("{step}: {cause}"),
         None => step.to_owned(),
