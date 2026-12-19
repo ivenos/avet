@@ -39,11 +39,15 @@ fn need(files: &[&Path]) {
 }
 
 /// CHECK has to fail on no file at all and on a zero-byte one, where "none of this in there" is true of every property.
+#[track_caller]
 fn sweep(t: &T, check: impl Fn(&Path)) {
+    let line = std::panic::Location::caller().line();
     for broken in ["missing.mkv", "empty.mkv"] {
         let file = t.dir.join(broken);
         if t.caught(|| check(&file)).is_empty() {
-            t.fail(format!("selftest: {broken} went unnoticed"));
+            t.fail(format!(
+                "selftest: {broken} went unnoticed by the check on line {line}"
+            ));
         }
     }
 }
@@ -138,6 +142,7 @@ fn every_assertion_catches_a_broken_file(t: T) {
     remux("chapters3.mkv", "--chapter-sync 3");
     remux("nochapters.mkv", "--no-chapters");
     remux("flag.mkv", "--default-track-flag 1:no");
+    remux("title.mkv", "--track-name 1:Commentary");
     write(&w("font.ttf"), vec![0u8; 4096]);
     t.mkvmerge()
         .args("-q -o")
@@ -168,6 +173,7 @@ fn every_assertion_catches_a_broken_file(t: T) {
         &w("chapters3.mkv"),
         &w("nochapters.mkv"),
         &w("flag.mkv"),
+        &w("title.mkv"),
         &w("attachment.mkv"),
         &w("reflac.mkv"),
         &w("quieter.mkv"),
@@ -209,6 +215,9 @@ fn every_assertion_catches_a_broken_file(t: T) {
     expect_pass(&t, "same tracks", || t.assert_tracks_match(&src, &src, "a"));
     expect_fail(&t, "a lost default flag", || {
         t.assert_tracks_match(&w("flag.mkv"), &src, "a")
+    });
+    expect_fail(&t, "another track title", || {
+        t.assert_tracks_match(&w("title.mkv"), &src, "a")
     });
     expect_pass(&t, "same chapters", || t.assert_chapters_match(&src, &src));
     expect_fail(&t, "chapters 50 ms late", || {
@@ -355,12 +364,27 @@ fn every_assertion_catches_a_broken_file(t: T) {
         .args("--language 0:eng")
         .arg(w("garbled.srt"))
         .output();
-    need(&[&w("garbled_subs.mkv")]);
+    write(
+        &w("longer.srt"),
+        "1\n00:00:01,000 --> 00:00:02,600\nFirst line.\n\n2\n00:00:04,000 --> 00:00:06,042\nSecond line.\n\n",
+    );
+    t.mkvmerge()
+        .args("-q -o")
+        .arg(w("longer_subs.mkv"))
+        .arg("--no-subtitles")
+        .arg(&src)
+        .args("--language 0:eng")
+        .arg(w("longer.srt"))
+        .output();
+    need(&[&w("garbled_subs.mkv"), &w("longer_subs.mkv")]);
     let text_mp4 = t.fixture("subs_text.mp4");
     let bitmap = t.fixture("subs_bitmap.mkv");
-    let dvb = t.fixture("subs_dvb.ts");
+    let m2ts = t.fixture("subs_bitmap.m2ts");
     expect_fail(&t, "another text at the same time", || {
         t.assert_subtitle_events_match(&w("garbled_subs.mkv"), "s:0", &src, "s:0")
+    });
+    expect_fail(&t, "a subtitle shown 100 ms longer", || {
+        t.assert_subtitle_events_match(&w("longer_subs.mkv"), "s:0", &src, "s:0")
     });
     expect_fail(&t, "another text from the first picture on", || {
         t.assert_subtitle_events_match_from_picture(&w("garbled_subs.mkv"), "s:0", &src, "s:0")
@@ -374,8 +398,8 @@ fn every_assertion_catches_a_broken_file(t: T) {
     expect_pass(&t, "bitmap subtitles, no text to read", || {
         t.assert_subtitle_events_match(&bitmap, "s:0", &bitmap, "s:0")
     });
-    expect_pass(&t, "bitmap subtitles in a TS", || {
-        t.assert_subtitle_events_match(&dvb, "s:0", &dvb, "s:0")
+    expect_pass(&t, "bitmap subtitles in an M2TS", || {
+        t.assert_subtitle_events_match(&m2ts, "s:0", &m2ts, "s:0")
     });
     expect_pass(&t, "a chunk on a keyframe", || {
         t.assert_keyframes_at_chunks(&src, &w("one_chunk.json"))
@@ -417,6 +441,10 @@ fn every_assertion_catches_a_broken_file(t: T) {
         r#"[{"index":0,"start_frame":4,"end_frame":239}]"#,
     );
     write(
+        &w("backwards.json"),
+        r#"[{"index":0,"start_frame":0,"end_frame":99},{"index":1,"start_frame":100,"end_frame":50}]"#,
+    );
+    write(
         &w("short.json"),
         r#"[{"index":0,"start_frame":0,"end_frame":9},{"index":1,"start_frame":10,"end_frame":239}]"#,
     );
@@ -434,6 +462,9 @@ fn every_assertion_catches_a_broken_file(t: T) {
     });
     expect_fail(&t, "a list starting late", || {
         t.assert_scenes_cover(&w("late.json"))
+    });
+    expect_fail(&t, "a chunk ending before it starts", || {
+        t.assert_scenes_cover(&w("backwards.json"))
     });
     expect_fail(&t, "a missing scene list", || {
         t.assert_scenes_cover(&w("missing.json"))
@@ -651,6 +682,20 @@ fn every_assertion_catches_a_broken_file(t: T) {
     }
     expect_fail(&t, "another tone curve, the same AverageRGB", || {
         t.assert_hdr10plus_matches(&anchors, &dv)
+    });
+    let shifted = t.fixture("dv81_shifted.mkv");
+    need(&[&shifted]);
+    expect_pass(&t, "Dolby Vision as in the source", || {
+        t.assert_dovi_matches(&dv, &dv)
+    });
+    expect_fail(&t, "the same RPUs one frame early", || {
+        t.assert_dovi_matches(&shifted, &dv)
+    });
+    expect_fail(&t, "no Dolby Vision at all", || {
+        t.assert_dovi_matches(&src, &dv)
+    });
+    expect_fail(&t, "a reference without any", || {
+        t.assert_dovi_matches(&dv, &src)
     });
     expect_pass(&t, "the Dolby Vision record", || {
         t.assert_dovi_record(&dv, "8,1")
@@ -979,6 +1024,7 @@ fn every_assertion_catches_a_broken_file(t: T) {
         t.assert_frames_with_side_data(file, "SMPTE2094-40", 48)
     });
     sweep(&t, |file| t.assert_hdr10plus_matches(file, &dv));
+    sweep(&t, |file| t.assert_dovi_matches(file, &dv));
     sweep(&t, |file| t.assert_dovi_record(file, "8,1"));
     sweep(&t, |file| t.assert_hdr_static_match(file, &mastered));
 }

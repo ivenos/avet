@@ -208,14 +208,20 @@ fn a_frame_turned_or_mirrored_by_its_display_matrix_is_refused() {
     ] {
         assert_eq!(refusal(turned).as_deref(), Some(ROTATED), "{turned:?}");
     }
-    assert_eq!(
-        refusal([
+    for upright in [
+        [
             "65536           0           0",
             "0       65536           0",
-            last
-        ]),
-        None
-    );
+            last,
+        ],
+        [
+            "65536           0           0",
+            "0       65536           0",
+            "1048576           0  1073741824",
+        ],
+    ] {
+        assert_eq!(refusal(upright), None, "{upright:?}");
+    }
 }
 
 #[test]
@@ -477,7 +483,7 @@ fn probe_json(json: &str) -> Result<ProbeOutput> {
 }
 
 #[test]
-fn a_recording_that_decodes_nothing_in_its_first_packets_is_probed_again_by_time() {
+fn a_cut_that_decodes_nothing_in_its_first_packets_is_probed_again_by_time() {
     let mut asked = Vec::new();
     let info = detect_with(|interval| {
         asked.push(interval.to_string());

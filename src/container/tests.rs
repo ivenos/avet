@@ -136,3 +136,184 @@ fn a_sparse_file_with_a_gap_is_unfinished() {
     f.write_all(&[0x47; 4096]).unwrap();
     assert_eq!(unfinished(&path).unwrap(), Some(Unfinished::Gaps));
 }
+
+fn zeros_in(bytes: &[u8]) -> bool {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("video");
+    std::fs::write(&path, bytes).unwrap();
+    zeros_in_data(&path).unwrap()
+}
+
+fn zeroed_from(mut bytes: Vec<u8>, from: usize) -> Vec<u8> {
+    bytes[from..].fill(0);
+    bytes
+}
+
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    [id, &[0x01], &(body.len() as u64).to_be_bytes()[1..], body].concat()
+}
+
+fn mkv(segment: &[u8], after: usize) -> Vec<u8> {
+    [
+        &[0x1A, 0x45, 0xDF, 0xA3, 0x83, 0x42, 0x82, 0x88][..],
+        &element(&[0x18, 0x53, 0x80, 0x67], segment),
+        &vec![0; after],
+    ]
+    .concat()
+}
+
+fn clusters(count: usize) -> Vec<u8> {
+    let blocks = element(&[0xA3], &[7; 4096]).repeat(20);
+    element(&[0x1F, 0x43, 0xB6, 0x75], &blocks).repeat(count)
+}
+
+#[test]
+fn zeros_where_a_matroska_cluster_or_block_should_start_mark_a_cut_copy() {
+    let whole = mkv(&clusters(4), 0);
+    assert!(!zeros_in(&whole));
+    let len = whole.len();
+    assert!(zeros_in(&zeroed_from(whole.clone(), len / 2)));
+    assert!(zeros_in(&zeroed_from(whole, len - 70_000)));
+}
+
+#[test]
+fn zeros_in_matroska_padding_silence_or_after_the_segment_are_data() {
+    let void = [clusters(4), element(&[0xEC], &[0; 100_000])].concat();
+    assert!(!zeros_in(&mkv(&void, 0)));
+    assert!(!zeros_in(&mkv(&clusters(4), 100_000)));
+    let silence = element(
+        &[0xA3],
+        &[[0x81, 0, 0, 0x80].as_slice(), &[0; 100_000]].concat(),
+    );
+    let last = element(&[0x1F, 0x43, 0xB6, 0x75], &silence);
+    assert!(!zeros_in(&mkv(&[clusters(4), last].concat(), 0)));
+}
+
+fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat()
+}
+
+fn trak(handler: &[u8; 4], chunk: u32) -> Vec<u8> {
+    let hdlr = bx(b"hdlr", &[&[0; 8][..], handler, &[0; 12]].concat());
+    let stco = bx(
+        b"stco",
+        &[
+            &[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0][..],
+            &chunk.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    let minf = bx(b"minf", &bx(b"stbl", &stco));
+    bx(b"trak", &bx(b"mdia", &[hdlr, minf].concat()))
+}
+
+fn faststart() -> (Vec<u8>, usize) {
+    let ftyp = bx(b"ftyp", &[7; 16]);
+    let moov_len = bx(b"moov", &[trak(b"soun", 0), trak(b"vide", 0)].concat()).len();
+    let video = ftyp.len() + moov_len + 8 + 50_000;
+    let moov = bx(
+        b"moov",
+        &[
+            trak(b"soun", video as u32 + 9_000),
+            trak(b"vide", video as u32),
+        ]
+        .concat(),
+    );
+    let mdat = bx(
+        b"mdat",
+        &[vec![5; 50_000], vec![7; 4_000], vec![0; 100_000]].concat(),
+    );
+    ([ftyp, moov, mdat].concat(), video)
+}
+
+#[test]
+fn a_zeroed_box_header_or_last_video_chunk_marks_a_cut_mp4() {
+    let (whole, video) = faststart();
+    assert!(zeros_in(&zeroed_from(whole, video - 1_000)));
+
+    let moov_last = [
+        bx(b"ftyp", &[7; 16]),
+        bx(b"mdat", &[7; 150_000]),
+        bx(b"moov", &trak(b"vide", 40)),
+    ]
+    .concat();
+    assert!(!zeros_in(&moov_last));
+    assert!(zeros_in(&zeroed_from(moov_last, 70_000)));
+
+    let stbl = [
+        bx(b"stsz", &[7; 100_000]),
+        bx(b"stco", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 40]),
+    ]
+    .concat();
+    let trak = bx(b"trak", &bx(b"mdia", &bx(b"minf", &bx(b"stbl", &stbl))));
+    let big_moov = [
+        bx(b"ftyp", &[7; 16]),
+        bx(b"mdat", &[7; 1_000]),
+        bx(b"moov", &trak),
+    ]
+    .concat();
+    assert!(!zeros_in(&big_moov));
+    let len = big_moov.len();
+    assert!(zeros_in(&zeroed_from(big_moov, len - 66_000)));
+}
+
+#[test]
+fn zeros_in_mp4_padding_or_in_audio_after_the_last_video_chunk_are_data() {
+    let (whole, _) = faststart();
+    assert!(!zeros_in(&whole));
+    let padded = [
+        bx(b"ftyp", &[7; 16]),
+        bx(b"mdat", &[7; 50_000]),
+        bx(b"free", &[0; 100_000]),
+    ]
+    .concat();
+    assert!(!zeros_in(&padded));
+}
+
+fn chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    [id, &(body.len() as u32).to_le_bytes()[..], body].concat()
+}
+
+fn movi() -> Vec<u8> {
+    let movi = [b"movi".as_slice(), &chunk(b"00dc", &[7; 4_000]).repeat(40)].concat();
+    chunk(b"LIST", &movi)
+}
+
+fn avi(tail: &[u8]) -> Vec<u8> {
+    let body = [
+        b"AVI ".as_slice(),
+        &chunk(b"LIST", &[b"hdrl".as_slice(), &[7; 100]].concat()),
+        &movi(),
+        &chunk(b"idx1", &[7; 640]),
+        tail,
+    ]
+    .concat();
+    chunk(b"RIFF", &body)
+}
+
+#[test]
+fn zeros_where_avi_chunks_should_start_mark_a_cut_copy_and_junk_is_padding() {
+    let whole = avi(&[]);
+    assert!(!zeros_in(&whole));
+    let len = whole.len();
+    assert!(zeros_in(&zeroed_from(whole, len / 2)));
+    assert!(!zeros_in(&avi(&chunk(b"JUNK", &[0; 100_000]))));
+    let extended = [
+        avi(&[]),
+        chunk(b"RIFF", &[b"AVIX".as_slice(), &movi()].concat()),
+    ]
+    .concat();
+    assert!(!zeros_in(&extended));
+    let len = extended.len();
+    assert!(zeros_in(&zeroed_from(extended, len - 70_000)));
+}
+
+#[test]
+fn a_transport_stream_never_ends_in_zeros_and_an_unknown_format_is_taken() {
+    let packet = [&[0x47][..], &[7; 187]].concat();
+    let ts = packet.repeat(1_000);
+    assert!(zeros_in(&zeroed_from(ts, 100_000)));
+    let m2ts = [&[0, 0, 0, 0][..], &packet].concat().repeat(1_000);
+    assert!(zeros_in(&zeroed_from(m2ts, 100_000)));
+    assert!(!zeros_in(&zeroed_from(vec![7; 200_000], 100_000)));
+}

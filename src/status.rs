@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -489,7 +488,7 @@ pub fn finished(source_bytes: u64, output_bytes: u64, secs: u64) {
 }
 
 pub fn failed(reason: &str, retrying: bool) {
-    let reason = reason.lines().next().unwrap_or_default().to_owned();
+    let reason = crate::ext::short_reason(reason);
     state().finish(|name| Finished {
         name,
         failed: Some(reason),
@@ -716,7 +715,7 @@ pub fn show(output_dir: &Path) -> Result<()> {
         runs(&lock, file).then(|| read_snapshot(file)).flatten()
     };
     let running = match read() {
-        Some(first) if std::io::stdout().is_terminal() => crate::terminal::watch(first, read),
+        Some(first) if crate::color_terminal() => crate::terminal::watch(first, read),
         Some(first) => {
             let mut out = std::io::stdout().lock();
             for line in crate::view::render(&first, crate::view::MAX_WIDTH, usize::MAX, false) {
@@ -726,6 +725,20 @@ pub fn show(output_dir: &Path) -> Result<()> {
         }
         None => false,
     };
+    let held = || {
+        std::fs::File::open(&lock).is_ok_and(|file| {
+            matches!(
+                file.try_lock_shared(),
+                Err(std::fs::TryLockError::WouldBlock)
+            )
+        })
+    };
+    anyhow::ensure!(
+        running || !held(),
+        "avet runs for {}, but its state is not in {}: run avet status as the same user and with the same temp folder",
+        output_dir.display(),
+        snapshot_dir().display()
+    );
     anyhow::ensure!(running, "no avet is running for {}", output_dir.display());
     Ok(())
 }

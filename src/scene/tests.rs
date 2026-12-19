@@ -248,10 +248,31 @@ fn the_gpu_filter_crops_and_scales_like_the_cpu_filter() {
         ),
         "crop=3840:1606:0:276,scale_vulkan=w=1920:h=804,hwdownload,format=p010le"
     );
+}
+
+#[test]
+fn a_crop_without_scale_keeps_the_size_of_the_crop_on_the_gpu() {
+    let crop = Some(Crop {
+        w: 3840,
+        h: 1606,
+        x: 0,
+        y: 276,
+    });
+    let frames = GpuFrames { crop, ..main10() };
     assert_eq!(
-        build_gpu_vf(&GpuFrames { crop, ..frames }, Some(540)),
-        "crop=3840:1606:0:276,scale_vulkan,scale_vulkan=w=-2:h=min(ih\\,540),hwdownload,format=p010le"
+        build_gpu_vf(&frames, None),
+        "crop=3840:1606:0:276,scale_vulkan=w=3840:h=1606,hwdownload,format=p010le"
     );
+    assert_eq!(
+        build_gpu_vf(&frames, Some(540)),
+        "crop=3840:1606:0:276,scale_vulkan=w=3840:h=1606,scale_vulkan=w=-2:h=min(ih\\,540),hwdownload,format=p010le"
+    );
+}
+
+#[test]
+fn without_crop_and_scale_the_gpu_frames_are_only_downloaded() {
+    let frames = main10();
+    assert_eq!(build_gpu_vf(&frames, None), "hwdownload,format=p010le");
     assert_eq!(
         build_gpu_vf(
             &GpuFrames {
@@ -260,8 +281,39 @@ fn the_gpu_filter_crops_and_scales_like_the_cpu_filter() {
             },
             None
         ),
-        "scale_vulkan,hwdownload,format=nv12"
+        "hwdownload,format=nv12"
     );
+    assert_eq!(
+        build_gpu_vf(&frames, Some(540)),
+        "scale_vulkan=w=-2:h=min(ih\\,540),hwdownload,format=p010le"
+    );
+}
+
+fn y4m_from_sh(frames: usize, exit: u8) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c").arg(format!(
+        "echo '[hevc @ 0x1] Could not find ref with POC -42' >&2
+        printf 'YUV4MPEG2 W64 H64 F25:1 Ip A1:1 C420jpeg\\n'
+        for i in $(seq {frames}); do printf 'FRAME\\n'; head -c 6144 /dev/zero; done
+        exit {exit}"
+    ));
+    cmd
+}
+
+#[test]
+fn decoder_errors_with_a_clean_exit_keep_the_decoded_frames() {
+    let (results, errors) = run(&mut y4m_from_sh(30, 0), &Default::default(), "t").unwrap();
+    assert_eq!(results.frame_count, 30);
+    assert!(
+        errors.contains("Could not find ref with POC -42"),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_decode_that_stops_with_an_error_is_not_kept() {
+    let err = run(&mut y4m_from_sh(30, 1), &Default::default(), "t").unwrap_err();
+    assert!(format!("{err:#}").contains("Could not find ref"), "{err:#}");
 }
 
 #[test]

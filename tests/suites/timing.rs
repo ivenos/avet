@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use avet_tests::{Job, T, copy, number, read, write};
+use avet_tests::{Job, T, copy, read, write};
 use regex::Regex;
 use rstest::rstest;
 
@@ -65,34 +65,6 @@ fn last_frame_ms(t: &T, file: &Path) -> String {
 fn within_50_ms(span: &str, want: &str) -> bool {
     let ms = |text: &str| text.parse::<i64>().unwrap_or(0);
     (-50..=50).contains(&(ms(span) - ms(want)))
-}
-
-// two TS parts whose timestamps overlap by two frames decode in file order
-#[rstest]
-fn overlapping_ts(t: T) {
-    let source = t.fixture("ts_overlap.ts");
-    let job = t.job();
-    copy(&source, &job.source("test.ts"));
-    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 10\ncrf = 20\n");
-    t.avet(&job.input, &job.output).must_run(&job.result(), 240);
-    t.assert_log_contains("decoding it from the start");
-    t.assert_frames_match_with(&job.result(), &source, "null", 20.0);
-}
-
-// target quality measures such a source against a reference, as FFVship seeks on its own
-#[rstest]
-fn overlapping_ts_target_quality(t: T) {
-    let source = t.fixture("ts_overlap.ts");
-    let job = t.job();
-    copy(&source, &job.source("test.ts"));
-    job.write_profile(
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 10\ncrf = 15\n[target_quality]\njod = 8.0\nmin_crf = 10\nmax_crf = 20\nmax_probes = 2\nprobe_preset = 12\n",
-    );
-    t.avet(&job.input, &job.output)
-        .software_gpu()
-        .must_run(&job.result(), 600);
-    t.assert_log_contains("decoding it from the start");
-    t.assert_frames_match_with(&job.result(), &source, "null", 20.0);
 }
 
 // variable frame rate: every frame keeps its own timestamp
@@ -307,47 +279,6 @@ fn open_gop(t: T) {
     t.assert_log_contains("gap or an overlap");
 }
 
-// a recording joined mid-GOP: the picture starts where its first decodable frame plays, not at the first packet
-#[rstest]
-fn mid_gop(t: T) {
-    let job = t.job();
-    let full = t.dir.join("full.ts");
-    let source = t.dir.join("source.ts");
-    t.ff()
-        .args("-f lavfi -i")
-        .arg(r"testsrc2=size=320x180:rate=24,drawbox=w=iw:h=ih:color=white:t=fill:enable=eq(mod(n\,96)\,12)")
-        .args("-f lavfi -i")
-        .arg(r"aevalsrc=0.5*sin(2*PI*1000*t)*lt(mod(t-0.5\,4)\,0.05)*gte(t\,0.5):c=stereo:s=48000:d=12")
-        .args("-frames:v 288 -map 0:v -map 1:a -c:v libx264 -preset veryfast -crf 12 -g 48 -bf 3")
-        .args("-sc_threshold 0 -c:a mp2 -f mpegts")
-        .arg(&full)
-        .output();
-    let pos: usize = t
-        .ffprobe()
-        .args("-v error -select_streams v:0 -show_entries packet=pos -of csv=p=0")
-        .arg(&full)
-        .stdout()
-        .lines()
-        .nth(59)
-        .unwrap_or_default()
-        .replace(',', "")
-        .parse()
-        .expect("mid-GOP recording: no position of packet 60");
-    let recording =
-        std::fs::read(&full).unwrap_or_else(|error| panic!("read {}: {error}", full.display()));
-    write(
-        &job.source("test.ts"),
-        recording.get(pos / 188 * 188..).unwrap_or_default(),
-    );
-    copy(&job.source("test.ts"), &source);
-    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 35\n");
-    t.avet(&job.input, &job.output)
-        .scene_repair()
-        .must_run(&job.result(), 180);
-    t.assert_log_contains("do not decode on their own");
-    t.assert_av_sync(&job.result(), &source, 0);
-}
-
 // one repeated timestamp in a variable frame rate keeps every other frame's time
 #[rstest]
 fn repeated_timestamp(t: T) {
@@ -394,16 +325,19 @@ fn repeated_timestamp(t: T) {
 
 // one dropped frame in 23.976 fps keeps the source's frame rate in the track header
 #[rstest]
-fn dropped_frame_rate(t: T) {
+#[case::mkv("mkv")]
+#[case::mp4("mp4")]
+fn dropped_frame_rate(t: T, #[case] container: &str) {
     let job = t.job();
-    let source = t.dir.join("source.mkv");
+    let name = format!("test.{container}");
+    let source = t.dir.join(format!("source.{container}"));
     t.ff()
         .args("-f lavfi -i testsrc2=size=320x180:rate=24000/1001 -frames:v 240 -vf")
         .arg(r"select='not(eq(n\,230))'")
         .args("-fps_mode passthrough -c:v libx264 -preset ultrafast -qp 18 -pix_fmt yuv420p")
-        .arg(job.source("test.mkv"))
+        .arg(job.source(&name))
         .output();
-    copy(&job.source("test.mkv"), &source);
+    copy(&job.source(&name), &source);
     job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 40\n");
     t.avet(&job.input, &job.output).must_run(&job.result(), 180);
     t.assert_log_contains("variable frame rate");
@@ -514,38 +448,6 @@ fn cut_mpeg2(t: T) {
     t.assert_video_frames(&job.result(), shown.parse().unwrap_or(0));
     t.assert_av_sync(&job.result(), &cut_mkv, 0);
 
-    // a cut TS with a gap in its timestamps keeps its length
-    let job = t.job_in("210");
-    let first = t.dir.join("210/a.ts");
-    let second = t.dir.join("210/b.ts");
-    let gap_ts = t.dir.join("210/source.ts");
-    t.ff()
-        .args("-ss 2.2 -i")
-        .arg(&base)
-        .args("-t 3 -map 0:v:0 -map 0:a:0 -c copy")
-        .arg(&first)
-        .output();
-    t.ff()
-        .args("-ss 6 -i")
-        .arg(&base)
-        .args("-t 3 -map 0:v:0 -map 0:a:0 -c copy -output_ts_offset 5")
-        .arg(&second)
-        .output();
-    cat(&[&first, &second], &job.source("test.ts"));
-    copy(&job.source("test.ts"), &gap_ts);
-    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 35\n");
-    t.avet(&job.input, &job.output)
-        .scene_repair()
-        .must_run(&job.result(), 180);
-    t.assert_log_contains("do not fit the packets");
-    let span = last_frame_ms(&t, &job.result());
-    let want = last_frame_ms(&t, &gap_ts);
-    if !within_50_ms(&span, &want) {
-        t.fail(format!(
-            "cut TS with a gap: the video runs {span} ms, the source {want}"
-        ));
-    }
-
     // a job begun on the source's frame numbers does not resume on the Matroska copy's
     let job = t.job_in("212");
     copy(&cut_ts, &job.source("test.ts"));
@@ -634,32 +536,6 @@ fn late_mp4(t: T, #[case] mode: &str) {
     }
 }
 
-// two recordings joined with cat, the second restarting its timestamps
-#[rstest]
-fn joined_ts(t: T) {
-    const X: &str = "-c:v libx264 -preset veryfast -qp 16 -pix_fmt yuv420p -g 48 -bf 2 -muxdelay 0";
-    let job = t.job();
-    let first = t.dir.join("a.ts");
-    let second = t.dir.join("b.ts");
-    let source = t.dir.join("source.ts");
-    t.ff()
-        .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 240")
-        .args(X)
-        .arg(&first)
-        .output();
-    t.ff()
-        .args("-f lavfi -i testsrc2=size=320x180:rate=24,hue=h=120 -frames:v 240")
-        .args(X)
-        .arg(&second)
-        .output();
-    cat(&[&first, &second], &job.source("test.ts"));
-    copy(&job.source("test.ts"), &source);
-    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 30\n");
-    t.avet(&job.input, &job.output).must_run(&job.result(), 240);
-    t.assert_log_contains("do not fit the packets");
-    t.assert_frames_match_with(&job.result(), &source, "null", 20.0);
-}
-
 // Xvid with packed B-frames; the image's ffmpeg has no libxvid, so the clip is an asset:
 // -f lavfi -i testsrc=size=128x72:rate=24 -frames:v 72 -c:v libxvid -q:v 12 -g 24 -bf 1
 #[rstest]
@@ -674,67 +550,4 @@ fn packed_xvid(t: T) {
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
     t.assert_log_contains("decoding it from the start");
     t.assert_frames_match_with(&job.result(), &source, "null", 24.0);
-}
-
-// a TS that opens on leading B-frames is not decoded linearly, which would shift its pictures
-#[rstest]
-fn leading_b_frames(t: T) {
-    let job = t.job();
-    let open = t.dir.join("open.ts");
-    let first = t.dir.join("a.ts");
-    let second = t.dir.join("b.ts");
-    let source = t.dir.join("source.ts");
-    let shown = t.dir.join("shown.mkv");
-    let start = t.dir.join("start.mkv");
-    t.ff()
-        .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 300 -c:v libx264")
-        .args("-preset veryfast -qp 14 -pix_fmt yuv420p")
-        .args("-x264-params open-gop=1:keyint=48:min-keyint=48:scenecut=0:bframes=3:b-pyramid=0")
-        .args("-f mpegts -muxdelay 0")
-        .arg(&open)
-        .output();
-    t.ff()
-        .args("-ss 2.2 -i")
-        .arg(&open)
-        .args("-c copy -muxdelay 0 -f mpegts")
-        .arg(&first)
-        .output();
-    let last = t
-        .ffprobe()
-        .args("-v error -select_streams v:0 -show_entries packet=pts_time -of default=nw=1:nk=1")
-        .arg(&first)
-        .stdout()
-        .lines()
-        .map(number)
-        .max_by(f64::total_cmp)
-        .unwrap_or(0.0);
-    t.ff()
-        .args("-f lavfi -i testsrc2=size=320x180:rate=24,hue=h=90 -frames:v 120 -c:v libx264")
-        .args("-preset veryfast -qp 14 -pix_fmt yuv420p -g 48 -bf 2 -sc_threshold 0 -muxdelay 0")
-        .args("-output_ts_offset")
-        .arg(format!("{:.4}", last + 0.0005))
-        .arg(&second)
-        .output();
-    cat(&[&first, &second], &job.source("test.ts"));
-    copy(&job.source("test.ts"), &source);
-    job.write_profile(
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 10\ncrf = 12\n[scene_detection]\nextra_split = 48\n",
-    );
-    t.avet(&job.input, &job.output)
-        .scene_repair()
-        .must_run(&job.result(), 240);
-    t.assert_log_not_contains("decoding it from the start");
-    t.ff()
-        .arg("-i")
-        .arg(&source)
-        .args("-map 0:v:0 -fps_mode passthrough -frames:v 200 -c:v ffv1")
-        .arg(&shown)
-        .output();
-    t.ff()
-        .arg("-i")
-        .arg(job.result())
-        .args("-map 0:v:0 -frames:v 200 -c copy")
-        .arg(&start)
-        .output();
-    t.assert_frames_match_with(&start, &shown, "null", 30.0);
 }

@@ -52,8 +52,10 @@ pub struct AvetConfig {
     pub crop: bool,
     #[serde(default)]
     pub keyint: bool,
+    #[serde(default, deserialize_with = "some_whole")]
     #[cfg_attr(test, schemars(range(min = 64)))]
     pub scale: Option<u32>,
+    #[serde(default, deserialize_with = "some_whole")]
     #[cfg_attr(test, schemars(extend("enum" = [8, 10])))]
     pub bit_depth: Option<u8>,
     #[serde(default)]
@@ -179,7 +181,7 @@ fn encoder_params_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     let mut properties = serde_json::Map::new();
     properties.insert(
         "crf".into(),
-        serde_json::json!({ "type": ["number", "string"], "pattern": r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$" }),
+        serde_json::json!({ "type": ["number", "string"], "pattern": r"^[+-]?([0-9]{1,200}(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,2})?$" }),
     );
     for key in COLOR_KEYS {
         properties.insert(key.into(), code.clone());
@@ -320,20 +322,13 @@ pub fn language_matches(entry: &str, tag: &str) -> bool {
     !entry.is_empty() && (entry == tag || iso639_alias(&entry).is_some_and(|a| a == tag))
 }
 
-/// Empty whitelist or untagged track keeps everything; MP4 spells untagged `und`, and
-/// ffmpeg joins the languages of one MPEG-TS descriptor with commas (`ger,eng`).
+/// Empty whitelist or untagged track keeps everything; MP4 spells untagged `und`.
 pub fn language_selected(whitelist: &[String], tag: Option<&str>) -> bool {
-    let languages: Vec<&str> = tag
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("und"))
-        .collect();
+    let tag = tag.unwrap_or_default().trim();
     whitelist.is_empty()
-        || languages.is_empty()
-        || languages
-            .iter()
-            .any(|lang| whitelist.iter().any(|w| language_matches(w, lang)))
+        || tag.is_empty()
+        || tag.eq_ignore_ascii_case("und")
+        || whitelist.iter().any(|w| language_matches(w, tag))
 }
 
 /// True if the output codec is lossless (bitrate then irrelevant). ffmpeg's lossless
@@ -341,7 +336,7 @@ pub fn language_selected(whitelist: &[String], tag: Option<&str>) -> bool {
 pub fn output_is_lossless(codec: &str) -> bool {
     matches!(
         codec,
-        "flac" | "alac" | "wavpack" | "tta" | "truehd" | "mlp" | "s302m"
+        "flac" | "alac" | "wavpack" | "tta" | "truehd" | "mlp"
     ) || codec.starts_with("pcm_")
 }
 
@@ -410,12 +405,16 @@ pub enum SceneDetectionSpeedConfig {
 #[serde(default)]
 #[serde(deny_unknown_fields)]
 pub struct SceneDetectionConfig {
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(min = 1)))]
     pub min_scene_len: usize,
+    #[serde(deserialize_with = "whole")]
     pub extra_split_sec: u32,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(extend("anyOf" = [{"const": 0}, {"minimum": 24}])))]
     pub extra_split: u32,
     pub speed: SceneDetectionSpeedConfig,
+    #[serde(deserialize_with = "some_whole")]
     #[cfg_attr(test, schemars(range(min = 64)))]
     pub downscale_height: Option<u32>,
 }
@@ -486,16 +485,21 @@ pub struct TargetQualityConfig {
     #[serde(deserialize_with = "set_jod")]
     #[cfg_attr(test, schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 10)))]
     pub jod: f64,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(min = 1, max = 69)))]
     pub min_crf: u32,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(min = 2, max = 70)))]
     pub max_crf: u32,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(min = 2)))]
     pub min_probes: u32,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(min = 2)))]
     pub max_probes: u32,
     #[cfg_attr(test, schemars(range(min = 0)))]
     pub tolerance: f64,
+    #[serde(deserialize_with = "whole")]
     #[cfg_attr(test, schemars(range(max = 13)))]
     pub probe_preset: u32,
     #[cfg_attr(test, schemars(extend("exclusiveMinimum" = 0)))]
@@ -507,6 +511,39 @@ pub struct TargetQualityConfig {
 }
 
 const JOD_RANGE: &str = "above 0 and below 10";
+
+/// Editors with Taplo take `1080.0` where the schema asks for an integer, as JSON Schema counts it as one.
+fn whole<'de, D: serde::Deserializer<'de>, T: TryFrom<i64>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    use serde::de::{Error, Unexpected};
+    let value = toml::Value::deserialize(deserializer)?;
+    let integer = match &value {
+        toml::Value::Integer(i) => *i,
+        toml::Value::Float(f) if whole_float(*f) => *f as i64,
+        other => {
+            let unexpected = match other {
+                toml::Value::Float(f) => Unexpected::Float(*f),
+                toml::Value::String(s) => Unexpected::Str(s),
+                toml::Value::Boolean(b) => Unexpected::Bool(*b),
+                other => Unexpected::Other(other.type_str()),
+            };
+            return Err(Error::invalid_type(unexpected, &"an integer"));
+        }
+    };
+    T::try_from(integer)
+        .map_err(|_| Error::invalid_value(Unexpected::Signed(integer), &std::any::type_name::<T>()))
+}
+
+fn some_whole<'de, D: serde::Deserializer<'de>, T: TryFrom<i64>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    whole(deserializer).map(Some)
+}
+
+fn whole_float(f: f64) -> bool {
+    f.fract() == 0.0 && f.abs() <= (1u64 << 53) as f64
+}
 
 fn set_jod<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let jod = f64::deserialize(deserializer)?;
@@ -594,7 +631,8 @@ impl Config {
         }
         for key in COLOR_KEYS {
             if let Some(v) = self.encoder_params.get(key)
-                && (matches!(v, toml::Value::Boolean(_) | toml::Value::Float(_))
+                && (matches!(v, toml::Value::Boolean(_))
+                    || matches!(v, toml::Value::Float(f) if !whole_float(*f))
                     || toml_value_to_arg(v).parse::<u32>().is_err())
             {
                 bail!(
@@ -627,6 +665,16 @@ impl Config {
                 bail!(
                     "target_quality cannot be combined with encoder_params.{key}: the quality score reads \
                      the source by its own color description, so a retagged encode never matches it"
+                );
+            }
+            if self
+                .encoder_params
+                .get("film-grain-denoise")
+                .is_some_and(|v| toml_value_to_arg(v) != "0")
+            {
+                bail!(
+                    "target_quality cannot be combined with encoder_params.film-grain-denoise: the quality score \
+                     compares the denoised encode with the noisy source, so no chunk reaches jod"
                 );
             }
             if tq.jod.is_nan() {

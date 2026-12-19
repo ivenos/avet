@@ -470,7 +470,7 @@ fn queue_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
     boxed(Line::of([gray("next")]), Line::default(), body, width)
 }
 
-fn done_line(file: &Finished, inner: usize) -> Line {
+fn done_lines(file: &Finished, inner: usize) -> Vec<Line> {
     let name = plain(clean(&file.name));
     match &file.failed {
         Some(reason) => {
@@ -479,15 +479,18 @@ fn done_line(file: &Finished, inner: usize) -> Line {
             } else {
                 ("✗ ", RED, "failed")
             };
-            spread(
-                Line::of([fg(color, mark), name]),
-                Line::of([fg(color, word), gray(format!(": {}", clean(reason)))]).fit(inner / 2),
-                inner,
-            )
+            vec![
+                spread(
+                    Line::of([fg(color, mark), name]),
+                    Line::of([fg(color, word)]),
+                    inner,
+                ),
+                Line::of([plain("  "), gray(clean(reason))]),
+            ]
         }
         None => {
             let percent = file.output_bytes as f64 * 100.0 / file.source_bytes.max(1) as f64;
-            spread(
+            vec![spread(
                 Line::of([fg(GREEN, "✓ "), name]),
                 Line::of([
                     gray(format!(
@@ -499,7 +502,7 @@ fn done_line(file: &Finished, inner: usize) -> Line {
                     gray(format!("  {}", duration(file.secs))),
                 ]),
                 inner,
-            )
+            )]
         }
     }
 }
@@ -511,7 +514,7 @@ fn done_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
     let inner = width.saturating_sub(4);
     let body = s.done[s.done.len().saturating_sub(limit)..]
         .iter()
-        .map(|file| done_line(file, inner))
+        .flat_map(|file| done_lines(file, inner))
         .collect();
     boxed(Line::of([gray("done")]), Line::default(), body, width)
 }

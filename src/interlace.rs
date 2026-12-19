@@ -41,6 +41,9 @@ impl FieldOrder {
 
 const SAMPLED_PERCENTS: [u64; 3] = [20, 50, 80];
 
+/// ffprobe seeks an MPEG-TS to any packet, and DVB has up to 5 s between key frames (ETSI TS 101 154).
+pub const SAMPLE_WINDOW: &str = "%+5";
+
 /// A stream flagged interlaced whose frames idet finds combed. Cached in the job's temp dir.
 pub fn detect(
     source: &Path,
@@ -161,7 +164,7 @@ fn flagged_interlaced(source: &Path, duration_secs: f64, stem: &str) -> Result<b
         Some("tt" | "bb" | "tb" | "bt") => return Ok(true),
         Some("progressive") => {}
         _ => {
-            if frames_flagged(source, "%+#5").context("probe the frames' interlace flags")? {
+            if frames_flagged(source, SAMPLE_WINDOW).context("probe the frames' interlace flags")? {
                 return Ok(true);
             }
         }
@@ -184,7 +187,12 @@ fn flagged_interlaced(source: &Path, duration_secs: f64, stem: &str) -> Result<b
 /// ffprobe's `-read_intervals` takes absolute timestamps, unlike ffmpeg's `-ss`.
 fn sampled_intervals(start: f64, duration_secs: f64) -> String {
     SAMPLED_PERCENTS
-        .map(|pct| format!("{:.3}%+#5", start + duration_secs * pct as f64 / 100.0))
+        .map(|pct| {
+            format!(
+                "{:.3}{SAMPLE_WINDOW}",
+                start + duration_secs * pct as f64 / 100.0
+            )
+        })
         .join(",")
 }
 
@@ -204,6 +212,8 @@ fn frames_flagged(source: &Path, intervals: &str) -> Result<bool> {
         &[
             "-v",
             "error",
+            "-skip_frame",
+            "nokey",
             "-select_streams",
             "v:0",
             "-read_intervals",
@@ -221,6 +231,7 @@ fn frames_flagged(source: &Path, intervals: &str) -> Result<bool> {
 fn run_idet(source: &Path, seek_secs: u64) -> Result<Counts> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-nostdin", "-ss", &seek_secs.to_string()])
+        .args(crate::ext::WITHOUT_FILM_GRAIN)
         .arg("-i")
         .arg(source)
         .args([

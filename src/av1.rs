@@ -195,23 +195,44 @@ pub struct SequenceHeader {
     pub film_grain: bool,
 }
 
-/// The first sequence header of an IVF file.
-pub fn sequence_header(path: &Path) -> Result<SequenceHeader> {
-    let mut r =
-        BufReader::new(File::open(path).with_context(|| format!("open {}", path.display()))?);
-    read_ivf_header(&mut r, path)?;
-    while let Some((_, tu)) =
-        read_ivf_frame(&mut r).with_context(|| format!("read {}", path.display()))?
-    {
-        if let Some(obu) = parse_obus(&tu)?
-            .into_iter()
-            .find(|o| o.kind == OBU_SEQUENCE_HEADER)
-        {
-            return parse_sequence_header(obu.payload)
-                .with_context(|| format!("{} has a truncated sequence header", path.display()));
-        }
+/// The first sequence header of a source's video, from its codec configuration or its first packet.
+pub fn source_sequence_header(path: &Path) -> Result<Option<SequenceHeader>> {
+    let mut cmd = std::process::Command::new(crate::ext::external_bin("ffmpeg"));
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1"])
+        .args(["-bsf:v", "dump_extra=freq=all", "-f", "data", "pipe:1"]);
+    let out = crate::ext::output_with_timeout(&mut cmd, 300, "ffmpeg reading the first packet")?;
+    if !out.status.success() {
+        return Err(crate::ext::tool_error(
+            "ffmpeg reading the first packet",
+            out.status,
+            &String::from_utf8_lossy(&out.stderr),
+        ));
     }
-    bail!("{} has no sequence header", path.display())
+    Ok(first_sequence_header(&out.stdout))
+}
+
+/// Up to the first sequence header only: a packet's last OBU may leave out its size.
+fn first_sequence_header(data: &[u8]) -> Option<SequenceHeader> {
+    // av1C sets the bit an OBU header leaves clear, and has four bytes before its OBUs (AV1-ISOBMFF 2.3).
+    let mut pos = if data.first()? & 0x80 != 0 { 4 } else { 0 };
+    while pos < data.len() {
+        let header = data[pos];
+        if header & 0x02 == 0 {
+            return None;
+        }
+        let extension = usize::from(header & 0x04 != 0);
+        let (size, start) = read_leb128(data, pos + 1 + extension)?;
+        let end = start
+            .checked_add(usize::try_from(size).ok()?)
+            .filter(|&e| e <= data.len())?;
+        if (header >> 3) & 0x0f == OBU_SEQUENCE_HEADER {
+            return parse_sequence_header(&data[start..end]);
+        }
+        pos = end;
+    }
+    None
 }
 
 struct Bits<'a> {
@@ -337,6 +358,132 @@ fn parse_sequence_header(payload: &[u8]) -> Option<SequenceHeader> {
     Some(SequenceHeader {
         film_grain: b.flag()?,
     })
+}
+
+/// The film grain of one frame: AV1's film_grain_params() with every value loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmGrain {
+    pub seed: u16,
+    pub model: GrainModel,
+}
+
+/// Field for field as in libaom's grain table, the format of SVT-AV1's `--fgs-table`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrainModel {
+    pub ar_coeff_lag: u8,
+    pub ar_coeff_shift: u8,
+    pub grain_scale_shift: u8,
+    pub scaling_shift: u8,
+    pub chroma_scaling_from_luma: bool,
+    pub overlap: bool,
+    pub cb_mult: u8,
+    pub cb_luma_mult: u8,
+    pub cb_offset: u16,
+    pub cr_mult: u8,
+    pub cr_luma_mult: u8,
+    pub cr_offset: u16,
+    pub y_points: Vec<[u8; 2]>,
+    pub cb_points: Vec<[u8; 2]>,
+    pub cr_points: Vec<[u8; 2]>,
+    pub ar_coeffs_y: Vec<i8>,
+    pub ar_coeffs_cb: Vec<i8>,
+    pub ar_coeffs_cr: Vec<i8>,
+}
+
+// SVT-AV1 seeds each later frame of a table entry with the seed before it plus 3381, skipping 0.
+fn next_seed(seed: u16) -> u16 {
+    match seed.wrapping_add(3381) {
+        0 => 7391,
+        next => next,
+    }
+}
+
+/// Where frame `n` of an encoder run starts in an `--fgs-table`.
+fn table_time(n: u64, fps_num: u32, fps_den: u32) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    // SVT-AV1 looks frame n up at n * 10^7 * fps_den / fps_num; half a frame earlier takes its rounding.
+    let time = u128::from(2 * n - 1) * 10_000_000 * u128::from(fps_den) / (2 * u128::from(fps_num));
+    u64::try_from(time).unwrap_or(u64::MAX)
+}
+
+/// An SVT-AV1 `--fgs-table` that gives frame n of the encoder run `frames[n]`, or no grain.
+pub fn grain_table(frames: &[Option<FilmGrain>], fps_num: u32, fps_den: u32) -> String {
+    let mut table = String::from("filmgrn1\n");
+    let time = |n: usize| table_time(n as u64, fps_num, fps_den);
+    let mut written: Option<&GrainModel> = None;
+    let mut n = 0;
+    while n < frames.len() {
+        let Some(first) = &frames[n] else {
+            n += 1;
+            continue;
+        };
+        let mut end = n + 1;
+        let mut seed = first.seed;
+        while let Some(Some(next)) = frames.get(end) {
+            if next.model != first.model || next.seed != next_seed(seed) {
+                break;
+            }
+            seed = next.seed;
+            end += 1;
+        }
+        let update = written != Some(&first.model);
+        table += &format!(
+            "E {} {} 1 {} {}\n",
+            time(n),
+            time(end),
+            first.seed,
+            u8::from(update)
+        );
+        if update {
+            write_grain_model(&mut table, &first.model);
+            written = Some(&first.model);
+        }
+        n = end;
+    }
+    if written.is_none() {
+        table += &format!("E 0 {} 0 0 0\n", time(frames.len().max(1)));
+    }
+    table
+}
+
+fn write_grain_model(table: &mut String, m: &GrainModel) {
+    let points = |points: &[[u8; 2]]| {
+        points
+            .iter()
+            .fold(points.len().to_string(), |line, [x, y]| {
+                format!("{line} {x} {y}")
+            })
+    };
+    let coeffs = |coeffs: &[i8]| coeffs.iter().map(|c| format!(" {c}")).collect::<String>();
+    *table += &format!(
+        "\tp {} {} {} {} {} {} {} {} {} {} {} {}\n",
+        m.ar_coeff_lag,
+        m.ar_coeff_shift,
+        m.grain_scale_shift,
+        m.scaling_shift,
+        u8::from(m.chroma_scaling_from_luma),
+        u8::from(m.overlap),
+        m.cb_mult,
+        m.cb_luma_mult,
+        m.cb_offset,
+        m.cr_mult,
+        m.cr_luma_mult,
+        m.cr_offset,
+    );
+    *table += &format!(
+        "\tsY {}\n\tsCb {}\n\tsCr {}\n",
+        points(&m.y_points),
+        points(&m.cb_points),
+        points(&m.cr_points)
+    );
+    *table += &format!(
+        "\tcY{}\n\tcCb{}\n\tcCr{}\n",
+        coeffs(&m.ar_coeffs_y),
+        coeffs(&m.ar_coeffs_cb),
+        coeffs(&m.ar_coeffs_cr)
+    );
 }
 
 /// Complete frames in an IVF file, read from the frame headers alone.

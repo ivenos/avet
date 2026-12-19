@@ -229,7 +229,7 @@ fn copy(t: T, #[case] fixture: &str, #[case] entry: &str) {
     t.assert_stream_value(&out, "v:0", entry, &expected);
 }
 
-// a stream that turns interlaced after its start is found and deinterlaced
+// a stream that turns interlaced after its start, with key frames 2 s apart, is found and deinterlaced
 #[rstest]
 fn late_interlaced(t: T) {
     let i = t.dir.join("in");
@@ -246,7 +246,7 @@ fn late_interlaced(t: T) {
         .arg(format!(
             "nullsrc=size=320x180:rate=25,{pattern},format=yuv420p"
         ))
-        .args("-frames:v 150 -c:v libx264 -qp 8 -preset ultrafast -g 25 -muxdelay 0")
+        .args("-frames:v 150 -c:v libx264 -qp 8 -preset ultrafast -g 50 -muxdelay 0")
         .arg(&progressive)
         .ok()
     {
@@ -259,7 +259,7 @@ fn late_interlaced(t: T) {
             "nullsrc=size=320x180:rate=50,{pattern},format=yuv420p"
         ))
         .args("-frames:v 300 -vf tinterlace=mode=interleave_top,setfield=tff -c:v libx264 -qp 8")
-        .args("-preset ultrafast -flags +ildct+ilme -x264opts tff=1 -g 25 -muxdelay 0")
+        .args("-preset ultrafast -flags +ildct+ilme -x264opts tff=1 -g 50 -muxdelay 0")
         .args("-output_ts_offset 6.08")
         .arg(&interlaced)
         .ok()

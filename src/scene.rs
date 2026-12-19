@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use av_scenechange::{DetectionOptions, DetectionResults, SceneDetectionSpeed, av_decoders};
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -37,7 +37,7 @@ pub fn detect(
     let hdr = crate::hdr::detect(source_file)?;
     let on_cpu = || {
         let mut cmd = cpu_command(source_file, vf_filter, cfg.downscale_height);
-        run(&mut cmd, cfg, false, stem)
+        run(&mut cmd, cfg, stem)
     };
     let (results, decoder_errors) = match gpu
         .filter(|_| gpu_decodes(&hdr))
@@ -46,7 +46,7 @@ pub fn detect(
         Some((frames, device)) => {
             tracing::info!("[{stem}] scene detection decodes on {}", device.name);
             let mut cmd = gpu_command(source_file, &frames, &device, cfg.downscale_height);
-            match run(&mut cmd, cfg, true, stem) {
+            match run(&mut cmd, cfg, stem) {
                 Ok(results) => results,
                 Err(e) if crate::job::is_transient(&e) => return Err(e),
                 Err(e) => {
@@ -132,6 +132,7 @@ fn cpu_command(
     let vf = build_detection_vf(vf_filter, downscale_height);
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error"])
+        .args(crate::ext::WITHOUT_FILM_GRAIN)
         .arg("-i")
         .arg(source_file)
         .args(["-map", "0:v:0"]);
@@ -153,6 +154,7 @@ fn gpu_command(
         .args(["-init_hw_device", &format!("vulkan=vk:{}", device.index)])
         .args(["-hwaccel", "vulkan", "-hwaccel_device", "vk"])
         .args(["-hwaccel_output_format", "vulkan"])
+        .args(crate::ext::WITHOUT_FILM_GRAIN)
         .arg("-i")
         .arg(source_file)
         .args(["-map", "0:v:0"])
@@ -172,10 +174,11 @@ fn y4m_output(cmd: &mut Command) {
 fn build_gpu_vf(frames: &GpuFrames, downscale_height: Option<u32>) -> String {
     [
         frames.crop.map(|c| c.to_filter()),
-        Some(match frames.scale {
-            Some((w, h)) => format!("scale_vulkan=w={w}:h={h}"),
-            None => "scale_vulkan".to_string(),
-        }),
+        // scale_vulkan alters the picture even at the same size, and without a size it scales back to the uncropped frame.
+        frames
+            .scale
+            .or(frames.crop.map(|c| (c.w, c.h)))
+            .map(|(w, h)| format!("scale_vulkan=w={w}:h={h}")),
         downscale_height.map(|h| format!("scale_vulkan=w=-2:h=min(ih\\,{h})")),
         // hwdownload takes the first of a list of formats, so only the decoder's own may follow.
         Some(format!(
@@ -196,7 +199,6 @@ fn build_gpu_vf(frames: &GpuFrames, downscale_height: Option<u32>) -> String {
 fn run(
     cmd: &mut Command,
     cfg: &SceneDetectionConfig,
-    clean: bool,
     stem: &str,
 ) -> Result<(DetectionResults, String)> {
     cmd.stdin(Stdio::null())
@@ -276,9 +278,6 @@ fn run(
             status,
             &ffmpeg_stderr,
         ));
-    }
-    if clean && !ffmpeg_stderr.is_empty() {
-        bail!("ffmpeg: {}", crate::ext::tail(&ffmpeg_stderr, 5));
     }
     Ok((results, ffmpeg_stderr))
 }

@@ -38,11 +38,11 @@ fn only_a_verdict_detect_wrote_itself_is_taken_from_the_cache() {
 fn the_flags_are_read_where_idet_looks_counted_from_the_container_start() {
     assert_eq!(
         sampled_intervals(0.0, 100.0),
-        "20.000%+#5,50.000%+#5,80.000%+#5"
+        "20.000%+5,50.000%+5,80.000%+5"
     );
     assert_eq!(
         sampled_intervals(10.0, 18.0),
-        "13.600%+#5,19.000%+#5,24.400%+#5"
+        "13.600%+5,19.000%+5,24.400%+5"
     );
 }
 

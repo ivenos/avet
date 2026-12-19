@@ -3,6 +3,25 @@ use std::path::Path;
 use super::{HDR10, ff, remove, run};
 use crate::case::{Tools, write};
 
+const GRAIN_TABLE: &str = "filmgrn1
+E 0 8125000 1 1000 1
+\tp 1 7 0 8 0 1 128 192 256 120 200 250
+\tsY 4 0 120 64 160 160 200 255 140
+\tsCb 2 0 20 255 25
+\tsCr 2 0 15 255 20
+\tcY 10 -5 20 30
+\tcCb 3 2 -1 4 8
+\tcCr -2 1 3 5 6
+E 8125000 14791667 1 2000 1
+\tp 0 6 1 8 1 0 128 192 256 128 192 256
+\tsY 3 0 140 128 200 255 160
+\tsCb 0
+\tsCr 0
+\tcY
+\tcCb 5
+\tcCr -3
+";
+
 pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
     eprintln!("  sdr_noaudio.mkv");
     run(
@@ -149,6 +168,21 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 24 -pix_fmt yuv420p")
             .args("-c:v ffv1 sdr_ffv1.mkv"),
     )?;
+
+    // The table counts time in 100 ns: frames 0 to 19 get one grain model, 20 to 35 another, the rest none.
+    eprintln!("  av1_grain.mkv");
+    write(&dir.join("grain.tbl"), GRAIN_TABLE);
+    run(
+        "av1_grain.ivf",
+        avet.cmd("sh").arg("-c").arg(
+            "ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 48 -pix_fmt yuv420p -f yuv4mpegpipe - | SvtAv1EncApp --input - --preset 8 --crf 10 --fgs-table grain.tbl -b av1_grain.ivf",
+        ),
+    )?;
+    run(
+        "av1_grain.mkv",
+        ff(avet).args("-i av1_grain.ivf -c copy av1_grain.mkv"),
+    )?;
+    remove(dir, &["grain.tbl", "av1_grain.ivf"]);
 
     eprintln!("  hdr10.mkv");
     run(

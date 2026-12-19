@@ -164,6 +164,13 @@ fn clean(value: &mut Value) {
                     value => clean(value),
                 }
             }
+            if let Some(limit) = map
+                .get("format")
+                .and_then(Value::as_str)
+                .and_then(type_limit)
+            {
+                map.entry("maximum").or_insert(json!(limit));
+            }
             for key in ["description", "title", "format"] {
                 map.remove(key);
             }
@@ -193,6 +200,23 @@ fn clean(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+fn type_limit(format: &str) -> Option<u64> {
+    match format {
+        "uint8" => Some(u8::MAX.into()),
+        "uint16" => Some(u16::MAX.into()),
+        "uint32" => Some(u32::MAX.into()),
+        _ => None,
+    }
+}
+
+fn is_type_limit(bound: &Value) -> bool {
+    bound.as_u64().is_some_and(|b| {
+        ["uint8", "uint16", "uint32"]
+            .map(type_limit)
+            .contains(&Some(b))
+    })
 }
 
 fn is_table(prop: &Value) -> bool {
@@ -245,11 +269,21 @@ fn describe(table: &mut Value, path: &str, section: &Section) {
 }
 
 #[test]
-fn schema_is_written_to_schema_out() {
+fn the_schema_in_docs_is_current() {
     let schema = serde_json::to_string_pretty(&generate()).unwrap() + "\n";
     if let Some(path) = std::env::var_os("SCHEMA_OUT") {
         std::fs::write(path, schema).unwrap();
+        return;
     }
+    let docs = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/encode.schema.json"
+    ))
+    .unwrap_or_default();
+    assert!(
+        docs == schema,
+        "docs/encode.schema.json is out of date, `SCHEMA_OUT=docs/encode.schema.json cargo test schema` rewrites it"
+    );
 }
 
 #[test]
@@ -413,7 +447,8 @@ fn readme_values_name_the_schema_bounds() {
                 named.extend(
                     ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]
                         .iter()
-                        .filter_map(|b| prop.get(*b)),
+                        .filter_map(|b| prop.get(*b))
+                        .filter(|b| !is_type_limit(b)),
                 );
             }
             for value in named {
@@ -476,7 +511,10 @@ fn boundary_cases(prop: &Value) -> (Vec<Value>, Vec<Value>) {
                 outside.push(at);
                 inside.push(num(b - dir * step));
             } else {
-                inside.push(at);
+                let at_type_limit = key == "maximum" && is_type_limit(&json!(b as u64));
+                if !at_type_limit {
+                    inside.push(at);
+                }
                 outside.push(past);
             }
         }
@@ -559,7 +597,7 @@ fn fits(schema: &Value, value: &Value) -> bool {
         return schema != &Value::Bool(false);
     };
     let typed = |t: &Value| match t.as_str() {
-        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("integer") => value.as_f64().is_some_and(|v| v.fract() == 0.0),
         Some("number") => value.is_number(),
         Some("string") => value.is_string(),
         Some("boolean") => value.is_boolean(),
@@ -567,6 +605,8 @@ fn fits(schema: &Value, value: &Value) -> bool {
         Some("object") => value.is_object(),
         _ => false,
     };
+    let same =
+        |a: &Value| a == value || a.as_f64().zip(value.as_f64()).is_some_and(|(a, v)| a == v);
     let bound = |key: &str, holds: fn(f64, f64) -> bool| {
         schema
             .get(key)
@@ -611,8 +651,8 @@ fn fits(schema: &Value, value: &Value) -> bool {
     }) && schema
         .get("enum")
         .and_then(Value::as_array)
-        .is_none_or(|e| e.contains(value))
-        && schema.get("const").is_none_or(|c| c == value)
+        .is_none_or(|e| e.iter().any(same))
+        && schema.get("const").is_none_or(same)
         && schema
             .get("anyOf")
             .and_then(Value::as_array)
@@ -685,12 +725,26 @@ fn the_schema_takes_the_values_validate_takes() {
             json!({ "opus": { "bitrate": v } }),
         ));
     }
+    for (path, v) in [
+        (["avet", "scale"], json!(1080)),
+        (["avet", "scale"], json!(1080.0)),
+        (["avet", "scale"], json!(1080.5)),
+        (["avet", "scale"], json!(4_294_967_296_u64)),
+        (["avet", "bit_depth"], json!(10.0)),
+        (["scene_detection", "extra_split_sec"], json!(10.0)),
+        (["scene_detection", "extra_split_sec"], json!(-1.0)),
+        (["target_quality", "min_crf"], json!(10.0)),
+        (["target_quality", "probe_preset"], json!(4.0)),
+    ] {
+        cases.push((path.to_vec(), v));
+    }
     for v in [
         json!(30),
         json!(27.5),
         json!("30"),
         json!("-1"),
         json!("1e3"),
+        json!("1e400"),
         json!("thirty"),
         json!(""),
         json!("nan"),

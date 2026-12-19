@@ -251,3 +251,63 @@ fn full_width_chroma_and_what_is_not_yuv_are_read_off_the_format_itself() {
     }
     assert_eq!(pixel_layout_of("no-such-format"), None);
 }
+
+fn aom_params() -> AVFilmGrainAOMParams {
+    let mut p: AVFilmGrainAOMParams = unsafe { std::mem::zeroed() };
+    p.num_y_points = 2;
+    p.y_points[..3].copy_from_slice(&[[0, 40], [255, 60], [9, 9]]);
+    p.num_uv_points = [1, 0];
+    p.uv_points[0][..2].copy_from_slice(&[[128, 30], [9, 9]]);
+    p.uv_points[1][0] = [9, 9];
+    p.scaling_shift = 10;
+    p.ar_coeff_lag = 1;
+    p.ar_coeffs_y = [7; 24];
+    p.ar_coeffs_uv = [[-3; 25], [99; 25]];
+    p.ar_coeff_shift = 8;
+    p.grain_scale_shift = 1;
+    p.uv_mult = [-128, 42];
+    p.uv_mult_luma = [64, 42];
+    p.uv_offset = [-256, 42];
+    p.overlap_flag = 1;
+    p
+}
+
+#[test]
+fn ffms2_grain_reads_as_coded_with_only_the_values_the_bitstream_carries() {
+    let grain = aom_params().film_grain(0x1_2345);
+    assert_eq!(grain.seed, 0x2345);
+    assert_eq!(
+        grain.model,
+        GrainModel {
+            ar_coeff_lag: 1,
+            ar_coeff_shift: 8,
+            grain_scale_shift: 1,
+            scaling_shift: 10,
+            chroma_scaling_from_luma: false,
+            overlap: true,
+            cb_mult: 0,
+            cb_luma_mult: 192,
+            cb_offset: 0,
+            cr_mult: 0,
+            cr_luma_mult: 0,
+            cr_offset: 0,
+            y_points: vec![[0, 40], [255, 60]],
+            cb_points: vec![[128, 30]],
+            cr_points: vec![],
+            ar_coeffs_y: vec![7; 4],
+            ar_coeffs_cb: vec![-3; 5],
+            ar_coeffs_cr: vec![0; 5],
+        }
+    );
+}
+
+#[test]
+fn ffms2_grain_without_luma_points_has_one_chroma_coefficient_less() {
+    let mut p = aom_params();
+    p.num_y_points = 0;
+    p.chroma_scaling_from_luma = 1;
+    let model = p.film_grain(1).model;
+    assert_eq!(model.ar_coeffs_y, vec![0; 4]);
+    assert_eq!(model.ar_coeffs_cb, vec![-3, -3, -3, -3, 0]);
+    assert_eq!(model.ar_coeffs_cr, vec![99, 99, 99, 99, 0]);
+}

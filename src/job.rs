@@ -110,7 +110,14 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
 
     let stem = job.stem();
 
-    let stable = wait_for_stable(&job.source_file, stem)?;
+    let stable = match wait_for_stable(&job.source_file, stem) {
+        Err(e) if !is_transient(&e) => {
+            let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), stem);
+            let _ = temp.claim_source(&job.source_file, stem);
+            return Err(e);
+        }
+        stable => stable?,
+    };
     if ATTEMPTS.stopping() {
         tracing::info!("[{stem}] not starting, avet is stopping");
         return Ok(());
@@ -161,12 +168,7 @@ fn run_encode(
         tracing::info!("[{stem}] audio {line}");
     }
     audio::check_encoders(&job.source_file, &audio_plan)?;
-    let subtitles = crate::subtitle::plan(
-        &job.source_file,
-        &config.subtitles,
-        audio_plan.probe(),
-        stem,
-    )?;
+    let subtitles = crate::subtitle::plan(&job.source_file, &config.subtitles, stem)?;
 
     let mut video_file = if temp.remux_path.exists() {
         temp.remux_path.clone()
@@ -204,7 +206,7 @@ fn run_encode(
             "the video has {shown_fps:.2} frames per second on average, and avet takes up to 60 only: convert the source to 60 fps or less first"
         );
     }
-    let linear_decode = reads_linearly(&source_video, &source_timestamps, &transport_packets);
+    let linear_decode = reads_linearly(&source_video);
     if linear_decode {
         tracing::info!("[{stem}] FFMS2 cannot seek in this source: decoding it from the start");
     }
@@ -233,6 +235,13 @@ fn run_encode(
     let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
     drop(video_source);
+    let film_grain = carries_film_grain(&video_file, &hdr.codec_name, config, stem)?.then(|| {
+        encode::GrainTables {
+            source: video_file.clone(),
+            index: temp.index_path.clone(),
+            dir: temp.chunks_dir.clone(),
+        }
+    });
 
     let threads_per_worker = config
         .encoder_params
@@ -437,6 +446,7 @@ fn run_encode(
         dynamic_hdr,
         hdr10plus_frames,
         linear_decode,
+        film_grain,
     };
 
     let merged_args = encode::merged_encoder_args(config, &encode_opts);
@@ -563,7 +573,12 @@ fn run_encode(
         Some(ts) => {
             tracing::info!("[{stem}] variable frame rate: keeping the source timestamps");
             write_timestamps(&temp.timestamps_path, &ts, offset_ms)?;
-            Some((temp.timestamps_path.as_path(), (fps_num, fps_den)))
+            let header = header_rate(
+                &shown_timestamps,
+                source_video.r_frame_rate,
+                (fps_num, fps_den),
+            );
+            Some((temp.timestamps_path.as_path(), header))
         }
         None => None,
     };
@@ -980,7 +995,7 @@ fn tq_summary(cache: &CrfCache, scenes: &[SceneEntry]) -> Option<String> {
 }
 
 /// Frames FFMS2 counts before the first one ffmpeg decodes, such as the open-GOP leftovers at
-/// the start of a recording. The scene detector numbers its frames from after them.
+/// the start of a cut. The scene detector numbers its frames from after them.
 fn leading_frames(source: &Path, timestamps_ms: &[f64], gap: u64) -> Result<u64> {
     #[derive(serde::Deserialize)]
     struct Probe {
@@ -1036,8 +1051,6 @@ fn frames_before_first_shown(timestamps_ms: &[f64], first_ms: f64) -> u64 {
 #[derive(serde::Deserialize)]
 struct TsPacket {
     pts_time: Option<String>,
-    #[serde(default)]
-    flags: String,
 }
 
 impl TsPacket {
@@ -1060,7 +1073,7 @@ fn transport_stream_packets(source: &Path) -> Result<Vec<TsPacket>> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "packet=pts_time,flags",
+            "packet=pts_time",
             "-of",
             "json",
         ],
@@ -1079,23 +1092,7 @@ fn transport_stream_needs_copy(
 ) -> bool {
     let times: Vec<f64> = packets.iter().filter_map(TsPacket::pts).collect();
     let frame_ms = 1000.0 * fps_den as f64 / fps_num as f64;
-    stretched_transport_stream(ts, &times, frame_ms) || times_restart(&times, frame_ms)
-}
-
-/// FFMS_SEEK_LINEAR counts decoded frames, so one the decoder drops at the start shifts all later ones.
-fn opens_on_undecodable_frames(packets: &[TsPacket]) -> bool {
-    let Some(first) = packets.first() else {
-        return false;
-    };
-    let Some(first_pts) = first.pts() else {
-        return true;
-    };
-    !first.flags.starts_with('K')
-        || packets
-            .iter()
-            .skip(1)
-            .take(16)
-            .any(|p| p.pts().is_some_and(|t| t < first_pts))
+    stretched_transport_stream(ts, &times, frame_ms)
 }
 
 /// FFMS2 takes its time-jump threshold from an MPEG-TS's first two PTS, so a one-tick step makes every B-frame a jump.
@@ -1113,26 +1110,9 @@ fn stretched_transport_stream(ts: &[f64], packet_times_s: &[f64], frame_ms: f64)
     packet_span_ms > 0.0 && !spans_match(last - first, packet_span_ms, frame_ms)
 }
 
-/// H.264 and HEVC hold at most 16 frames for reordering.
-fn times_restart(packet_times_s: &[f64], frame_ms: f64) -> bool {
-    let reorder_s = 17.0 * frame_ms / 1000.0;
-    let mut latest = f64::MIN;
-    packet_times_s.iter().any(|&t| {
-        let back = t < latest - reorder_s;
-        latest = latest.max(t);
-        back
-    })
-}
-
-/// FFMS2 seeks by the index's key frames and times, which packed B-frames and repeated times make wrong.
-fn reads_linearly(source: &SourceVideo, timestamps_ms: &[f64], packets: &[TsPacket]) -> bool {
-    if source.codec == "mpeg4" && source.has_b_frames > 0 {
-        return true;
-    }
-    // Matroska stores milliseconds, so a copy makes times this close equal.
-    source.container == "mpegts"
-        && !opens_on_undecodable_frames(packets)
-        && timestamps_ms.windows(2).any(|w| (w[1] - w[0]).abs() < 1.0)
+/// FFMS2 seeks by the index's key frames and times, which packed B-frames make wrong.
+fn reads_linearly(source: &SourceVideo) -> bool {
+    source.codec == "mpeg4" && source.has_b_frames > 0
 }
 
 /// ffmpeg writes a reduced frame rate into the Y4M it hands the encoder.
@@ -1261,7 +1241,7 @@ fn finalize(
         audio_plan,
         &subtitles.extract,
     )?;
-    let languages = audio::Languages::probe(&job.source_file, audio_plan.probe())?;
+    let languages = audio::Languages::probe(&job.source_file)?;
 
     let final_output = job.output_dir(&ctx.output_dir).join(format!("{stem}.mkv"));
     // An empty file is a leftover, not a result; the scanner ignores it for the same reason.
@@ -1554,7 +1534,9 @@ fn matroska_copy(source: &Path, temp: &TempDir) -> Result<PathBuf> {
         "-i",
     ])
     .arg(source)
-    .args(["-map", "0:v:0", "-c", "copy", "-f", "matroska"])
+    // AVI and MPEG-TS have no default flag, which ffmpeg's Matroska muxer writes as "no".
+    .args(["-map", "0:v:0", "-c", "copy", "-disposition:v:0", "default"])
+    .args(["-f", "matroska"])
     .arg(&part);
     let out = crate::ext::output_with_timeout(
         &mut cmd,
@@ -1617,7 +1599,7 @@ fn realign_copied_video(
     // Can be negative: frames an MP4 edit list skips still play from the copied stream.
     let expected = first - source_start;
     let lead = (-expected).max(0.0);
-    // mkvmerge drops what comes before a recording's first key frame; of MPEG-2 it drops some frames and retimes the rest.
+    // mkvmerge drops what comes before a cut source's first key frame; of MPEG-2 it drops some frames and retimes the rest.
     let (expected, actual) = match (first_key_frame(source)?, first_key_frame(&temp.mux_path)?) {
         (Some((key, false)), Some((muxed_key, _))) => (key - source_start, muxed_key),
         _ => (expected, actual),
@@ -2000,7 +1982,7 @@ fn measure_finished(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         w.stem,
         scene.padded_index()
     );
-    let reference = target_quality::Reference::for_finished(&ctx, scene)?;
+    let reference = target_quality::Reference::write(&ctx, scene)?;
     record_measured(
         w,
         &ctx,
@@ -2280,7 +2262,13 @@ pub fn handle_failure(
     }
     // Still loud - a typo in encode.toml has to be seen - but not a verdict on the file.
     if retried {
-        for path in [&temp.mux_path, &temp.tracks_path, &temp.video_path] {
+        for path in [
+            &temp.mux_path,
+            &temp.tracks_path,
+            &temp.video_path,
+            &temp.path.join("realigned.mkv"),
+            &temp.remux_path.with_extension("mkv.part"),
+        ] {
             let _ = std::fs::remove_file(path);
         }
         let wait = if shutting_down {
@@ -2368,12 +2356,7 @@ fn run_copy(
         tracing::info!("[{stem}] audio {line}");
     }
     audio::check_encoders(&job.source_file, &audio_plan)?;
-    let subtitles = crate::subtitle::plan(
-        &job.source_file,
-        &config.subtitles,
-        audio_plan.probe(),
-        stem,
-    )?;
+    let subtitles = crate::subtitle::plan(&job.source_file, &config.subtitles, stem)?;
 
     tracing::debug!("[{stem}] copy video, processing audio");
     let source_video = probe_source_video(&job.source_file)?;
@@ -2511,20 +2494,18 @@ fn compute_output_params(
         .and_then(|th| fit_scale(eff_w, eff_h, sar, th))
         .inspect(|(tw, th)| tracing::info!("[{stem}] auto-scale: {eff_w}x{eff_h} to {tw}x{th}"));
 
-    let scene_vf = build_scene_vf((src_w, src_h), src_crop, deinterlace, scale_target);
+    let scene_vf = build_scene_vf(src_crop, deinterlace, scale_target);
 
     (scale_target, src_crop, scene_vf)
 }
 
 /// ffmpeg -vf filter for scene detection, in the order the encode pipe applies them.
 fn build_scene_vf(
-    (src_w, src_h): (u32, u32),
     crop: Option<Crop>,
     deinterlace: Option<crate::interlace::FieldOrder>,
     scale_target: Option<(u32, u32)>,
 ) -> Option<String> {
     let filters: Vec<String> = [
-        crop.map(|_| crate::crop::frame_size(src_w, src_h)),
         crop.map(|c| c.to_filter()),
         deinterlace.map(|d| d.filter().to_string()),
         scale_target.map(|(w, h)| format!("scale={w}:{h}")),
@@ -2561,6 +2542,42 @@ fn fit_scale(w: u32, h: u32, sar: Option<(u32, u32)>, target: u32) -> Option<(u3
 
 fn round_down_even(v: u32) -> u32 {
     v & !1
+}
+
+/// AV1 film grain in the source, which FFMS2 leaves out and the encoder gets from a table.
+fn carries_film_grain(video_file: &Path, codec: &str, config: &Config, stem: &str) -> Result<bool> {
+    if codec != "av1" {
+        return Ok(false);
+    }
+    let Some(header) = crate::av1::source_sequence_header(video_file)? else {
+        tracing::warn!(
+            "[{stem}] no AV1 sequence header in the first packet, so the encoder takes any film grain of the source for noise"
+        );
+        return Ok(false);
+    };
+    if !header.film_grain {
+        return Ok(false);
+    }
+    if !ffms2::exports_film_grain() {
+        tracing::warn!(
+            "[{stem}] this FFMS2 applies the source's film grain, so the encoder takes it for noise"
+        );
+        return Ok(false);
+    }
+    let replaced: Vec<String> = encode::SOURCE_GRAIN_REPLACES
+        .iter()
+        .filter(|key| config.encoder_params.contains_key(**key))
+        .map(|key| format!("encoder_params.{key}"))
+        .collect();
+    tracing::info!(
+        "[{stem}] film grain: the source's own is carried over{}",
+        if replaced.is_empty() {
+            String::new()
+        } else {
+            format!(" in place of {}", replaced.join(" and "))
+        }
+    );
+    Ok(true)
 }
 
 /// The crf under target_quality only seeds the probe search, and avet adds `--lp` on a single CPU.
@@ -2615,6 +2632,7 @@ fn profile_fingerprint(
         dynamic_hdr,
         hdr10plus_frames,
         linear_decode,
+        film_grain,
     } = opts;
     let mut parts = vec![
         format!("{encoder:?}"),
@@ -2637,6 +2655,9 @@ fn profile_fingerprint(
     }
     if *linear_decode {
         parts.push("linear_decode".to_string());
+    }
+    if film_grain.is_some() {
+        parts.push("source_film_grain".to_string());
     }
     if dynamic_hdr.any() {
         parts.push(format!("{dynamic_hdr:?}"));
@@ -2817,6 +2838,14 @@ fn copied(path: &Path, state: FileState, stem: &str) -> Result<bool> {
     let stalled = since.elapsed().as_millis() >= u128::from(limit_ms);
     let unchanged_for = format_duration(limit_ms / 1000);
     match why {
+        crate::container::Unfinished::Zeros
+            if stalled && crate::container::zeros_in_data(path).unwrap_or(false) =>
+        {
+            bail!(
+                "{} ends in zeros where its data should be and hasn't changed for {unchanged_for}: finish the copy, or copy it again",
+                path.display()
+            )
+        }
         crate::container::Unfinished::Zeros if stalled => {
             tracing::info!(
                 "[{stem}] {} has ended in zeros for {unchanged_for} without changing - taken as finished",
@@ -2945,9 +2974,9 @@ fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
     Some(cum)
 }
 
-/// Frames per second over the time they play, when above ADR-0001's 60. A joined recording's step back in time doesn't play.
+/// Frames per second over the time they play, when above ADR-0001's 60.
 fn above_60_fps(ts: &[f64]) -> Option<f64> {
-    let playing_ms: f64 = ts.windows(2).map(|w| (w[1] - w[0]).max(0.0)).sum();
+    let playing_ms: f64 = ts.windows(2).map(|w| w[1] - w[0]).sum();
     let fps = ts.len().saturating_sub(1) as f64 * 1000.0 / playing_ms;
     (playing_ms > 0.0 && fps > 60.5).then_some(fps)
 }
@@ -3056,6 +3085,20 @@ fn film_rate(ts: &[f64], runs: &[(usize, usize)]) -> Option<(u32, u32)> {
     fits_rate(&even, num, den).then_some((num, den))
 }
 
+/// An MP4's avg_frame_rate is its frames over its duration, which a dropped frame lowers; Matroska rounds steps to whole ms.
+fn header_rate(ts: &[f64], steps_at: Option<(u32, u32)>, average: (u32, u32)) -> (u32, u32) {
+    steps_at
+        .filter(|&(num, den)| {
+            let frame_ms = 1000.0 * den as f64 / num as f64;
+            let fitting = ts
+                .windows(2)
+                .filter(|w| (w[1] - w[0] - frame_ms).abs() <= 1.0)
+                .count();
+            2 * fitting > ts.len().saturating_sub(1)
+        })
+        .unwrap_or(average)
+}
+
 /// mkvmerge rounds the default duration it takes from a timestamps file to whole milliseconds.
 fn set_default_duration(path: &Path, (num, den): (u32, u32)) -> Result<()> {
     let ns = (1_000_000_000 * u64::from(den) + u64::from(num) / 2) / u64::from(num);
@@ -3081,6 +3124,7 @@ fn write_timestamps(path: &Path, ts: &[f64], offset_ms: i64) -> Result<()> {
 struct SourceVideo {
     fps_num: u32,
     fps_den: u32,
+    r_frame_rate: Option<(u32, u32)>,
     /// First frame after the container start, which ffmpeg rebases the audio to.
     offset_ms: i64,
     /// mkvmerge reads a Matroska source's own tracks and chapters without that rebase.
@@ -3173,6 +3217,7 @@ impl SourceVideo {
         Ok(SourceVideo {
             fps_num,
             fps_den,
+            r_frame_rate: parse_fps(&stream.r_frame_rate).ok(),
             offset_ms: (video_start - container_start).max(0),
             matroska_start_ms: if matroska { container_start } else { 0 },
             chapter_start_ms: if matroska {

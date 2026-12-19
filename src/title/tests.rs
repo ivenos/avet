@@ -156,7 +156,6 @@ fn the_audio_format_comes_from_codec_and_profile() {
         ("aac", Some("LC"), "AAC"),
         ("aac", Some("HE-AAC"), "HE-AAC"),
         ("aac", Some("HE-AACv2"), "HE-AACv2"),
-        ("aac_latm", Some("LC"), "AAC"),
         ("flac", None, "FLAC"),
         ("opus", None, "Opus"),
         ("mp3", None, "MP3"),
@@ -181,7 +180,6 @@ fn the_subtitle_format_is_the_one_written() {
     for (codec, format) in [
         ("subrip", "SRT"),
         ("mov_text", "SRT"),
-        ("dvb_teletext", "SRT"),
         ("ass", "ASS"),
         ("ssa", "SSA"),
         ("hdmv_pgs_subtitle", "PGS"),
@@ -404,6 +402,49 @@ fn a_flagged_track_keeps_its_source_format_when_retitled_again() {
         "Dolby Digital 5.1 (Opus, Commentary)"
     );
     assert_eq!(opus("English Commentary (Opus)"), "Opus 5.1 (Commentary)");
+}
+
+#[test]
+fn a_codec_in_the_title_that_gives_the_track_s_own_format_and_layout_is_a_release_name() {
+    let track = |codec, title| Track {
+        kind: Kind::Audio,
+        codec,
+        profile: None,
+        layout: Some("5.1(side)"),
+        channels: Some(6),
+        title: Some(title),
+        disposition: Disposition::default(),
+    };
+    for (codec, title, retitled) in [
+        (
+            "ac3",
+            "English Dolby Digital 5.1 (AC3)",
+            "Dolby Digital 5.1",
+        ),
+        ("eac3", "Deutsch DD+ 5.1 (E-AC-3)", "Dolby Digital Plus 5.1"),
+        ("eac3", "DD+ (E-AC-3)", "Dolby Digital Plus 5.1"),
+        (
+            "eac3",
+            "Dolby Digital Plus 7.1 (E-AC-3 5.1)",
+            "Dolby Digital Plus 7.1 (E-AC-3 5.1)",
+        ),
+        (
+            "eac3",
+            "Dolby TrueHD Atmos 7.1 (E-AC-3 5.1)",
+            "Dolby TrueHD Atmos 7.1 (E-AC-3 5.1)",
+        ),
+        (
+            "ac3",
+            "Dolby Digital Plus 5.1 (AC3)",
+            "Dolby Digital Plus 5.1 (AC3)",
+        ),
+    ] {
+        assert_eq!(
+            retitle(DEFAULT_AUDIO, &track(codec, title)),
+            retitled,
+            "{title}"
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{HDR10, ff, join, load, remove, run};
+use super::{HDR10, ff, join, remove, run};
 use crate::case::{Tools, copy, read, write};
 
 const DOVI_JSON: &str = r#"{
@@ -8,7 +8,10 @@ const DOVI_JSON: &str = r#"{
   "level5": { "active_area_left_offset": 0, "active_area_right_offset": 0,
               "active_area_top_offset": 40, "active_area_bottom_offset": 40 },
   "level6": { "max_display_mastering_luminance": 1000, "min_display_mastering_luminance": 1,
-              "max_content_light_level": 1000, "max_frame_average_light_level": 400 }
+              "max_content_light_level": 1000, "max_frame_average_light_level": 400 },
+  "shots": [ { "start": 0, "duration": 1 }, { "start": 1, "duration": 2 }, { "start": 3, "duration": 3 },
+             { "start": 6, "duration": 4 }, { "start": 10, "duration": 6 }, { "start": 16, "duration": 8 },
+             { "start": 24, "duration": 11 }, { "start": 35, "duration": 13 } ]
 }
 "#;
 
@@ -115,6 +118,30 @@ pub fn dolby_vision(dir: &Path, tools: &Tools) -> Result<(), String> {
             .args("-q -o hdr10plus_anchors.mkv --default-duration 0:24fps hdr10plus_anchors.hevc"),
     )?;
 
+    eprintln!("  dv81_shifted.mkv");
+    write(
+        &dir.join("shift.json"),
+        "{ \"remove\": [\"0\"], \"duplicate\": [{ \"source\": 46, \"offset\": 47, \"length\": 1 }] }\n",
+    );
+    run(
+        "rpu81_shifted.bin",
+        tools
+            .cmd("dovi_tool")
+            .args("editor -i rpu81.bin -j shift.json -o rpu81_shifted.bin"),
+    )?;
+    run(
+        "dv81_shifted.hevc",
+        tools
+            .cmd("dovi_tool")
+            .args("inject-rpu -i dv_base.hevc --rpu-in rpu81_shifted.bin -o dv81_shifted.hevc"),
+    )?;
+    run(
+        "dv81_shifted.mkv",
+        tools
+            .cmd("mkvmerge")
+            .args("-q -o dv81_shifted.mkv --default-duration 0:24fps dv81_shifted.hevc"),
+    )?;
+
     eprintln!("  dv81_late_rpu.mkv");
     join(dir, &["dv_lead.hevc", "dv81.hevc"], "dv81_late.hevc")?;
     run(
@@ -202,8 +229,10 @@ pub fn dolby_vision(dir: &Path, tools: &Tools) -> Result<(), String> {
             "hdr10plus_anchors.hevc",
             "hdr10plus24.json",
             "duplicate.json",
+            "shift.json",
             "fel.bin",
             "rpu81.bin",
+            "rpu81_shifted.bin",
             "rpu84.bin",
             "rpu5.bin",
             "rpu7.bin",
@@ -213,6 +242,7 @@ pub fn dolby_vision(dir: &Path, tools: &Tools) -> Result<(), String> {
             "dv_el_rpu.hevc",
             "dv81.hevc",
             "dv81_hdr10plus.hevc",
+            "dv81_shifted.hevc",
             "dv84.hevc",
             "dv5.hevc",
             "dv7.hevc",
@@ -339,21 +369,5 @@ pub fn late(dir: &Path, tools: &Tools) -> Result<(), String> {
             "gop_plus.hevc",
         ],
     );
-    Ok(())
-}
-
-// Cut at a TS packet a fifth into the first 2 s GOP, as a recording starts.
-pub fn recording(dir: &Path, avet: &Tools) -> Result<(), String> {
-    eprintln!("  hdr10plus_recording.ts");
-    run(
-        "gop.ts",
-        ff(avet).args("-i hdr10plus_gop.mkv -c copy -f mpegts gop.ts"),
-    )?;
-    let gop = load(dir, "gop.ts")?;
-    write(
-        &dir.join("hdr10plus_recording.ts"),
-        &gop[gop.len() / 2 / 5 / 188 * 188..],
-    );
-    remove(dir, &["gop.ts"]);
     Ok(())
 }

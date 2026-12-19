@@ -317,7 +317,8 @@ fn stalled(t: T) {
 }
 
 // files that hold still while they look unfinished: an AVI ffmpeg wrote to a pipe is whole, a MOV that ends in PCM silence
-// is taken after the wait, an MKV cut short fails until it grows, and a sparse file with a gap keeps waiting
+// is taken after the wait, an MKV cut short fails until it grows and again when a new copy stalls, an MKV whose second half
+// is zeros fails, and a sparse file with a gap keeps waiting
 #[rstest]
 fn stalled_verdicts(t: T) {
     let job = setup(
@@ -346,6 +347,9 @@ fn stalled_verdicts(t: T) {
     write(&cut, &mkv[..mkv.len() / 2]);
     write(&gap, &mkv[..65536]);
     write_at(&gap, 4 * 65536, &mkv[4 * 65536..]);
+    let sized = job.input.join("p/sized.mkv");
+    write(&sized, &mkv[..mkv.len() / 2]);
+    append(&sized, &vec![0; mkv.len() - mkv.len() / 2]);
     let avet = avet_for(&t, &job).stalled_copy_ms("5000").start(1);
     if !avet.wait_for_log("[piped] done", 120) {
         t.fail("verdicts: the AVI from a pipe was not encoded");
@@ -369,7 +373,21 @@ fn stalled_verdicts(t: T) {
             marker.trim_end_matches('\n')
         ));
     }
-    append(&cut, &mkv[mkv.len() / 2..]);
+    if !avet.wait_for_log("[sized] job failed - the source stays", 120) {
+        t.fail("verdicts: the MKV whose second half is zeros did not fail");
+    }
+    let marker = read(&job.output.join(".avet_sized/.failed"));
+    if !marker.contains("ends in zeros where its data should be and hasn't changed for 5s") {
+        t.fail(format!(
+            "verdicts: the marker of the MKV whose second half is zeros holds '{}'",
+            marker.trim_end_matches('\n')
+        ));
+    }
+    write(&cut, &mkv[..mkv.len() * 3 / 5]);
+    if !avet.wait_for_log_count("[cut] job failed - the source stays", 2, 120) {
+        t.fail("verdicts: the MKV copied again and cut short again did not fail");
+    }
+    append(&cut, &mkv[mkv.len() * 3 / 5..]);
     if !avet.wait_for_log("[cut] done", 180) {
         t.fail("verdicts: the MKV was not encoded once whole");
     }
@@ -1060,4 +1078,27 @@ exec /usr/local/bin/ffmpeg "$@"
     }
     avet.kill();
     t.assert_file_exists(&job.input.join("p/test.mkv"));
+}
+
+// the work folder of a file deleted from its profile goes at the next start, the one of a file still there stays
+#[rstest]
+fn source_gone(t: T) {
+    let job = setup(&t, "source_gone", PROFILE);
+    copy(&t.fixture("audio_only.mkv"), &job.input.join("p/gone.mkv"));
+    copy(&t.fixture("audio_only.mkv"), &job.input.join("p/kept.mkv"));
+    let gone = job.output.join(".avet_gone");
+    let kept = job.output.join(".avet_kept");
+    let avet = avet_for(&t, &job).start(2);
+    if !avet.wait_for_file(&gone.join(".failed"), 120)
+        || !avet.wait_for_file(&kept.join(".failed"), 120)
+    {
+        t.fail("source gone: the two broken files did not fail");
+    }
+    avet.kill();
+    std::fs::remove_file(job.input.join("p/gone.mkv"))
+        .unwrap_or_else(|error| panic!("remove gone.mkv: {error}"));
+    avet_for(&t, &job).run_timed(60, "no jobs");
+    t.assert_dir_not_exists(&gone);
+    t.assert_dir_exists(&kept);
+    t.assert_log_contains("its source /input/p/gone.mkv is gone");
 }

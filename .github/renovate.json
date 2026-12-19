@@ -45,7 +45,7 @@
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "description": "Only a release runs these actions, so a broken bump shows up too late.",
+      "description": "Pull requests don't run these actions, so a broken bump shows up only after the merge.",
       "matchPackageNames": ["actions/attest", "peter-evans/dockerhub-description", "softprops/action-gh-release"],
       "groupName": "release actions",
       "automerge": false

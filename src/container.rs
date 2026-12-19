@@ -10,6 +10,10 @@ const FIRST_BOXES: [&[u8; 4]; 7] = [
     b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot",
 ];
 
+const PARENT_BOXES: [&[u8; 4]; 8] = [
+    b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"moof", b"traf",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unfinished {
     Gaps,
@@ -47,6 +51,25 @@ pub fn unfinished(path: &Path) -> std::io::Result<Option<Unfinished>> {
     Ok(declared
         .is_some_and(|end| end > len)
         .then_some(Unfinished::Short))
+}
+
+/// Whether the zeros a file ends in stand where its container keeps data, rather than in padding or past its end.
+pub fn zeros_in_data(path: &Path) -> std::io::Result<bool> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    let Some(at) = len.checked_sub(ZEROS as u64) else {
+        return Ok(false);
+    };
+    if let Some(cut) = crate::mkv::zero_header(&mut f, at, len)? {
+        return Ok(cut);
+    }
+    if let Some(cut) = box_zeros(&mut f, at, len)? {
+        return Ok(cut);
+    }
+    if let Some(cut) = riff_zeros(&mut f, at, len)? {
+        return Ok(cut);
+    }
+    transport_stream(&mut f)
 }
 
 /// A sparse file a writer fills out of order, as a torrent client does.
@@ -121,6 +144,151 @@ fn riff_end(f: &mut File, len: u64) -> std::io::Result<Option<u64>> {
         offset = end;
     }
     Ok(None)
+}
+
+/// For MP4 and QuickTime: a box header of zeros, or a last video chunk that starts with zeros in an mdat that runs into the tail.
+fn box_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
+    let mut pos = 0u64;
+    let mut moov = None;
+    let mut mdat_in_tail = false;
+    while pos < len {
+        let mut head = [0u8; 16];
+        f.seek(SeekFrom::Start(pos))?;
+        let n = f.read(&mut head)?;
+        if head[..n].iter().all(|&b| b == 0) {
+            return Ok((pos > 0).then_some(true));
+        }
+        if n < 8 {
+            break;
+        }
+        let kind: [u8; 4] = [head[4], head[5], head[6], head[7]];
+        if pos == 0 && !FIRST_BOXES.contains(&&kind) {
+            return Ok(None);
+        }
+        let (header, size) = match u32::from_be_bytes([head[0], head[1], head[2], head[3]]) {
+            0 => (8, len - pos),
+            1 if n == 16 => (
+                16,
+                u64::from_be_bytes(head[8..16].try_into().unwrap_or_default()),
+            ),
+            1 => break,
+            n => (8, u64::from(n)),
+        };
+        if size < header {
+            break;
+        }
+        let end = pos.saturating_add(size);
+        if &kind == b"moov" {
+            moov = Some((pos + header, end));
+        }
+        if PARENT_BOXES.contains(&&kind) && end > at {
+            pos += header;
+            continue;
+        }
+        mdat_in_tail |= &kind == b"mdat" && end > at;
+        pos = end;
+    }
+    if !mdat_in_tail {
+        return Ok(Some(false));
+    }
+    let Some((start, end)) = moov.filter(|&(start, end)| end <= len && end - start <= 64 << 20)
+    else {
+        return Ok(Some(false));
+    };
+    let mut body = vec![0u8; usize::try_from(end - start).unwrap_or_default()];
+    f.seek(SeekFrom::Start(start))?;
+    f.read_exact(&mut body)?;
+    let Some(chunk) = last_video_chunk(&body) else {
+        return Ok(Some(false));
+    };
+    if chunk.saturating_add(16) > len {
+        return Ok(Some(true));
+    }
+    let mut first = [0u8; 16];
+    f.seek(SeekFrom::Start(chunk))?;
+    f.read_exact(&mut first)?;
+    Ok(Some(first.iter().all(|&b| b == 0)))
+}
+
+fn child_boxes(buf: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut pos = 0usize;
+    std::iter::from_fn(move || {
+        let head = buf.get(pos..pos + 8)?;
+        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let body = buf.get(pos + 8..pos.checked_add(size)?)?;
+        let kind = &head[4..8];
+        pos += size.max(8);
+        Some((kind, body))
+    })
+}
+
+fn child<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
+    child_boxes(buf)
+        .find(|(k, _)| k == kind)
+        .map(|(_, body)| body)
+}
+
+/// The file offset of the last chunk in the first video track's chunk offset table.
+fn last_video_chunk(moov: &[u8]) -> Option<u64> {
+    child_boxes(moov)
+        .filter(|(kind, _)| kind == b"trak")
+        .filter_map(|(_, trak)| child(trak, b"mdia"))
+        .find(|mdia| child(mdia, b"hdlr").and_then(|h| h.get(8..12)) == Some(b"vide"))
+        .and_then(|mdia| child(child(mdia, b"minf")?, b"stbl"))
+        .and_then(|stbl| {
+            let (width, table) = match child(stbl, b"stco") {
+                Some(stco) => (4, stco),
+                None => (8, child(stbl, b"co64")?),
+            };
+            let count = u32::from_be_bytes(table.get(4..8)?.try_into().ok()?) as usize;
+            let last = table
+                .get(8 + count.checked_sub(1)? * width..)?
+                .get(..width)?;
+            Some(last.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)))
+        })
+}
+
+/// For AVI: a chunk header of zeros, walking into each RIFF and into the movi list that runs into the tail.
+fn riff_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
+    let mut pos = 0u64;
+    while pos < len {
+        let mut head = [0u8; 12];
+        f.seek(SeekFrom::Start(pos))?;
+        let n = f.read(&mut head)?;
+        if head[..n].iter().all(|&b| b == 0) {
+            return Ok((pos > 0).then_some(true));
+        }
+        if pos == 0 && (n < 12 || &head[0..4] != b"RIFF" || &head[8..12] != b"AVI ") {
+            return Ok(None);
+        }
+        if n < 8 {
+            break;
+        }
+        let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let end = (size != u32::MAX)
+            .then(|| pos.saturating_add(8 + u64::from(size) + u64::from(size & 1)));
+        let movi = n == 12 && &head[0..4] == b"LIST" && &head[8..12] == b"movi";
+        if &head[0..4] == b"RIFF" || movi && end.is_none_or(|end| end > at) {
+            pos += 12;
+            continue;
+        }
+        let Some(end) = end else {
+            break;
+        };
+        pos = end;
+    }
+    Ok(Some(false))
+}
+
+/// MPEG-TS and M2TS packets carry a sync byte, so they never end in a run of zeros.
+fn transport_stream(f: &mut File) -> std::io::Result<bool> {
+    let mut head = [0u8; 400];
+    f.seek(SeekFrom::Start(0))?;
+    let n = f.read(&mut head)?;
+    let synced = |offset: usize, stride: usize| {
+        n > offset + 2 * stride && (0..3).all(|i| head[offset + i * stride] == 0x47)
+    };
+    Ok(synced(0, 188) || synced(4, 192))
 }
 
 #[cfg(test)]

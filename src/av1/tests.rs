@@ -461,23 +461,166 @@ fn a_sequence_header_cut_short_reads_as_none() {
 }
 
 #[test]
-fn the_sequence_header_is_found_in_the_file() {
-    let dir = tempfile::TempDir::new().unwrap();
-    let path = dir.path().join("probe.ivf");
+fn the_sequence_header_is_found_in_a_first_packet_with_or_without_its_av1c() {
     let grain = unhex("020000051daff5895f2818");
-    let frame = obu(OBU_FRAME, &[0x10, 0xAA]);
-    let tu = [
+    let plain = unhex("020000051daff5895f2808");
+    let unsized_frame = [OBU_FRAME << 3, 0x10, 0xAA];
+    let packet = [
         obu(TD, &[]),
         obu(OBU_SEQUENCE_HEADER, &grain),
-        frame.clone(),
+        unsized_frame.to_vec(),
     ]
     .concat();
-    std::fs::write(&path, ivf(&[tu, [obu(TD, &[]), frame.clone()].concat()])).unwrap();
     assert_eq!(
-        sequence_header(&path).unwrap(),
-        SequenceHeader { film_grain: true }
+        first_sequence_header(&packet),
+        Some(SequenceHeader { film_grain: true })
     );
 
-    std::fs::write(&path, ivf(&[[obu(TD, &[]), frame].concat()])).unwrap();
-    assert!(sequence_header(&path).is_err());
+    let av1c = [
+        vec![0x81, 0x08, 0x0c, 0x00],
+        obu(OBU_SEQUENCE_HEADER, &plain),
+    ]
+    .concat();
+    assert_eq!(
+        first_sequence_header(&[av1c, packet].concat()),
+        Some(SequenceHeader { film_grain: false })
+    );
+
+    assert_eq!(
+        first_sequence_header(&[obu(TD, &[]), obu(OBU_FRAME, &[0x10])].concat()),
+        None
+    );
+    assert_eq!(first_sequence_header(&[]), None);
+}
+
+fn model(lag: u8, y_scaling: u8) -> GrainModel {
+    let n = 2 * usize::from(lag) * (usize::from(lag) + 1);
+    GrainModel {
+        ar_coeff_lag: lag,
+        ar_coeff_shift: 7,
+        grain_scale_shift: 0,
+        scaling_shift: 11,
+        chroma_scaling_from_luma: false,
+        overlap: true,
+        cb_mult: 128,
+        cb_luma_mult: 192,
+        cb_offset: 256,
+        cr_mult: 120,
+        cr_luma_mult: 200,
+        cr_offset: 300,
+        y_points: vec![[0, y_scaling], [255, y_scaling]],
+        cb_points: vec![[0, 20], [128, 30]],
+        cr_points: vec![[64, 40]],
+        ar_coeffs_y: (0..n).map(|i| i as i8 - 2).collect(),
+        ar_coeffs_cb: (0..=n).map(|i| -(i as i8)).collect(),
+        ar_coeffs_cr: vec![5; n + 1],
+    }
+}
+
+fn run(model: &GrainModel, seed: u16, frames: usize) -> Vec<Option<FilmGrain>> {
+    std::iter::successors(Some(seed), |&s| Some(next_seed(s)))
+        .take(frames)
+        .map(|seed| {
+            Some(FilmGrain {
+                seed,
+                model: model.clone(),
+            })
+        })
+        .collect()
+}
+
+fn entries(table: &str) -> Vec<&str> {
+    table.lines().filter(|l| l.starts_with("E ")).collect()
+}
+
+#[test]
+fn grain_table_writes_the_model_in_libaom_order() {
+    let table = grain_table(&run(&model(1, 50), 1000, 1), 25, 1);
+    assert_eq!(
+        table,
+        "filmgrn1\n\
+         E 0 200000 1 1000 1\n\
+         \tp 1 7 0 11 0 1 128 192 256 120 200 300\n\
+         \tsY 2 0 50 255 50\n\
+         \tsCb 2 0 20 128 30\n\
+         \tsCr 1 64 40\n\
+         \tcY -2 -1 0 1\n\
+         \tcCb 0 -1 -2 -3 -4\n\
+         \tcCr 5 5 5 5 5\n"
+    );
+}
+
+#[test]
+fn frames_whose_seeds_svt_av1_would_count_up_to_share_one_entry() {
+    let table = grain_table(&run(&model(0, 50), 65000, 5), 25, 1);
+    assert_eq!(entries(&table), ["E 0 1800000 1 65000 1"]);
+}
+
+#[test]
+fn next_seed_skips_zero_like_svt_av1() {
+    assert_eq!(next_seed(1000), 4381);
+    assert_eq!(next_seed(65000), 2845);
+    assert_eq!(next_seed(u16::MAX - 3380), 7391);
+}
+
+#[test]
+fn a_seed_out_of_step_starts_an_entry_that_reuses_the_model() {
+    let mut frames = run(&model(0, 50), 1000, 2);
+    frames.extend(run(&model(0, 50), 9, 2));
+    frames.extend(run(&model(0, 70), 9, 1));
+    let table = grain_table(&frames, 25, 1);
+    assert_eq!(
+        entries(&table),
+        [
+            "E 0 600000 1 1000 1",
+            "E 600000 1400000 1 9 0",
+            "E 1400000 1800000 1 9 1"
+        ]
+    );
+    assert_eq!(table.matches("\tp ").count(), 2);
+}
+
+#[test]
+fn frames_without_grain_fall_between_the_entries() {
+    let mut frames = run(&model(0, 50), 1000, 1);
+    frames.push(None);
+    frames.extend(run(&model(0, 50), next_seed(next_seed(1000)), 1));
+    let table = grain_table(&frames, 25, 1);
+    assert_eq!(
+        entries(&table),
+        ["E 0 200000 1 1000 1", "E 600000 1000000 1 7762 0"]
+    );
+}
+
+#[test]
+fn a_chunk_without_grain_gets_one_entry_that_applies_none() {
+    assert_eq!(
+        grain_table(&[None, None], 24000, 1001),
+        "filmgrn1\nE 0 625625 0 0 0\n"
+    );
+}
+
+#[test]
+fn every_frame_falls_inside_its_own_entry_at_the_time_svt_av1_looks_it_up() {
+    for (num, den) in [
+        (24000, 1001),
+        (25, 1),
+        (30000, 1001),
+        (60, 1),
+        (1000000, 31227),
+    ] {
+        for n in 0..100_000u64 {
+            // app_film_grain.c computes this in long double; an exact fraction stands in for it.
+            let looked_up = (
+                u128::from(n) * 10_000_000 * u128::from(den),
+                u128::from(num),
+            );
+            let at_least = |t: u64| u128::from(t) * looked_up.1 <= looked_up.0;
+            assert!(at_least(table_time(n, num, den)), "{num}/{den} frame {n}");
+            assert!(
+                !at_least(table_time(n + 1, num, den)),
+                "{num}/{den} frame {n}"
+            );
+        }
+    }
 }

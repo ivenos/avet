@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use avet_tests::number;
-use avet_tests::{Job, T, copy, mkdirs, read, sleep, write};
+use avet_tests::{Job, T, copy, mkdirs, read, size, sleep, write};
 use regex::Regex;
 use rstest::rstest;
 
@@ -87,6 +87,15 @@ fn search_with(
     job
 }
 
+fn lowest_jod(t: &T) -> String {
+    Regex::new("lowest JOD ([0-9.]*)")
+        .unwrap()
+        .captures_iter(&t.logs_raw())
+        .last()
+        .map(|found| found[1].to_string())
+        .unwrap_or_default()
+}
+
 fn left_behind(job: &Job, prefixes: &[&str]) -> bool {
     std::fs::read_dir(job.output.join(".avet_test")).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
@@ -121,32 +130,6 @@ fn measured(job: &Job, chunk: &str) -> bool {
         .iter()
         .zip(&lines)
         .any(|(inside, line)| *inside && line.contains("\"measured\""))
-}
-
-fn forget_measurement(job: &Job, chunk: &str) {
-    let file = job.state("tq.json");
-    if !file.is_file() {
-        return;
-    }
-    let text = read(&file);
-    let lines: Vec<&str> = text.lines().collect();
-    let last_field = Regex::new(r#"("jod": [^,]*),$"#).unwrap();
-    let mut edited = String::new();
-    for (inside, line) in chunk_lines(&lines, chunk).iter().zip(&lines) {
-        if *inside && line.contains("\"measured\"") {
-            continue;
-        }
-        if *inside {
-            edited.push_str(&last_field.replace(line, "$1"));
-        } else {
-            edited.push_str(line);
-        }
-        edited.push('\n');
-    }
-    if !text.ends_with('\n') {
-        edited.pop();
-    }
-    write(&file, edited);
 }
 
 // No GPU: target_quality fails with a clear error, no output, no crash
@@ -355,13 +338,7 @@ fn film_grain(t: T) {
     t.assert_log_contains("chunk 00001 target crf");
     t.assert_log_not_contains("floor unreachable");
     t.assert_log_not_contains("two different pictures");
-    let logs = t.logs_raw();
-    let jod = Regex::new("lowest JOD ([0-9.]*)")
-        .unwrap()
-        .captures_iter(&logs)
-        .last()
-        .map(|found| found[1].to_string())
-        .unwrap_or_default();
+    let jod = lowest_jod(&t);
     if number(&jod) < 9.5 {
         t.fail(format!("film_grain: the finished chunk scored JOD '{jod}'"));
     }
@@ -380,8 +357,27 @@ fn film_grain(t: T) {
     if with == without {
         t.fail("film_grain: the output plays without film grain");
     }
-    if left_behind(&job, &["grainless_"]) {
-        t.fail("film_grain: grain-free copies were left behind");
+}
+
+// an AV1 source with film grain synthesis meets its target far below its own size
+#[rstest]
+fn source_film_grain(t: T) {
+    let source = t.fixture("av1_grain.mkv");
+    let job = search(&t, "source_film_grain", &source, "", "");
+    t.assert_log_contains("chunk 00001 target crf");
+    t.assert_log_not_contains("floor unreachable");
+    let jod = lowest_jod(&t);
+    if number(&jod) < 9.0 {
+        t.fail(format!(
+            "source_film_grain: the finished chunk scored JOD '{jod}'"
+        ));
+    }
+    if size(&job.result()) * 2 > size(&source) {
+        t.fail(format!(
+            "source_film_grain: the output has {} bytes, the source {}",
+            size(&job.result()),
+            size(&source)
+        ));
     }
 }
 
@@ -430,57 +426,6 @@ fn near_end(t: T) {
     t.assert_frames_match_with(&job.result(), &source, "null", 20.0);
     if left_behind(&job, &PROBE_AND_REFERENCE_FILES) {
         t.fail("near the end: probe files were left behind");
-    }
-}
-
-// a chunk whose frames grow past the source's first size is held against a reference, which FFVship can read
-#[rstest]
-fn size_change(t: T) {
-    let x264 = "-c:v libx264 -preset veryfast -crf 14 -bf 3 -pix_fmt yuv420p -x264-params scenecut=0:keyint=100:repeat-headers=1 -f mpegts";
-    let first = t.dir.join("grow_a.ts");
-    let second = t.dir.join("grow_b.ts");
-    lavfi(
-        &t,
-        "testsrc2=size=320x180:rate=24",
-        &format!("-frames:v 48 {x264} -output_ts_offset 0"),
-        &first,
-    );
-    lavfi(
-        &t,
-        "testsrc2=size=640x360:rate=24",
-        &format!("-frames:v 122 {x264} -output_ts_offset 2.5"),
-        &second,
-    );
-    let job = t.job();
-    let mut joined = std::fs::read(&first).expect("grow_a.ts");
-    joined.extend(std::fs::read(&second).expect("grow_b.ts"));
-    write(&job.input.join("p/test.ts"), joined);
-    write(
-        &job.input.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\n[avet]\nkeep_temp = true\n[scene_detection]\nextra_split = 48\n[target_quality]\njod = 9.0\nmin_crf = 10\nmax_probes = 2\n",
-    );
-    t.avet(&job.input, &job.output)
-        .software_gpu()
-        .must_run(&job.result(), 900);
-    t.assert_log_contains("chunk 00002 has frames of another size");
-    t.assert_video_frames(&job.result(), 170);
-    t.assert_file_not_exists(&job.state(".failed"));
-
-    // and so is that chunk when it was finished but not yet measured as avet stopped
-    forget_measurement(&job, "00002");
-    let _ = std::fs::remove_file(job.result());
-    let _ = std::fs::rename(
-        job.input.join("processed/test.ts"),
-        job.input.join("p/test.ts"),
-    );
-    t.avet(&job.input, &job.output)
-        .software_gpu()
-        .must_run(&job.result(), 600);
-    t.assert_log_contains("chunk 00002 already done, measuring it");
-    t.assert_log_contains("chunk 00002 has frames of another size");
-    t.assert_log_not_contains("could not measure");
-    if !measured(&job, "00002") {
-        t.fail("size change resumed: chunk 2 is still not measured");
     }
 }
 

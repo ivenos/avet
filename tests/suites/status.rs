@@ -156,6 +156,32 @@ fn status(t: T) {
             elsewhere.text()
         ));
     }
+    let other_temp = docker()
+        .args("exec -e TMPDIR=/tmp/other")
+        .arg(avet.container())
+        .arg("status")
+        .merged();
+    if other_temp.code == 0
+        || !other_temp
+            .text()
+            .contains("its state is not in /tmp/other/avet-")
+    {
+        t.fail(format!(
+            "status: with another temp folder beside a running avet the answer is: {}",
+            other_temp.text()
+        ));
+    }
+    let dumb = docker()
+        .args("exec -t -e TERM=dumb")
+        .arg(avet.container())
+        .args("timeout 10 status")
+        .merged();
+    if dumb.code != 0 || dumb.text().contains('\x1b') || !dumb.text().contains("▶▶ avet") {
+        t.fail(format!(
+            "status: in a terminal with TERM=dumb the answer is: {:?}",
+            dumb.text()
+        ));
+    }
     avet.kill();
 
     let alone = docker()

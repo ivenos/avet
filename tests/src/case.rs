@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -230,11 +230,49 @@ pub fn copy(from: &Path, to: &Path) {
 /// The label of every container the tests start.
 pub const LABEL: &str = "avet-test";
 
+/// The ID TEST_IMAGE had when the nextest run started.
 pub fn image() -> String {
-    std::env::var("TEST_IMAGE")
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let tag = std::env::var("TEST_IMAGE")
+            .ok()
+            .filter(|image| !image.is_empty())
+            .unwrap_or_else(|| "avet:test".to_string());
+        pinned(&tag).unwrap_or(tag)
+    })
+    .clone()
+}
+
+fn pinned(tag: &str) -> Option<String> {
+    let run = std::env::var("NEXTEST_RUN_ID")
         .ok()
-        .filter(|image| !image.is_empty())
-        .unwrap_or_else(|| "avet:test".to_string())
+        .filter(|run| !run.is_empty())?;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-image");
+    mkdirs(path.parent()?);
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
+    file.lock().ok()?;
+    let mut held = String::new();
+    file.read_to_string(&mut held).ok()?;
+    if let Some((of, id)) = held.split_once('\n')
+        && of == run
+    {
+        return Some(id.to_string());
+    }
+    let inspect = docker().args("image inspect -f {{.Id}}").arg(tag).output();
+    if !inspect.ok {
+        return None;
+    }
+    let id = inspect.text();
+    file.set_len(0).ok()?;
+    file.seek(std::io::SeekFrom::Start(0)).ok()?;
+    write!(file, "{run}\n{id}").ok()?;
+    Some(id)
 }
 
 /// The owner of PATH as `uid:gid`, for `docker run --user`.
@@ -839,8 +877,9 @@ impl<'a> Avet<'a> {
         let stem = name.strip_suffix(".mkv").unwrap_or(&name);
         // avet logs a line break in a name escaped, so only the last line of the name reads the same in the log.
         let tail = stem.lines().last().unwrap_or_default();
+        let open = if stem.contains('\n') { "" } else { "[" };
         // Nothing retries with this poll interval, so a failed job is the end of the run.
-        let failed_line = format!("{tail}] job failed");
+        let failed_line = format!("{open}{tail}] job failed");
         for tick in 0..timeout_s * 5 {
             if nonempty(expected) {
                 break;
@@ -854,7 +893,7 @@ impl<'a> Avet<'a> {
         }
         // The file appears at mux time, and the source moves to processed/ several lines later.
         if nonempty(expected) {
-            let done_line = format!("{tail}] done");
+            let done_line = format!("{open}{tail}] done");
             let done = (0..150).any(|_| {
                 let done = strip_colors(&container.log()).contains(&done_line);
                 if !done {
@@ -949,6 +988,12 @@ impl Daemon<'_> {
     pub fn wait_for_log(&self, text: &str, timeout_s: u64) -> bool {
         self.wait(timeout_s, || {
             strip_colors(&self.container.log()).contains(text)
+        })
+    }
+
+    pub fn wait_for_log_count(&self, text: &str, count: usize, timeout_s: u64) -> bool {
+        self.wait(timeout_s, || {
+            strip_colors(&self.container.log()).matches(text).count() >= count
         })
     }
 

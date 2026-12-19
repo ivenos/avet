@@ -133,6 +133,29 @@ fn a_changed_profile_discards_scenes_chunks_and_target_quality_results() {
 }
 
 #[test]
+fn a_restart_sweeps_what_a_killed_measurement_left_behind() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let leftovers = [
+        "probe_00001_30.ivf",
+        "cvvdp_00001_30.json",
+        "cambi_00001_30.json",
+        "reference_00001.mkv",
+    ];
+    for name in leftovers {
+        std::fs::write(dir.path().join(name), "x").unwrap();
+    }
+    let scenes = dir.path().join("scenes.json");
+    std::fs::write(&scenes, "[]").unwrap();
+
+    sweep_probe_leftovers(dir.path(), "t");
+
+    for name in leftovers {
+        assert!(!dir.path().join(name).exists(), "{name} survived");
+    }
+    assert!(scenes.exists());
+}
+
+#[test]
 fn a_key_at_its_default_leaves_the_fingerprint_as_it_was() {
     // What a release adding a key looks like to a job already in flight.
     assert_eq!(changed_fields(&SceneDetectionConfig::default()), "");

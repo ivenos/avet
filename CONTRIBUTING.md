@@ -43,7 +43,7 @@ sudo apt-get install -y libffms2-dev nasm
 cargo build
 ```
 
-- A distribution's libffms2 lacks `packaging/ffms2-frame-hdr-metadata.patch`. Test Dolby Vision and HDR10+ in the image.
+- A distribution's libffms2 lacks the `packaging/ffms2-*.patch` files. Test Dolby Vision, HDR10+ and film grain in the image.
 - Running avet outside the image also needs `ffmpeg`, `ffprobe`, `mkvmerge`, `mkvpropedit`, `ffmsindex`, `FFVship`, `vmaf`, `SvtAv1EncApp`, `SvtAv1EncApp-hdr` and `SvtAv1EncApp-essential` on `PATH`. The Docker image bundles all of them:
 
 ```bash
@@ -69,10 +69,10 @@ cargo nextest run --partition slice:2/4 # the second of four equal shares of the
 - A failure proptest finds becomes a named unit test. `proptest-regressions/` is gitignored.
 - Unit tests of a module live in a file of their own, those of `src/job.rs` in `src/job/tests.rs`.
 - A change to the target quality search in `next_probe` keeps `the_measured_curves_are_solved_no_worse_than_before` passing.
-- The integration tests are a Rust package of their own in `tests/`, run with [cargo-nextest](https://nexte.st/). They test the binary inside the image `avet:test`, or the one `TEST_IMAGE` names. Rebuild it after a change.
+- The integration tests are a Rust package of their own in `tests/`, run with [cargo-nextest](https://nexte.st/). They test the binary inside the image `avet:test`, or the one `TEST_IMAGE` names, as it was when the run started. Rebuild it after a change.
 - The first test that needs a fixture generates all of them with `tests/src/fixtures/` into `tests/target/fixtures`, or into the folder `AVET_TEST_FIXTURES` names. A change to the image or the generator generates them again. `tests/tools.Dockerfile` adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for them.
 - The fixtures are shared by all tests and read-only. A test copies what it changes or hands to avet. A source that more than one test needs is a fixture, a test builds only what it alone needs.
-- A test is an `#[rstest]` function that takes `t: T`. `t.dir` is its scratch folder, which goes away with its containers when the test ends.
+- A test is an `#[rstest]` function that takes `t: T`. `t.dir` is its scratch folder, which goes away with its containers when the test ends, or after a timeout when the next test starts.
 - `t.fail()` and the assertions record a failed check and go on. The test fails at its end, with avet's log and every failed check in its output.
 - Assertions use the image's own ffmpeg and mkvtoolnix. `tests/suites/selftest.rs` checks that every assertion fails on a broken file.
 - `selftest.rs` fails for an assertion of `tests/src/assert.rs` it never shows failing.
@@ -128,7 +128,7 @@ cargo nextest run --partition slice:2/4 # the second of four equal shares of the
 - A key that is not in `docs/configuration.md` does not exist.
 - Keep `#[serde(deny_unknown_fields)]` on every config struct.
 - A bound in `Config::validate` is repeated as a `schemars` attribute on its field.
-- Each release carries `encode.schema.json`, built from the config structs and the tables in `docs/configuration.md`. `SCHEMA_OUT=<file> cargo test schema` writes it.
+- `docs/encode.schema.json` is built from the config structs and the tables in `docs/configuration.md`, and a unit test fails while it's out of date. `SCHEMA_OUT=docs/encode.schema.json cargo test schema` rewrites it. Each release also carries it as `encode.schema.json`.
 
 ### Commits
 
@@ -197,7 +197,7 @@ Fixed
 
 - `Cargo.lock` is committed and CI builds with `--locked`.
 - The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well, and `rust-version` in `Cargo.toml`.
-- Both apply `packaging/ffms2-frame-hdr-metadata.patch` to FFMS2.
+- Both apply the `packaging/ffms2-*.patch` files to FFMS2.
 - The Ubuntu base image is bumped by hand.
 - CI fails while one of these versions differs between the image and the AppImage.
 - Pinned sources use release tags. Only a rolling-release source such as SVT-AV1-HDR pins a commit.
@@ -207,7 +207,7 @@ Fixed
 - Renovate merges every update on its own once CI passes, except for these, which the maintainer merges:
   - major updates, other than those of [GitHub Actions](https://docs.github.com/en/actions) and of tools that only build or test
   - updates of the base image, other than patches
-  - updates of actions that only a release runs
+  - updates of actions that pull requests don't run
   - a package that replaces another
 - From the first release on, Renovate adds the bumps that reach users to the changelog under `Changed`, not GitHub Actions or test tools. The release adds the numbers of their pull requests. Other pull requests don't bump dependencies.
 - GitHub Actions and base images stay on version tags, not commit SHAs or digests.

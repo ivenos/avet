@@ -27,7 +27,7 @@ fn wrap(t: T) {
     t.assert_subtitle_events_match(&out, "s:0", &src, "s:0");
 }
 
-// the same pictures, still in sync where mkvmerge sets its own time zero
+// the same pictures, still in sync where mkvmerge sets its own time zero, with the first video and audio track default
 #[rstest]
 #[case::gop_h264_mp4("gop_h264.mp4")]
 #[case::gop_h264_flv("gop_h264.flv")]
@@ -37,41 +37,29 @@ fn container(t: T, #[case] fixture: &str) {
     let out = run(&t, fixture, COPY);
     t.assert_frames_identical(&out, &t.fixture(fixture));
     t.assert_av_sync(&out, &t.fixture("pattern.mkv"), 0);
+    t.assert_stream_value(&out, "v:0", "stream_disposition=default", "1");
+    t.assert_stream_value(&out, "a:0", "stream_disposition=default", "1");
 }
 
-// recordings that start mid-GOP stay in sync, whatever mkvmerge drops before the first key frame
+// a TS or M2TS cut mid-GOP with a stream copy stays in sync, whatever mkvmerge drops before the first key frame
 #[rstest]
 #[case::gop_h264_ts("gop_h264.ts")]
 #[case::gop_hevc_ts("gop_hevc.ts")]
 #[case::gop_mpeg2_m2ts("gop_mpeg2.m2ts")]
 fn mid_gop(t: T, #[case] fixture: &str) {
     let (i, o) = t.folders();
-    let full = t.dir.join("full.ts");
-    let recording = t.dir.join("recording.ts");
-    t.ffmpeg()
-        .args("-y -hide_banner -loglevel error -i")
+    let extension = fixture.rsplit('.').next().unwrap_or_default();
+    let cut = t.dir.join(format!("cut.{extension}"));
+    t.ff()
+        .arg("-i")
         .arg(t.fixture(fixture))
-        .args("-map 0 -c copy -f mpegts")
-        .arg(&full)
+        .args("-ss 1.6 -map 0 -c copy -copyinkf")
+        .arg(&cut)
         .output();
-    let positions = t
-        .ffprobe()
-        .args("-v error -select_streams v:0 -show_entries packet=pos -of csv=p=0")
-        .arg(&full)
-        .stdout();
-    let pos: usize = positions
-        .lines()
-        .nth(39)
-        .unwrap_or_default()
-        .replace(',', "")
-        .parse()
-        .expect("the position of packet 40 of full.ts");
-    let bytes = std::fs::read(&full).expect("full.ts");
-    write(&recording, &bytes[pos / 188 * 188..]);
-    copy(&recording, &i.join("p/test.ts"));
+    copy(&cut, &i.join(format!("p/test.{extension}")));
     write(&i.join("p/encode.toml"), COPY);
     t.avet(&i, &o).must_run(&o.join("test.mkv"), 120);
-    t.assert_av_sync(&o.join("test.mkv"), &recording, 0);
+    t.assert_av_sync(&o.join("test.mkv"), &cut, 0);
 }
 
 // The frames the edit list hides play in front, with silence under them.

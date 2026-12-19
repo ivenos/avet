@@ -318,7 +318,6 @@ impl Reference {
     pub const PREFIX: &'static str = "reference_";
 
     pub fn write(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Option<Self>> {
-        crate::ffms2::take_resized();
         if !uses_reference(ctx.opts) {
             if !seek_misreads(ctx, scene)? {
                 return Ok(None);
@@ -351,43 +350,6 @@ impl Reference {
         Ok(reference)
     }
 
-    /// FFVship copies every frame with the line size of the source's first, so a chunk read at another size needs a file.
-    fn after_resized_read(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Option<Self>> {
-        if !crate::ffms2::take_resized() {
-            return Ok(None);
-        }
-        tracing::info!(
-            "[{}] chunk {} has frames of another size: measured against a reference",
-            ctx.stem,
-            scene.padded_index()
-        );
-        Self::write_file(ctx, scene).map(Some)
-    }
-
-    /// For a chunk finished in an earlier run, whose frames nothing has read in this one.
-    pub fn for_finished(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Option<Self>> {
-        if let Some(reference) = Self::write(ctx, scene)? {
-            return Ok(Some(reference));
-        }
-        VideoSource::open(
-            ctx.source,
-            ctx.index,
-            OpenOpts {
-                target_bit_depth: ctx.opts.target_bit_depth,
-            },
-        )
-        .context("open FFMS2 VideoSource")?
-        .write_y4m_range(
-            &mut std::io::sink(),
-            scene.start_frame,
-            scene.end_frame,
-            None,
-            None,
-        )
-        .with_context(|| format!("read chunk {:05} from the source", scene.index + 1))?;
-        Self::after_resized_read(ctx, scene)
-    }
-
     pub fn path(&self) -> &Path {
         &self.0
     }
@@ -408,12 +370,11 @@ pub fn solve_chunk_crf(
     let hi = ctx.tq.max_crf as f64;
     let key = scene.padded_index();
     let mut n = 0u32;
-    let mut resized = None;
 
     solve(ctx.tq, seed_crf(ctx.config, lo, hi), &mut |crf| {
         n += 1;
         crate::status::phase("probing", format!("{n}/{} · crf {crf}", ctx.tq.max_probes));
-        let probe = probe_once(ctx, scene, crf, reference, &mut resized)?;
+        let probe = probe_once(ctx, scene, crf, reference)?;
         tracing::debug!(
             "[{}] chunk {key} probe {n}/{} crf {crf} gives {}, {:.0}% size",
             ctx.stem,
@@ -487,7 +448,6 @@ fn probe_once(
     scene: &SceneEntry,
     crf: f64,
     reference: Option<&Reference>,
-    resized: &mut Option<Reference>,
 ) -> Result<Probe> {
     let tag = format!("{}_{crf}", scene.padded_index());
     let probe = ctx.temp_dir.join(format!("probe_{tag}.ivf"));
@@ -506,19 +466,15 @@ fn probe_once(
             overrides,
         )
     };
-    let size_bytes = match reference.or(resized.as_ref()) {
+    let size_bytes = match reference {
         Some(reference) => from_reference(reference),
-        None => encode_probe(ctx, scene, &probe, overrides).and_then(|size| {
-            *resized = Reference::after_resized_read(ctx, scene)?;
-            resized.as_ref().map_or(Ok(size), from_reference)
-        }),
+        None => encode_probe(ctx, scene, &probe, overrides),
     }
     // Nothing else in the temp dir's housekeeping knows about probe files.
     .inspect_err(|_| {
         let _ = std::fs::remove_file(&probe);
     })
     .with_context(|| format!("probe encode crf {crf}"))?;
-    let reference = reference.or(resized.as_ref());
 
     let jod = score(ctx, scene, &probe, &tag, reference).and_then(|score| match score.mismatch {
         Some(readings) => {
@@ -665,19 +621,6 @@ pub fn measure_final(
     let tag = format!("{}_final", scene.padded_index());
     let tagged = ctx.temp_dir.join(format!("probe_{tag}.ivf"));
     let _cleanup = Cleanup(vec![tagged.clone()]);
-    let resized =
-        match reference.map_or_else(|| Reference::after_resized_read(ctx, scene), |_| Ok(None)) {
-            Ok(resized) => resized,
-            Err(e) => {
-                tracing::warn!(
-                    "[{}] chunk {}: could not measure the finished encode: {e:#}",
-                    ctx.stem,
-                    scene.padded_index()
-                );
-                return None;
-            }
-        };
-    let reference = reference.or(resized.as_ref());
     let measured = match reference {
         Some(_) => score(ctx, scene, chunk, &tag, reference),
         None => tag_as_probed(ctx, chunk, &tagged)
@@ -747,8 +690,7 @@ fn score(
     tag: &str,
     reference: Option<&Reference>,
 ) -> Result<Score> {
-    let grainless = without_grain(ctx, scene, distorted, tag)?;
-    let distorted = grainless.as_ref().map_or(distorted, |g| g.0[0].as_path());
+    crate::status::phase("measuring", "waiting for the GPU".into());
     let _gpu = ctx.gpu_lock.lock().unwrap();
     crate::status::phase("measuring", "CVVDP".into());
     let measured = |display_model| {
@@ -804,63 +746,6 @@ fn score(
     let mismatch = (!source.same_picture(&encoded))
         .then(|| format!("the source as {source} and the encode as {encoded}"));
     Ok(Score { jod, mismatch })
-}
-
-/// The encode without the film grain a player adds on top, which FFVship cannot leave out.
-fn without_grain(
-    ctx: &ProbeContext,
-    scene: &SceneEntry,
-    encode: &Path,
-    tag: &str,
-) -> Result<Option<Cleanup>> {
-    let header = crate::av1::sequence_header(encode)?;
-    if !header.film_grain {
-        return Ok(None);
-    }
-    crate::status::phase("preparing", "decoding without film grain".into());
-    tracing::debug!("[{}] {tag}: measured without its film grain", ctx.stem);
-    let path = ctx.temp_dir.join(format!("grainless_{tag}.mkv"));
-    let grainless = Cleanup(vec![path.clone()]);
-    let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
-    cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-y",
-        "-export_side_data",
-        "film_grain",
-        "-i",
-    ])
-    .arg(encode)
-    .args([
-        "-map",
-        "0:v:0",
-        "-fps_mode",
-        "passthrough",
-        "-c:v",
-        "ffv1",
-        "-level",
-        "3",
-        "-g",
-        "1",
-        "-f",
-        "matroska",
-    ])
-    .arg(&path);
-    let out = crate::ext::output_with_timeout(
-        &mut cmd,
-        1800 + scene.frame_count(),
-        "ffmpeg without film grain",
-    )?;
-    if !out.status.success() {
-        return Err(crate::ext::tool_error(
-            "ffmpeg without film grain",
-            out.status,
-            &String::from_utf8_lossy(&out.stderr),
-        ));
-    }
-    Ok(Some(grainless))
 }
 
 #[derive(Debug, Default, PartialEq)]

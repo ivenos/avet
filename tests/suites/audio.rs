@@ -485,21 +485,6 @@ bitrate = "128k"
     t.assert_bcp47_languages(&job.result(), "en-US en-GB de-CH en-US de-AT ja-JP");
 }
 
-// a TS descriptor naming two languages: kept for either, written as the first
-#[rstest]
-fn ts_languages(t: T) {
-    let job = setup(
-        &t,
-        "lang_multi.ts",
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[audio]\nlanguage_whitelist = [\"deu\"]\n[subtitles]\nlanguage_whitelist = [\"deu\"]\n",
-    );
-    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
-    t.assert_audio_track_count(&job.result(), 1);
-    t.assert_audio_language(&job.result(), 0, "ger");
-    t.assert_subtitle_track_count(&job.result(), 1);
-    t.assert_subtitle_language(&job.result(), 0, "ger");
-}
-
 // a video language mkvmerge does not know leaves the video untagged, not the job failed
 #[rstest]
 fn video_language(t: T) {
@@ -642,12 +627,4 @@ fn two_letter_language(t: T) {
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
     t.assert_audio_track_count(&job.result(), 1);
     t.assert_audio_codec(&job.result(), 0, "ac3");
-}
-
-// a TS descriptor whose first code mkvmerge does not know leaves the track untagged
-#[rstest]
-fn unknown_ts_language(t: T) {
-    let job = setup(&t, "lang_bad.ts", "[avet]\nvideo = \"copy\"\n");
-    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
-    t.assert_stream_value(&job.result(), "a:0", "stream_tags=language", "-");
 }

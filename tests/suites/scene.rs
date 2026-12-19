@@ -225,13 +225,29 @@ fn min_scene_len(t: T) {
     t.assert_keyframes_at_chunks(&job.result(), &job.state("scenes.json"));
 }
 
-// a recording cut mid-GOP: the frames before the first picture stay out without a warning, every chunk starts on its scene change
+// a stream copy cut mid-GOP: the frames before the first picture stay out without a warning, every chunk starts on its scene change
 #[rstest]
-fn cut_recording(t: T) {
-    let job = setup(
-        &t,
-        "cut_gop.ts",
-        "test.ts",
+fn cut_mid_gop(t: T) {
+    let full = t.dir.join("full.mkv");
+    let cut = t.dir.join("cut.mkv");
+    t.ff()
+        .args("-f lavfi -i smptebars=size=320x180:rate=25")
+        .args("-f lavfi -i rgbtestsrc=size=320x180:rate=25")
+        .args("-f lavfi -i testsrc2=size=320x180:rate=25")
+        .args("-f lavfi -i yuvtestsrc=size=320x180:rate=25")
+        .args("-filter_complex [0]trim=end_frame=75[a];[1]trim=end_frame=75[b];[2]trim=end_frame=75[c];[3]trim=end_frame=75[d];[a][b][c][d]concat=n=4,format=yuv420p")
+        .args("-c:v libx264 -preset veryfast -g 50 -bf 3 -sc_threshold 0")
+        .arg(&full)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(&full)
+        .args("-ss 3.2 -c copy -copyinkf")
+        .arg(&cut)
+        .output();
+    let job = t.job();
+    copy(&cut, &job.source("test.mkv"));
+    job.write_profile(
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nkeep_temp = true\n",
     );
     t.avet(&job.input, &job.output)
@@ -246,7 +262,7 @@ fn cut_recording(t: T) {
     let lead_frames = lead.parse::<i64>().unwrap_or(0);
     if lead_frames <= 0 {
         t.fail(format!(
-            "cut recording: the first chunk starts at '{lead}', not after the leading frames"
+            "cut mid-GOP: the first chunk starts at '{lead}', not after the leading frames"
         ));
     }
     let frame_field = Regex::new(r#""(start|end)_frame""#).unwrap();
@@ -270,7 +286,7 @@ fn cut_recording(t: T) {
     let shown = t
         .ffprobe()
         .args("-v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of default=nw=1:nk=1")
-        .arg(t.fixture("cut_gop.ts"))
+        .arg(&cut)
         .stdout()
         .lines()
         .next()
@@ -280,7 +296,7 @@ fn cut_recording(t: T) {
         &job.result(),
         shown
             .parse()
-            .expect("cut recording: the fixture has no frame count"),
+            .expect("cut mid-GOP: the cut has no frame count"),
     );
     let pts_time = Regex::new(r".*pts_time:([0-9]*).*").unwrap();
     let shown_changes: Vec<String> = t
@@ -299,7 +315,7 @@ fn cut_recording(t: T) {
     let starts = spaced(&start_frames(&rebased_scenes));
     if changes.is_empty() || format!("0 {changes}") != starts {
         t.fail(format!(
-            "cut recording: scene changes at frames '{changes}', chunks start at '{starts}'"
+            "cut mid-GOP: scene changes at frames '{changes}', chunks start at '{starts}'"
         ));
     }
 }

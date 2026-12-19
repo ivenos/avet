@@ -204,6 +204,23 @@ fn hybrid(t: T) {
     }
 }
 
+// a chunk that ends one frame after the film frames: its last frame is deinterlaced too
+#[rstest]
+fn hybrid_chunk_end(t: T) {
+    write(
+        &t.dir.join("out/.avet_test/scenes.json"),
+        "[{\"index\":0,\"start_frame\":0,\"end_frame\":213},{\"index\":1,\"start_frame\":214,\"end_frame\":302}]\n",
+    );
+    let (o, src) = encode(&t, "pattern_hybrid.mkv", "");
+    t.assert_log_contains("reusing scenes.json");
+    t.assert_frames_match_with(
+        &o.join("test.mkv"),
+        &src,
+        "bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,91,212))'",
+        26.0,
+    );
+}
+
 // an interlace check that cannot be saved still deinterlaces
 #[rstest]
 fn interlace_cache_dir(t: T) {

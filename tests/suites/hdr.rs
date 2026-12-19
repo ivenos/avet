@@ -104,6 +104,7 @@ fn dv81_hdr10plus(t: T, #[case] encoder: &str) {
     t.assert_dovi_record(&out, "10,1");
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
     t.assert_hdr10plus_matches(&out, &t.fixture("dv81_hdr10plus.mkv"));
+    t.assert_dovi_matches(&out, &t.fixture("dv81_hdr10plus.mkv"));
     t.assert_color_transfer(&out, "smpte2084");
     match encoder {
         "svt-av1-essential" => t.assert_log_contains("luminance-qp-bias=0"),
@@ -234,6 +235,7 @@ fn dv_container(t: T, #[case] ext: &str) {
     t.assert_video_frames(&out, 48);
     t.assert_dovi_record(&out, "10,1");
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
+    t.assert_dovi_matches(&out, &source);
     t.assert_hdr10plus_matches(&out, &source);
 }
 
@@ -251,6 +253,7 @@ fn video_copy(t: T) {
     t.assert_log_contains("ignoring dv");
     t.assert_video_codec(&out, "hevc");
     t.assert_dovi_record(&out, "8,1");
+    t.assert_dovi_matches(&out, &t.fixture("dv81_hdr10plus.mkv"));
     t.assert_frames_with_side_data(&out, "SMPTE2094-40", 48);
 }
 
@@ -341,7 +344,7 @@ fn damaged_hdr10plus_cache(t: T) {
     t.assert_frames_with_side_data(&out, "SMPTE2094-40", 96);
 }
 
-// HLG as DVB sends it, BT.2020 in the VUI and HLG in an alternative transfer SEI
+// HLG as some cameras write it, BT.2020 in the VUI and HLG in an alternative transfer SEI
 #[rstest]
 fn hlg_sei(t: T) {
     let (i, o) = t.folders();
@@ -382,13 +385,20 @@ fn dv_rpu_stops(t: T) {
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
 }
 
-// HDR10 and HDR10+ recorded from mid-GOP, the first IRAP past the 48 packets detection reads
+// HDR10 and HDR10+ in an M2TS cut mid-GOP with a stream copy, the first IRAP past the 48 packets detection reads
 #[rstest]
-fn hdr10plus_recording(t: T) {
+fn hdr10plus_cut(t: T) {
     let (i, o) = t.folders();
     let out = o.join("test.mkv");
-    let source = i.join("p/test.ts");
-    copy(&t.fixture("hdr10plus_recording.ts"), &source);
+    let cut = t.dir.join("cut.m2ts");
+    let source = i.join("p/test.m2ts");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("hdr10plus_gop.mkv"))
+        .args("-ss 0.4 -c copy -copyinkf -mpegts_m2ts_mode 1")
+        .arg(&cut)
+        .output();
+    copy(&cut, &source);
     let decoded = t
         .ffprobe()
         .args("-v quiet -select_streams v:0 -read_intervals %+#48 -show_frames -show_entries frame=pts -of csv=p=0")
@@ -398,7 +408,7 @@ fn hdr10plus_recording(t: T) {
         .count();
     if decoded != 0 {
         t.fail(format!(
-            "HDR10+ recording: the first 48 packets decode {decoded} frames"
+            "HDR10+ cut: the first 48 packets decode {decoded} frames"
         ));
     }
     write(
@@ -414,7 +424,7 @@ fn hdr10plus_recording(t: T) {
         "SMPTE2094-40",
         t.packet_count(&out).parse().unwrap_or(usize::MAX),
     );
-    t.assert_hdr10plus_matches(&out, &t.fixture("hdr10plus_recording.ts"));
+    t.assert_hdr10plus_matches(&out, &cut);
 }
 
 // HDR10 whose Matroska Colour element holds only the matrix: the primaries come from the VUI
@@ -462,31 +472,6 @@ fn hdr10_8bit(t: T) {
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_log_contains("[test] HDR: HDR10 is encoded at bit_depth = 8, which shows banding");
     t.assert_video_pix_fmt(&out, "yuv420p");
-}
-
-// Two HDR10+ recordings joined into one MPEG-TS, the second one's times starting over
-#[rstest]
-fn joined_recordings(t: T) {
-    let (i, o) = t.folders();
-    let out = o.join("test.mkv");
-    let part = t.dir.join("part.ts");
-    let joined = t.dir.join("joined.ts");
-    t.ff()
-        .arg("-i")
-        .arg(t.fixture("hdr10plus_gop.mkv"))
-        .args("-c copy -f mpegts")
-        .arg(&part)
-        .output();
-    concat(&[&part, &part], &joined);
-    copy(&joined, &i.join("p/test.ts"));
-    write(
-        &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
-    );
-    t.avet(&i, &o).must_run(&out, 120);
-    t.assert_log_contains("working from a Matroska copy of the video");
-    t.assert_video_frames(&out, 400);
-    t.assert_hdr10plus_matches(&out, &joined);
 }
 
 // Dolby Vision in a second video stream, as on a UHD Blu-ray: the base layer alone, and the log says so
@@ -595,6 +580,45 @@ fn matrix_change(t: T) {
     );
 }
 
+// a change after the first 5 s of a Matroska file with H.264 without B-frames, which only the later sampled points read
+#[rstest]
+fn matrix_change_late(t: T) {
+    let (i, _) = t.folders();
+    let part = |name: &str, frames: &str, tags: &str| {
+        let file = t.dir.join(name);
+        t.ff()
+            .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v")
+            .arg(frames)
+            .args("-c:v libx264 -preset ultrafast -pix_fmt yuv420p -x264-params")
+            .arg(format!("keyint=24:scenecut=0:repeat-headers=1:{tags}"))
+            .arg(&file)
+            .output();
+        file
+    };
+    let a = part(
+        "a.h264",
+        "192",
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+    );
+    let b = part(
+        "b.h264",
+        "96",
+        "colorprim=bt470bg:transfer=smpte170m:colormatrix=bt470bg",
+    );
+    let all = t.dir.join("all.h264");
+    concat(&[&a, &b], &all);
+    t.mkvmerge()
+        .args("-q -o")
+        .arg(i.join("p/test.mkv"))
+        .args("--default-duration 0:24fps")
+        .arg(&all)
+        .output();
+    refused_for(
+        &t,
+        "color matrix changes inside the video, from bt709 to bt470bg",
+    );
+}
+
 // the transfer alone goes from SDR to PQ
 #[rstest]
 fn transfer_change(t: T) {
@@ -635,6 +659,50 @@ fn range_change(t: T) {
         &i.join("p/test.ts"),
     );
     refused_for(&t, "color range changes inside the video, from tv to pc");
+}
+
+// SD followed by HD with key frames 2 s apart, none of them right after a sampled point
+#[rstest]
+fn matrix_change_long_gop(t: T) {
+    let (i, _) = t.folders();
+    for (name, size, frames, offset, tags) in [
+        (
+            "sd",
+            "720x576",
+            "160",
+            "0",
+            "colorprim=bt470bg:transfer=smpte170m:colormatrix=bt470bg",
+        ),
+        (
+            "hd",
+            "1280x720",
+            "303",
+            "6.4",
+            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        ),
+    ] {
+        t.ff()
+            .args("-f lavfi -i")
+            .arg(format!("testsrc2=size={size}:rate=25"))
+            .arg("-frames:v")
+            .arg(frames)
+            .args("-c:v libx264 -preset veryfast -bf 3 -pix_fmt yuv420p -x264-params")
+            .arg(format!(
+                "keyint=50:min-keyint=50:scenecut=0:repeat-headers=1:{tags}"
+            ))
+            .args("-f mpegts -output_ts_offset")
+            .arg(offset)
+            .arg(t.dir.join(format!("{name}.ts")))
+            .output();
+    }
+    concat(
+        &[&t.dir.join("sd.ts"), &t.dir.join("hd.ts")],
+        &i.join("p/test.ts"),
+    );
+    refused_for(
+        &t,
+        "color matrix changes inside the video, from bt470bg to bt709",
+    );
 }
 
 // a range the first frames leave open and the later ones give as full

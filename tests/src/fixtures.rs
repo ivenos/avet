@@ -57,6 +57,7 @@ fn key() -> Result<String, String> {
     let hash = [
         inspect.text().as_bytes(),
         TOOLS_DOCKERFILE.as_bytes(),
+        include_bytes!("case.rs"),
         include_bytes!("fixtures.rs"),
         include_bytes!("fixtures/basic.rs"),
         include_bytes!("fixtures/bitstream.rs"),
@@ -136,7 +137,6 @@ fn generate(dir: &Path) -> Result<(), String> {
     real_world::generate(dir, &avet)?;
     hdr::late_sources(&avet)?;
     hdr::late(dir, &tools)?;
-    hdr::recording(dir, &avet)?;
     // docker exec runs its commands with umask 0, so the files they write are writable for everyone.
     for entry in std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?

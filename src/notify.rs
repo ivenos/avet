@@ -39,7 +39,20 @@ pub fn finished(name: &str, summary: &str) {
 }
 
 pub fn failed(name: &str, reason: &str) {
-    send(format!("avet: {name} failed"), reason, "failure");
+    send(
+        format!("avet: {name} failed"),
+        &failure_body(reason),
+        "failure",
+    );
+}
+
+fn failure_body(reason: &str) -> String {
+    let short = crate::ext::short_reason(reason);
+    if short == reason.trim() {
+        short
+    } else {
+        format!("{short}\n\n{reason}")
+    }
 }
 
 fn send(title: String, body: &str, kind: &'static str) {

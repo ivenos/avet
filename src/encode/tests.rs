@@ -350,6 +350,32 @@ fn the_deinterlacer_leaves_out_the_film_frames_inside_the_chunk_one_frame_late()
 }
 
 #[test]
+fn a_film_run_ending_on_the_second_last_frame_of_a_chunk_leaves_the_last_frame_deinterlaced() {
+    let opts = EncodeOptions {
+        deinterlace: Some(crate::interlace::FieldOrder::Tff),
+        film_frames: vec![(90, 212), (300, 300)],
+        ..Default::default()
+    };
+    let chunk = |start_frame, end_frame| SceneEntry {
+        index: 0,
+        start_frame,
+        end_frame,
+    };
+    assert_eq!(
+        filter_chain(&opts, &chunk(0, 213)),
+        ["bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,91,212))'"]
+    );
+    assert_eq!(
+        filter_chain(&opts, &chunk(0, 212)),
+        ["bwdif=mode=send_frame:parity=tff:deint=all:enable='not(between(n,91,213))'"]
+    );
+    assert_eq!(
+        filter_chain(&opts, &chunk(290, 301)),
+        ["bwdif=mode=send_frame:parity=tff:deint=all"]
+    );
+}
+
+#[test]
 fn auto_hdr_skipped_when_manual_override() {
     let config = cfg(params(&[("color-primaries", 1)]));
     let opts = EncodeOptions {

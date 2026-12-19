@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use avet_tests::number;
 use avet_tests::{Job, T, copy};
 use rstest::rstest;
@@ -245,4 +247,55 @@ fn decoded_format(t: T) {
     t.assert_log_not_contains("scene detection");
     t.assert_file_exists(&job.state(".failed"));
     t.assert_file_not_exists(&job.result());
+}
+
+fn film_grain(t: &T, file: &Path) -> Vec<String> {
+    t.ffprobe()
+        .args("-v error -export_side_data film_grain -select_streams v:0 -show_entries")
+        .arg("frame=media_type:frame_side_data=seed,chroma_scaling_from_luma,scaling_shift,ar_coeff_lag,ar_coeff_shift,grain_scale_shift,overlap_flag,limit_output_range:frame_side_data_component=y_points_value,y_points_scaling,ar_coeffs_y,uv_points_value,uv_points_scaling,ar_coeffs_uv,uv_mult,uv_mult_luma,uv_offset")
+        .args("-of compact=p=0:nk=1")
+        .arg(file)
+        .stdout()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+// an AV1 source's film grain reaches every output frame with its seed, across chunks and over the profile's
+#[rstest]
+#[case::svt_av1("svt-av1")]
+#[case::svt_av1_hdr("svt-av1-hdr")]
+#[case::svt_av1_essential("svt-av1-essential")]
+fn source_film_grain(t: T, #[case] encoder: &str) {
+    let job = setup_with(
+        &t,
+        "av1_grain.mkv",
+        &format!(
+            "encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf = 50\nfilm-grain = 8\n[scene_detection]\nextra_split = 24\n"
+        ),
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains(
+        "film grain: the source's own is carried over in place of encoder_params.film-grain",
+    );
+    t.assert_log_not_contains("film-grain=8");
+    let source = film_grain(&t, &t.fixture("av1_grain.mkv"));
+    let output = film_grain(&t, &job.result());
+    if source.len() != 48 || source[0] == "video" || source[20] == "video" || source[36] != "video"
+    {
+        t.fail(format!(
+            "{encoder}: av1_grain.mkv has grain [{}]",
+            source.join(", ")
+        ));
+    }
+    let differ: Vec<usize> = (0..source.len().max(output.len()))
+        .filter(|&frame| source.get(frame) != output.get(frame))
+        .collect();
+    if !differ.is_empty() {
+        t.fail(format!(
+            "{encoder}: the film grain of frames {differ:?} differs from the source's, first {:?} against {:?}",
+            output.get(differ[0]),
+            source.get(differ[0])
+        ));
+    }
 }

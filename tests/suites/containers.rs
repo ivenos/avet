@@ -201,7 +201,7 @@ fn reaching_late(
 #[rstest]
 fn bitmap_reaching(
     t: T,
-    #[values("pgs_reach.mkv", "dvb_reach.ts")] source: &str,
+    #[values("pgs_reach.mkv", "pgs_reach.m2ts")] source: &str,
     #[values("copy", "encode")] mode: &str,
 ) {
     let file = t.fixture(&format!("subs_{source}"));
@@ -235,23 +235,4 @@ fn bitmap_reaching(
             listed(&expected)
         ));
     }
-}
-
-// a transport stream with two programs brings the sound and subtitles of the first video's program
-#[rstest]
-#[case::copy("copy")]
-#[case::encode("encode")]
-fn two_programs(t: T, #[case] mode: &str) {
-    let source = t.fixture("two_programs.ts");
-    let job = t.job();
-    copy(&source, &job.source("test.ts"));
-    job.write_profile(mode_profile(mode));
-    t.avet(&job.input, &job.output).must_run(&job.result(), 300);
-    t.assert_log_contains(
-        "2 audio or subtitle track(s) of another program of the transport stream left out",
-    );
-    t.assert_audio_track_count(&job.result(), 1);
-    t.assert_audio_language(&job.result(), 0, "eng");
-    t.assert_subtitle_track_count(&job.result(), 1);
-    t.assert_subtitle_language(&job.result(), 0, "ger");
 }

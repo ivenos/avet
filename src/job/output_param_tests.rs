@@ -97,7 +97,7 @@ fn crop_is_normalized_before_anything_downstream_sees_it() {
     );
     let crop = crop.expect("crop should survive normalization");
     assert_eq!((crop.w, crop.h, crop.x, crop.y), (1920, 800, 0, 140));
-    assert_eq!(vf.as_deref(), Some("scale=1920:1080,crop=1920:800:0:140"));
+    assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140"));
     assert_eq!(scale, None);
 }
 
@@ -106,95 +106,24 @@ fn source_video(json: &str) -> SourceVideo {
 }
 
 #[test]
-fn b_frame_reordering_is_no_restart_and_a_join_back_in_time_is() {
-    let frame_ms = 1000.0 / 24.0;
-    let f = frame_ms / 1000.0;
-    assert!(!times_restart(
-        &[0.0, 3.0 * f, f, 2.0 * f, 6.0 * f, 4.0 * f, 5.0 * f],
-        frame_ms
-    ));
-    assert!(!times_restart(
-        &[0.0, 16.0 * f, f, 2.0 * f, 3.0 * f],
-        frame_ms
-    ));
-    assert!(!times_restart(&[], frame_ms));
-    assert!(times_restart(&[8.0, 8.04, 8.08, 1.4, 1.44], frame_ms));
-}
-
-#[test]
-fn only_mpeg4_with_b_frames_and_transport_streams_with_repeated_times_decode_linearly() {
+fn only_mpeg4_with_b_frames_decodes_linearly() {
     let source = |container: &str, codec: &str, b_frames: u32| {
         source_video(&format!(
             r#"{{"streams": [{{"avg_frame_rate": "24/1", "codec_name": "{codec}", "has_b_frames": {b_frames}}}],
             "format": {{"format_name": "{container}"}}}}"#
         ))
     };
-    let distinct = [0.0, 41.7, 83.3, 125.0];
-    let repeated = [0.0, 41.7, 8333.3, 8333.33, 8375.0];
-    let clean = ts_packets(&[("0.0", "K__"), ("0.125", "___"), ("0.042", "___")]);
-
-    assert!(reads_linearly(&source("avi", "mpeg4", 1), &distinct, &[]));
-    assert!(reads_linearly(
-        &source("matroska,webm", "mpeg4", 1),
-        &distinct,
-        &[]
-    ));
-    assert!(reads_linearly(
-        &source("mov,mp4,m4a,3gp,3g2,mj2", "mpeg4", 1),
-        &distinct,
-        &[]
-    ));
-    assert!(!reads_linearly(&source("avi", "mpeg4", 0), &distinct, &[]));
-    assert!(!reads_linearly(
-        &source("matroska,webm", "mpeg4", 0),
-        &distinct,
-        &[]
-    ));
-    assert!(!reads_linearly(&source("avi", "h264", 2), &distinct, &[]));
-    assert!(reads_linearly(
-        &source("mpegts", "h264", 2),
-        &repeated,
-        &clean
-    ));
-    assert!(!reads_linearly(
-        &source("mpegts", "h264", 2),
-        &distinct,
-        &clean
-    ));
-    assert!(!reads_linearly(
-        &source("matroska,webm", "h264", 2),
-        &repeated,
-        &[]
-    ));
-}
-
-fn ts_packets(packets: &[(&str, &str)]) -> Vec<TsPacket> {
-    packets
-        .iter()
-        .map(|(pts, flags)| TsPacket {
-            pts_time: Some(pts.to_string()),
-            flags: flags.to_string(),
-        })
-        .collect()
-}
-
-#[test]
-fn a_transport_stream_opening_on_frames_the_decoder_drops_is_not_read_linearly() {
-    let source = source_video(
-        r#"{"streams": [{"avg_frame_rate": "24/1", "codec_name": "h264", "has_b_frames": 2}],
-            "format": {"format_name": "mpegts"}}"#,
-    );
-    let repeated = [0.0, 41.7, 8333.3, 8333.33, 8375.0];
-
-    let leading = ts_packets(&[("2.0", "K__"), ("1.958", "___"), ("2.125", "___")]);
-    assert!(!reads_linearly(&source, &repeated, &leading));
-    let mid_gop = ts_packets(&[("2.0", "___"), ("2.042", "K__"), ("2.083", "___")]);
-    assert!(!reads_linearly(&source, &repeated, &mid_gop));
-    let no_time = vec![TsPacket {
-        pts_time: None,
-        flags: "K__".to_string(),
-    }];
-    assert!(!reads_linearly(&source, &repeated, &no_time));
+    assert!(reads_linearly(&source("avi", "mpeg4", 1)));
+    assert!(reads_linearly(&source("matroska,webm", "mpeg4", 1)));
+    assert!(reads_linearly(&source(
+        "mov,mp4,m4a,3gp,3g2,mj2",
+        "mpeg4",
+        1
+    )));
+    assert!(!reads_linearly(&source("avi", "mpeg4", 0)));
+    assert!(!reads_linearly(&source("matroska,webm", "mpeg4", 0)));
+    assert!(!reads_linearly(&source("avi", "h264", 2)));
+    assert!(!reads_linearly(&source("mpegts", "h264", 2)));
 }
 
 #[test]
@@ -288,7 +217,7 @@ fn an_odd_frame_size_loses_its_last_column_and_row_up_front() {
             y: 0
         })
     );
-    assert_eq!(vf.as_deref(), Some("scale=321:181,crop=320:180:0:0"));
+    assert_eq!(vf.as_deref(), Some("crop=320:180:0:0"));
     assert_eq!(scale, None);
 
     assert_eq!(
@@ -325,10 +254,7 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     );
     assert_eq!(crop.map(|c| (c.w, c.h)), Some((1920, 800)));
     assert_eq!(scale, Some((960, 400)));
-    assert_eq!(
-        vf.as_deref(),
-        Some("scale=1920:1080,crop=1920:800:0:140,scale=960:400")
-    );
+    assert_eq!(vf.as_deref(), Some("crop=1920:800:0:140,scale=960:400"));
 
     let tff = Some(crate::interlace::FieldOrder::Tff);
     let (_, _, vf) = compute_output_params(
@@ -342,9 +268,7 @@ fn scale_applies_to_the_cropped_size_and_keeps_even_edges() {
     );
     assert_eq!(
         vf.as_deref(),
-        Some(
-            "scale=720:576,crop=704:576:8:0,bwdif=mode=send_frame:parity=tff:deint=all,scale=352:288"
-        )
+        Some("crop=704:576:8:0,bwdif=mode=send_frame:parity=tff:deint=all,scale=352:288")
     );
 }
 
@@ -521,6 +445,35 @@ fn only_timestamps_that_drift_from_the_frame_rate_are_kept() {
 }
 
 #[test]
+fn the_track_header_takes_the_rate_most_frames_step_at() {
+    let at = |fps: f64, frames: usize| -> Vec<f64> {
+        (0..frames).map(|i| i as f64 * 1000.0 / fps).collect()
+    };
+    let mut dropped = at(24000.0 / 1001.0, 144);
+    dropped.remove(100);
+    let mp4_average = (691200, 29029);
+    assert_eq!(
+        header_rate(&dropped, Some((24000, 1001)), mp4_average),
+        (24000, 1001)
+    );
+    let whole_ms: Vec<f64> = dropped.iter().map(|t| t.round()).collect();
+    assert_eq!(
+        header_rate(&whole_ms, Some((24000, 1001)), mp4_average),
+        (24000, 1001)
+    );
+    assert_eq!(header_rate(&dropped, None, mp4_average), mp4_average);
+
+    let field_rate = Some((50, 1));
+    assert_eq!(header_rate(&at(25.0, 100), field_rate, (25, 1)), (25, 1));
+    let half_at_60: Vec<f64> = at(30.0, 60)
+        .into_iter()
+        .chain(at(60.0, 60).into_iter().map(|t| t + 2000.0))
+        .collect();
+    assert_eq!(header_rate(&half_at_60, Some((60, 1)), (40, 1)), (40, 1));
+    assert_eq!(header_rate(&[], Some((24, 1)), (25, 1)), (25, 1));
+}
+
+#[test]
 fn only_more_than_60_frames_per_second_over_the_time_they_play_is_refused() {
     let at = |fps: f64, frames: usize| -> Vec<f64> {
         (0..frames).map(|i| i as f64 * 1000.0 / fps).collect()
@@ -541,9 +494,6 @@ fn only_more_than_60_frames_per_second_over_the_time_they_play_is_refused() {
         .chain(at(90.0, 180).into_iter().map(|t| t + 2000.0))
         .collect();
     assert_eq!(above_60_fps(&burst_in_slower_video), None);
-    let second_recording_from_zero: Vec<f64> =
-        at(50.0, 500).into_iter().chain(at(50.0, 500)).collect();
-    assert_eq!(above_60_fps(&second_recording_from_zero), None);
 
     assert_eq!(above_60_fps(&[]), None);
     assert_eq!(above_60_fps(&[40.0]), None);
@@ -652,5 +602,5 @@ fn steady_and_variable_rates_without_the_pattern_are_no_pulldown() {
 fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_cropping() {
     let (_, _, vf) =
         compute_output_params(640, 360, None, Some("crop=640:272:0:44"), None, None, "t");
-    assert_eq!(vf.as_deref(), Some("scale=640:360,crop=640:272:0:44"));
+    assert_eq!(vf.as_deref(), Some("crop=640:272:0:44"));
 }

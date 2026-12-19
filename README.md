@@ -99,7 +99,10 @@ How avet handles tracks, colors, failures, file names and signals is described i
 
 ## Configuration
 
+With the `#:schema` line at the top, editors with [Even Better TOML](https://taplo.tamasfe.dev) or [Tombi](https://tombi-toml.github.io/tombi/) suggest and check the keys.
+
 ```toml
+#:schema https://raw.githubusercontent.com/ivenos/avet/main/docs/encode.schema.json
 encoder = "svt-av1"
 
 [encoder_params]
@@ -131,8 +134,6 @@ Every key is described in [docs/configuration.md](docs/configuration.md).
 ## Contributing
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains how to contribute and how the project is maintained.
-
-TV recordings are tested with generated files only. If one fails or its output looks wrong, please write a detailed bug report. [TV recordings in docs/processing.md](docs/processing.md#tv-recordings) lists what it should contain.
 
 ## License
 

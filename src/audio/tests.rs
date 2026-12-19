@@ -2,25 +2,6 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
-fn only_the_tracks_of_another_program_are_foreign() {
-    let of = |programs: &[&[usize]], video| {
-        let programs: Vec<Vec<usize>> = programs.iter().map(|p| p.to_vec()).collect();
-        let mut s: Vec<usize> = streams_of_other_programs(&programs, video)
-            .into_iter()
-            .collect();
-        s.sort();
-        s
-    };
-    assert_eq!(of(&[&[0, 1], &[2, 3]], Some(0)), [2, 3]);
-    assert_eq!(of(&[&[2, 3], &[0, 1]], Some(0)), [2, 3]);
-    assert_eq!(of(&[&[0, 1, 4], &[2, 4]], Some(0)), [2]);
-    assert!(of(&[&[0, 1, 2]], Some(0)).is_empty());
-    assert!(of(&[], Some(0)).is_empty());
-    assert!(of(&[&[1, 2], &[3]], Some(0)).is_empty());
-    assert!(of(&[&[0, 1], &[2]], None).is_empty());
-}
-
-#[test]
 fn an_early_cue_keeps_its_end_and_starts_at_the_first_picture() {
     let f = cut_early_cues(0.021333);
     assert!(
@@ -71,27 +52,7 @@ fn a_whitelist_that_matches_only_untagged_audio_tracks_matches_none() {
     assert!(whitelist_matched_none([Some("und"), Some("")], 1));
     assert!(whitelist_matched_none([], 3));
     assert!(!whitelist_matched_none([Some("ger"), None], 1));
-    assert!(!whitelist_matched_none([Some("und,ger")], 1));
     assert!(!whitelist_matched_none([None], 0));
-}
-
-#[test]
-fn a_track_mkvmerge_takes_from_an_mpeg_ts_lands_where_it_starts_after_the_container_start() {
-    assert_eq!(taken_time_shift_ms(31.878667 - 31.4, 0.0), 479);
-    assert_eq!(taken_time_shift_ms(3.462 - 1.858333, 1.645332), -42);
-    assert_eq!(taken_time_shift_ms(0.0, 95379.363018), -95379363);
-    assert_eq!(taken_time_shift_ms(4.461667 - 1.483, 2.978664), 0);
-    assert_eq!(taken_time_shift_ms(0.0, 0.0), 0);
-}
-
-#[test]
-fn a_subtitle_past_the_end_of_the_file_is_moved_back_by_the_start() {
-    assert_eq!(
-        absolute_time_shift_ms(Some(95389.385), 95379.39, 70.0),
-        -95379390
-    );
-    assert_eq!(absolute_time_shift_ms(Some(10.01), 95379.39, 70.0), 0);
-    assert_eq!(absolute_time_shift_ms(None, 95379.39, 70.0), 0);
 }
 
 #[test]
@@ -105,32 +66,28 @@ fn an_opus_bitrate_libopus_would_refuse_is_lowered_to_its_limit() {
 #[test]
 fn tracks_mkvmerge_takes_from_the_source_keep_their_place() {
     let sources = Sources {
-        extracted_audio: vec![0, 2],
-        source_audio: vec![(1, 5)],
+        extracted_audio: vec![0, 1],
         extracted_subtitles: vec![0, 2],
         source_subtitles: vec![(1, 7)],
         video_options: vec![],
         tracks_options: vec![],
         source_options: vec![],
         captions: None,
-        probe: &[],
         stem: String::new(),
     };
     assert_eq!(
         track_order(&[0], &sources, 2),
-        [(0, 0), (1, 0), (2, 5), (1, 1), (1, 2), (2, 7), (1, 3)]
+        [(0, 0), (1, 0), (1, 1), (1, 2), (2, 7), (1, 3)]
     );
 
     let only_source = Sources {
         extracted_audio: vec![],
-        source_audio: vec![(0, 1)],
         extracted_subtitles: vec![],
-        source_subtitles: vec![],
+        source_subtitles: vec![(0, 1)],
         video_options: vec![],
         tracks_options: vec![],
         source_options: vec![],
         captions: None,
-        probe: &[],
         stem: String::new(),
     };
     assert_eq!(
@@ -197,52 +154,6 @@ fn a_bcp_47_tag_is_kept_only_where_both_tools_agree_on_the_track() {
         ),
         tags(&["zh-Hant"])
     );
-}
-
-#[test]
-fn a_ts_language_list_becomes_what_mkvmerge_read_for_that_pid() {
-    let twin = |number, legacy, ietf| Twin {
-        number: Some(number),
-        legacy,
-        ietf,
-    };
-    let tags = |t: &[&str]| {
-        t.iter()
-            .map(|t| (!t.is_empty()).then(|| t.to_string()))
-            .collect::<Vec<_>>()
-    };
-
-    let ts = [
-        twin(0x101, Some("ger"), Some("de")),
-        twin(0x102, Some("ger"), Some("de")),
-        twin(0x103, Some("fre"), None),
-    ];
-    let ours = [
-        (Some("0x101"), Some("ger,eng")),
-        (Some("0x102"), Some("ger")),
-        (Some("0x103"), Some("fre,eng")),
-    ];
-    assert_eq!(matched_tags(&ours, &ts), tags(&["de", "de", "fre"]));
-
-    let ours = [
-        (Some("0x100"), Some("eng")),
-        (Some("0x101"), Some("ger,eng")),
-        (Some("0x103"), Some("fre,eng")),
-    ];
-    assert_eq!(matched_tags(&ours, &ts), tags(&["", "de", "fre"]));
-
-    let unknown_first = [twin(0x101, None, None), twin(0x102, Some("fre"), None)];
-    let ours = [
-        (Some("0x101"), Some("zzz,eng")),
-        (Some("0x102"), Some("fre,eng")),
-    ];
-    assert_eq!(matched_tags(&ours, &unknown_first), tags(&["", "fre"]));
-    let ours = [
-        (Some("0x100"), Some("eng")),
-        (Some("0x101"), Some("zzz,eng")),
-        (Some("0x109"), Some("zzz,eng")),
-    ];
-    assert_eq!(matched_tags(&ours, &unknown_first), tags(&["", "", ""]));
 }
 
 #[test]
@@ -553,7 +464,6 @@ fn only_packets_mostly_inside_the_skipped_samples_are_dropped() {
 fn samples_without_a_matroska_codec_id_keep_their_depth() {
     let track = |fmt: &str, bits: u32| AudioTrack {
         audio_index: 0,
-        stream_index: 0,
         codec_name: "pcm_bluray".into(),
         profile: None,
         channels: Some(2),
@@ -562,7 +472,6 @@ fn samples_without_a_matroska_codec_id_keep_their_depth() {
         bits_per_raw_sample: bits,
         sample_fmt: fmt.into(),
         initial_padding: 0,
-        stream_id: None,
         language: None,
         title: None,
         bit_rate: None,
@@ -635,7 +544,6 @@ fn the_plan_names_each_track_by_its_source_index_its_layout_and_a_differing_layo
                 },
             ),
         ],
-        probe: &[],
         stem: "test".into(),
     };
     assert_eq!(
@@ -744,7 +652,6 @@ fn a_title_that_is_only_the_codec_name_is_not_doubled() {
 fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
     AudioTrack {
         audio_index: 0,
-        stream_index: 1,
         codec_name: codec.into(),
         profile: None,
         channels: Some(6),
@@ -753,7 +660,6 @@ fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
         bits_per_raw_sample: 0,
         sample_fmt: "fltp".into(),
         initial_padding: 0,
-        stream_id: None,
         language: Some("eng".into()),
         title: title.map(str::to_owned),
         bit_rate: Some(448_000),
@@ -865,11 +771,9 @@ fn only_the_tracks_avet_encodes_get_provenance_tags() {
     let plan = AudioPlan {
         tracks: vec![
             planned(0, Action::Copy { preroll: 0 }),
-            planned(1, Action::FromSource { id: 4 }),
-            planned(2, Action::Pcm { codec: "pcm_s16le" }),
-            planned(3, opus_to("5.1")),
+            planned(1, Action::Pcm { codec: "pcm_s16le" }),
+            planned(2, opus_to("5.1")),
         ],
-        probe: &[],
         stem: "test".into(),
     };
     let tags = plan.provenance("Film & Co.mkv");
@@ -908,7 +812,6 @@ fn the_settings_tag_names_the_layout_written_and_the_source_tag_the_source_one()
             lossless: true,
             action: eac3_to("5.1(side)", 6),
         }],
-        probe: &[],
         stem: "test".into(),
     };
     let tags = plan.provenance("film.mkv");
@@ -936,10 +839,8 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
     let plan = AudioPlan {
         tracks: vec![
             planned(0, opus_to("5.1"), "Dolby Digital Plus 5.1 (Opus)"),
-            planned(1, Action::FromSource { id: 4 }, "AAC 2.0"),
-            planned(2, Action::Copy { preroll: 0 }, ""),
+            planned(1, Action::Copy { preroll: 0 }, ""),
         ],
-        probe: &[],
         stem: "test".into(),
     };
     let subtitles = crate::subtitle::SubtitlePlan {
@@ -974,12 +875,7 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
     );
     assert_eq!(
         text(&sources.source_options),
-        [
-            "--track-name",
-            "4:AAC 2.0",
-            "--track-name",
-            "9:SRT (Forced)"
-        ]
+        ["--track-name", "9:SRT (Forced)"]
     );
     assert!(sources.video_options.is_empty());
 }
@@ -1016,4 +912,17 @@ fn fonts_are_the_attachments_mpv_loads_as_fonts() {
     assert!(!is_font("image/jpeg", "cover.jpg"));
     assert!(!is_font("text/plain", "release.nfo"));
     assert!(!is_font("application/octet-stream", ".ttf"));
+}
+
+#[test]
+fn mkvmerge_warnings_that_differ_only_in_numbers_are_logged_once_per_track() {
+    let output = "Progress: 0%\rProgress: 4%Warning: 'tracks.mkv' track 0: This audio track contains 8 bytes of invalid data which were skipped\nProgress: 9%\rWarning: 'tracks.mkv' track 0: This audio track contains 16 bytes of invalid data which were skipped\rWarning: 'tracks.mkv' track 1: This audio track contains 8 bytes of invalid data which were skipped\nWarning: 'tracks.mkv' track 0: This audio track contains 24 bytes of invalid data which were skipped\nProgress: 100%\n";
+    assert_eq!(
+        mkvmerge_warnings(output),
+        [
+            "Warning: 'tracks.mkv' track 0: This audio track contains 8 bytes of invalid data which were skipped (and 2 more like it)",
+            "Warning: 'tracks.mkv' track 1: This audio track contains 8 bytes of invalid data which were skipped",
+        ]
+    );
+    assert!(mkvmerge_warnings("Progress: 100%\n").is_empty());
 }

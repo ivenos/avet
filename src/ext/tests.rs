@@ -404,3 +404,32 @@ fn a_command_name_with_parentheses_does_not_shift_the_stat_fields() {
     );
     assert_eq!(parent_and_group("42 (sh) S"), None);
 }
+
+#[test]
+fn a_failure_is_summed_up_as_the_step_and_the_line_of_the_tool_that_names_the_cause() {
+    let remux = "ffmpeg remux failed (exit status: 234):\n[36 earlier lines]\n[h264 @ 0x562d7689f040] no frame!\n[h264 @ 0x562d7689f040] error while decoding MB 0 26, bytestream 32810\n[matroska @ 0x562d768a1b40] Can't write packet with unknown timestamp\n[vost#0:0/copy @ 0x562d76d23ac0] Error submitting a packet to the muxer: Invalid argument\n    Last message repeated 1 times\n[out#0/matroska @ 0x562d76908640] Error muxing a packet\n[out#0/matroska @ 0x562d76908640] Task finished with error: Invalid argument\n[out#0/matroska @ 0x562d76908640] Terminating thread with error: Invalid argument\n";
+    for (reason, shown) in [
+        (
+            "encoder (chunk 00003) exited with 1",
+            "encoder (chunk 00003) exited with 1",
+        ),
+        (
+            remux,
+            "ffmpeg remux failed (exit status: 234): [matroska] Can't write packet with unknown timestamp",
+        ),
+        (
+            "Film.mkv: ffmpeg failed (exit status: 1):\n[in#0 @ 0x55d8f4607b40] Error opening input: No such file or directory\nConversion failed!",
+            "Film.mkv: ffmpeg failed (exit status: 1): [in#0] Error opening input: No such file or directory",
+        ),
+        (
+            "mkvmerge failed (exit status: 2):\nmkvmerge v104.0\nThe file could not be opened.\n",
+            "mkvmerge failed (exit status: 2): The file could not be opened.",
+        ),
+        (
+            "chunk 00003 exited with 1\nSvt[error]: bad option",
+            "chunk 00003 exited with 1: Svt[error]: bad option",
+        ),
+    ] {
+        assert_eq!(short_reason(reason), shown);
+    }
+}

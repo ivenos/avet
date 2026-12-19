@@ -160,7 +160,8 @@ fn an_encoding_job_is_drawn_like_the_approved_draft() {
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ done ─────────────────────────────────────────────────────────────────────────────────────╮
  │ ✓ The Batman (2022).mkv                                      51.8 GB → 3.9 GB  7 %  3h 02m │
- │ ✗ Broken.mkv                                 failed: encoder (chunk 00003) exited with 1:… │
+ │ ✗ Broken.mkv                                                                        failed │
+ │   encoder (chunk 00003) exited with 1: Error: unknown option                               │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯";
     assert_eq!(plain_frame(&encoding(), 96), expected[1..]);
 }
@@ -396,7 +397,8 @@ fn a_failure_avet_retries_is_shown_as_retrying_not_as_failed() {
         .find(|line| line.contains("Broken.mkv"))
         .unwrap();
     assert!(line.starts_with(" │ ▲ Broken.mkv "), "{line}");
-    assert!(line.contains(" retrying: encoder (chunk 00003)"), "{line}");
+    assert!(line.ends_with(" retrying │"), "{line}");
+    assert!(frame.contains(" │   encoder (chunk 00003) exited with 1: Error: unknown option "));
     assert!(!frame.contains('✗') && !frame.contains("failed"));
     let colored = render(&retrying(), 96, usize::MAX, true).join("\n");
     assert!(colored.contains("\x1b[38;2;245;194;17m▲ \x1b[0m"));

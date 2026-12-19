@@ -33,33 +33,6 @@ const CAPTIONS: [(&str, i64, i64, &str, &str); 3] = [
     ("captions_padding", 0, 0, "120", "4"),
 ];
 
-fn cut_at_packet(
-    dir: &Path,
-    avet: &Tools,
-    source: &str,
-    packet: usize,
-    name: &str,
-) -> Result<(), String> {
-    let positions = run(
-        name,
-        avet.cmd("ffprobe")
-            .args("-v error -select_streams v:0 -show_entries packet=pos -of default=nw=1:nk=1")
-            .arg(source),
-    )?
-    .text();
-    let pos: usize = positions
-        .lines()
-        .nth(packet - 1)
-        .and_then(|line| line.trim().parse().ok())
-        .ok_or_else(|| format!("{name}: {source} has no position for packet {packet}"))?;
-    let data = load(dir, source)?;
-    let cut = data
-        .get(pos / 188 * 188..)
-        .ok_or_else(|| format!("{name}: packet {packet} starts after the end of {source}"))?;
-    write(&dir.join(name), cut);
-    Ok(())
-}
-
 // The pattern as real sources carry it: GOP structures and containers, audio codecs and
 // channel layouts, bitmap and text subtitles, color descriptions.
 pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
@@ -227,89 +200,8 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
         "audio_codecs.m2ts",
         ff(avet)
             .args("-i pattern.mkv -map 0:v -c:v copy -map 0:a:0 -map 0:a:0 -map 0:a:0 -map 0:a:0")
-            .args("-map 0:a:0 -map 0:a:0 -c:a:0 pcm_bluray -sample_fmt:a:0 s32 -c:a:1 truehd")
-            .args("-c:a:2 dca -c:a:3 ac3 -c:a:4 s302m -c:a:5 aac -strict -2 -mpegts_m2ts_mode 1")
-            .args("-mpegts_flags latm audio_codecs.m2ts"),
-    )?;
-    run(
-        "audio_latm.ts",
-        ff(avet)
-            .args("-i pattern.mkv -map 0:v -c:v copy -map 0:a:0 -map 0:a:0 -c:a:0 aac -c:a:1 ac3")
-            .args("-metadata:s:a:0 language=ger -metadata:s:a:1 language=eng")
-            .args("-mpegts_flags latm audio_latm.ts"),
-    )?;
-    // The second track starts 10 s in, after the 7 s ffmpeg reads of an MPEG-TS by default.
-    run(
-        "late_main.ts",
-        ff(avet)
-            .args("-f lavfi -i")
-            .arg(pattern("320x180", "25", "yuv420p"))
-            .args("-f lavfi -i")
-            .arg(format!(
-                "aevalsrc=exprs={BEEP}|{BEEP}:c=stereo:s=48000:d=16"
-            ))
-            .args("-frames:v 400 -map 0:v -map 1:a -c:v mpeg2video -q:v 2 -c:a ac3")
-            .args("-metadata:s:a:0 language=ger -f mpegts late_main.ts"),
-    )?;
-    run(
-        "audio_late.ac3",
-        ff(avet)
-            .args("-f lavfi -i")
-            .arg(format!("aevalsrc=exprs={BEEP}|{BEEP}:c=stereo:s=48000:d=5"))
-            .args("-c:a ac3 -f ac3 audio_late.ac3"),
-    )?;
-    run(
-        "audio_late.ts",
-        ff(avet)
-            .args("-i late_main.ts -itsoffset 10 -i audio_late.ac3 -map 0 -map 1 -c copy")
-            .args("-metadata:s:a:1 language=eng -f mpegts audio_late.ts"),
-    )?;
-    run(
-        "audio_late_first.ts",
-        ff(avet)
-            .args("-i late_main.ts -itsoffset 10 -i audio_late.ac3 -map 0:v -map 1 -map 0:a")
-            .args("-c copy -metadata:s:a:0 language=eng -f mpegts audio_late_first.ts"),
-    )?;
-    // ffprobe gives a LATM stream no type until it reads a packet of it.
-    run(
-        "audio_late_latm.only.ts",
-        ff(avet)
-            .args("-f lavfi -i")
-            .arg(format!("aevalsrc=exprs={BEEP}|{BEEP}:c=stereo:s=48000:d=5"))
-            .args("-c:a aac -mpegts_flags latm -f mpegts audio_late_latm.only.ts"),
-    )?;
-    run(
-        "audio_late_latm.ts",
-        ff(avet)
-            .args("-i late_main.ts -itsoffset 10 -i audio_late_latm.only.ts -map 0:v -map 1")
-            .args("-map 0:a -c copy -metadata:s:a:0 language=eng -disposition:a:1 visual_impaired")
-            .args("-f mpegts audio_late_latm.ts"),
-    )?;
-    // A recording started before the show: the second track begins 4 minutes in.
-    run(
-        "late4_main.ts",
-        ff(avet)
-            .args("-f lavfi -i testsrc2=size=160x90:rate=25 -f lavfi -i")
-            .arg(format!(
-                "aevalsrc=exprs={BEEP}|{BEEP}:c=stereo:s=48000:d=320"
-            ))
-            .args("-frames:v 8000 -map 0:v -map 1:a -c:v mpeg2video -q:v 8 -c:a ac3 -b:a 96k")
-            .args("-metadata:s:a:0 language=ger -f mpegts late4_main.ts"),
-    )?;
-    run(
-        "audio_late4.ts",
-        ff(avet)
-            .args("-i late4_main.ts -itsoffset 240 -i audio_late.ac3 -map 0 -map 1 -c copy")
-            .args("-metadata:s:a:1 language=eng -f mpegts audio_late4.ts"),
-    )?;
-    // mkvmerge looks for tracks in the first 10 MB; the second LATM starts after the 5 minutes avet probes.
-    run(
-        "audio_late_latm4.ts",
-        ff(avet)
-            .args("-i late4_main.ts -itsoffset 240 -i audio_late_latm.only.ts -itsoffset 310")
-            .args("-i audio_late_latm.only.ts -map 0:v -map 1 -map 2 -map 0:a -c copy -copyts")
-            .args("-metadata:s:a:0 language=eng -metadata:s:a:1 language=fre")
-            .args("-f mpegts audio_late_latm4.ts"),
+            .args("-c:a:0 pcm_bluray -sample_fmt:a:0 s32 -c:a:1 truehd -c:a:2 dca -c:a:3 ac3")
+            .args("-strict -2 -mpegts_m2ts_mode 1 audio_codecs.m2ts"),
     )?;
     run(
         "audio_codecs.mp4",
@@ -366,7 +258,7 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             .args("-map 1:a -c:v copy -c:a aac -b:a 128k -cutoff 16000 -frames:v 48 tone_32k.mkv"),
     )?;
 
-    eprintln!("  subs_bitmap.{{mkv,m2ts}}, subs_dvb.ts, subs_text.mp4, subs_ttml.mp4");
+    eprintln!("  subs_bitmap.{{mkv,m2ts}}, subs_text.mp4, subs_ttml.mp4");
     run(
         "subs_bitmap.mkv",
         ff(avet)
@@ -381,13 +273,6 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
         ff(avet)
             .args("-copyts -i pattern.mkv -i eng.sup -i ger.sup -map 0:v -map 0:a:0 -map 1 -map 2")
             .args("-c:v copy -c:a ac3 -c:s copy -mpegts_m2ts_mode 1 subs_bitmap.m2ts"),
-    )?;
-    run(
-        "subs_dvb.ts",
-        ff(avet)
-            .args("-copyts -i pattern.mkv -i ger.sup -i eng.sup -map 0:v -map 0:a:0 -map 1 -map 2")
-            .args("-c:v copy -c:a mp2 -c:s dvbsub -metadata:s:s:0 language=ger")
-            .args("-metadata:s:s:1 language=eng subs_dvb.ts"),
     )?;
     run(
         "subs_text.mp4",
@@ -473,7 +358,7 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             .args("-q -o subs_reach_lead.mkv --sync 0:5000 --sync 1:5000 gop_h264.mkv lead.srt"),
     )?;
 
-    eprintln!("  subs_pgs_reach.mkv, subs_dvb_reach.ts");
+    eprintln!("  subs_pgs_reach.{{mkv,m2ts}}");
     run(
         "subs_pgs_reach.mkv",
         avet.cmd("mkvmerge")
@@ -482,22 +367,10 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             .args("--subtitle-tracks 2 --sync 2:3000 subs_bitmap.mkv"),
     )?;
     run(
-        "subs_dvb_reach.ts",
-        ff(avet).args(
-            "-itsoffset 4.5 -i subs_dvb.ts -i subs_dvb.ts -map 0:v -map 0:a -map 1:s:1 -c copy subs_dvb_reach.ts",
-        ),
-    )?;
-
-    eprintln!("  two_programs.ts");
-    run(
-        "two_programs.ts",
+        "subs_pgs_reach.m2ts",
         ff(avet)
-            .args("-i subs_dvb.ts -f lavfi -i sine=f=300:r=48000:d=8 -map 0:v -map 0:a -map 0:s:0")
-            .args("-map 0:v -map 1:a -map 0:s:1 -c:v copy -c:s copy -c:a mp2 -t 8")
-            .args("-metadata:s:a:0 language=eng -metadata:s:a:1 language=fra")
-            .args("-metadata:s:s:0 language=ger -metadata:s:s:1 language=spa")
-            .args("-program title=One:st=0:st=1:st=2 -program title=Two:st=3:st=4:st=5")
-            .args("-f mpegts two_programs.ts"),
+            .args("-itsoffset 4.5 -i subs_bitmap.m2ts -i subs_bitmap.m2ts -map 0:v -map 0:a -map 1:s:0")
+            .args("-c copy -mpegts_m2ts_mode 1 subs_pgs_reach.m2ts"),
     )?;
 
     eprintln!(
@@ -563,38 +436,6 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
         )?;
     }
 
-    // Joined mid-GOP like a recording: FFMS2 counts the frames before the first keyframe, ffmpeg drops them.
-    eprintln!("  cut_gop.ts");
-    run(
-        "gop.ts",
-        ff(avet)
-            .args("-f lavfi -i smptebars=size=320x180:rate=25")
-            .args("-f lavfi -i rgbtestsrc=size=320x180:rate=25")
-            .args("-f lavfi -i testsrc2=size=320x180:rate=25")
-            .args("-f lavfi -i yuvtestsrc=size=320x180:rate=25")
-            .args("-filter_complex [0]trim=end_frame=75[a];[1]trim=end_frame=75[b];[2]trim=end_frame=75[c];[3]trim=end_frame=75[d];[a][b][c][d]concat=n=4,format=yuv420p")
-            .args("-c:v libx264 -preset veryfast -g 50 -bf 3 -sc_threshold 0 -f mpegts gop.ts"),
-    )?;
-    cut_at_packet(dir, avet, "gop.ts", 80, "cut_gop.ts")?;
-
-    eprintln!("  ts_overlap.ts");
-    let x264 = "-c:v libx264 -preset veryfast -qp 14 -pix_fmt yuv420p -g 48 -bf 2 -sc_threshold 0 -muxdelay 0";
-    run(
-        "overlap_a.ts",
-        ff(avet)
-            .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 200")
-            .args(x264)
-            .arg("overlap_a.ts"),
-    )?;
-    run(
-        "overlap_b.ts",
-        ff(avet)
-            .args("-f lavfi -i testsrc2=size=320x180:rate=24,hue=h=90 -frames:v 280")
-            .args(x264)
-            .args("-output_ts_offset 8.3333 overlap_b.ts"),
-    )?;
-    join(dir, &["overlap_a.ts", "overlap_b.ts"], "ts_overlap.ts")?;
-
     eprintln!("  late_start.mp4");
     run(
         "late_plain.mkv",
@@ -614,17 +455,7 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
         ),
     )?;
 
-    eprintln!("  lang_multi.ts, lang_bad.ts, lang_video.mkv");
-    run(
-        "lang_multi.ts",
-        ff(avet)
-            .args("-i subs_dvb.ts -map 0 -c copy -metadata:s:a:0 language=ger,eng")
-            .args("-metadata:s:s:0 language=ger,ger lang_multi.ts"),
-    )?;
-    run(
-        "lang_bad.ts",
-        ff(avet).args("-i subs_dvb.ts -map 0 -c copy -metadata:s:a:0 language=zzz,eng lang_bad.ts"),
-    )?;
+    eprintln!("  lang_video.mkv");
     run(
         "lang_video.mkv",
         ff(avet)
@@ -682,9 +513,7 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
         ff(avet).args("-i pattern.mkv -map 0:a:0 -c:a copy audio_only.mkv"),
     )?;
 
-    eprintln!(
-        "  captions.ts, captions_late.ts, captions_padding.ts, captions_cut.ts, captions_h264.mkv"
-    );
+    eprintln!("  captions.ts, captions_late.ts, captions_padding.ts, captions_h264.mkv");
     run(
         "plain.m2v",
         ff(avet)
@@ -709,7 +538,6 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
                 .arg(&name),
         )?;
     }
-    cut_at_packet(dir, avet, "captions.ts", 6, "captions_cut.ts")?;
     write(&dir.join("captions.m2v"), captions(&plain, 30, 0));
     run(
         "captions_h264.mkv",
@@ -737,16 +565,11 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             "after_sound.srt",
             "lead.srt",
             "one_picture.mkv",
-            "gop.ts",
-            "overlap_a.ts",
-            "overlap_b.ts",
             "late_plain.mkv",
             "late_chapters.txt",
             "switch_stereo.ac3",
             "switch_51.ac3",
             "switch.ac3",
-            "late_main.ts",
-            "late4_main.ts",
         ],
     );
     for i in 0..LAYOUTS.len() {

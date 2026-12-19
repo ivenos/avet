@@ -16,6 +16,9 @@ static DISK_FULL_ARGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 static SPAWNING: RwLock<()> = RwLock::new(());
 
+/// ffmpeg input options that decode AV1 without its film grain, as FFMS2 does for the encoder.
+pub const WITHOUT_FILM_GRAIN: [&str; 2] = ["-export_side_data", "film_grain"];
+
 /// Resolves an external CLI tool: sibling of the avet binary first, then PATH.
 pub fn external_bin(name: &str) -> OsString {
     if let Some(sibling) = sibling_of_exe(name)
@@ -165,6 +168,35 @@ pub fn exit_within(
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => return None,
         }
+    }
+}
+
+pub fn short_reason(reason: &str) -> String {
+    let mut lines = reason.lines().map(str::trim).filter(|l| !l.is_empty());
+    let step = lines.next().unwrap_or_default();
+    match lines.filter(|l| !aftermath(l)).next_back().map(without_address) {
+        Some(cause) if step.ends_with(':') => format!("{step} {cause}"),
+        Some(cause) => format!("{step}: {cause}"),
+        None => step.to_owned(),
+    }
+}
+
+/// ffmpeg repeats a muxer's or encoder's error from its output threads after the line that names it.
+fn aftermath(line: &str) -> bool {
+    let wrapper = ["[out#", "[vost#", "[aost#", "[sost#", "[dost#"];
+    line.starts_with("Last message repeated")
+        || line == "Conversion failed!"
+        || (line.starts_with('[') && line.ends_with(" earlier lines]"))
+        || wrapper.iter().any(|w| line.starts_with(w))
+}
+
+fn without_address(line: &str) -> String {
+    match line
+        .find(" @ 0x")
+        .and_then(|at| Some((at, at + line[at..].find(']')?)))
+    {
+        Some((at, end)) => format!("{}{}", &line[..at], &line[end..]),
+        None => line.to_owned(),
     }
 }
 

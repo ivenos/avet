@@ -7,6 +7,7 @@ use std::os::raw::{c_char, c_double, c_int, c_uint};
 use std::path::Path;
 use std::sync::{Once, OnceLock};
 
+use crate::av1::{FilmGrain, GrainModel};
 use crate::ext::external_bin;
 
 const FFMS_ERROR_BUFFER_SIZE: usize = 1024;
@@ -125,6 +126,111 @@ pub struct FFMS_VideoProperties {
     pub content_light_level_max: c_uint,
     pub content_light_level_average: c_uint,
     pub flip: c_int,
+}
+
+// libavutil's AVFilmGrainAOMParams, which FFMS_GetFrameFilmGrain hands out.
+#[repr(C)]
+struct AVFilmGrainAOMParams {
+    num_y_points: c_int,
+    y_points: [[u8; 2]; 14],
+    chroma_scaling_from_luma: c_int,
+    num_uv_points: [c_int; 2],
+    uv_points: [[[u8; 2]; 10]; 2],
+    scaling_shift: c_int,
+    ar_coeff_lag: c_int,
+    ar_coeffs_y: [i8; 24],
+    ar_coeffs_uv: [[i8; 25]; 2],
+    ar_coeff_shift: c_int,
+    grain_scale_shift: c_int,
+    uv_mult: [c_int; 2],
+    uv_mult_luma: [c_int; 2],
+    uv_offset: [c_int; 2],
+    overlap_flag: c_int,
+    limit_output_range: c_int,
+}
+
+impl AVFilmGrainAOMParams {
+    /// libavutil keeps the multipliers and offsets less 128 and 256; what the bitstream leaves out reads as 0.
+    fn film_grain(&self, seed: u64) -> FilmGrain {
+        let lag = self.ar_coeff_lag.clamp(0, 3) as usize;
+        let luma_coeffs = 2 * lag * (lag + 1);
+        let count = |n: c_int, max: usize| usize::try_from(n).unwrap_or(0).min(max);
+        let y_points = self.y_points[..count(self.num_y_points, 14)].to_vec();
+        let coded = |coeffs: &[i8], n: usize, coded: bool| {
+            let mut out = vec![0; n];
+            if coded {
+                out[..coeffs.len().min(n)].copy_from_slice(&coeffs[..coeffs.len().min(n)]);
+            }
+            out
+        };
+        let chroma_coded = luma_coeffs + usize::from(!y_points.is_empty());
+        let chroma = |plane: usize| {
+            let points = self.uv_points[plane][..count(self.num_uv_points[plane], 10)].to_vec();
+            let coeffs = coded(
+                &self.ar_coeffs_uv[plane][..chroma_coded],
+                luma_coeffs + 1,
+                !points.is_empty() || self.chroma_scaling_from_luma != 0,
+            );
+            let mult = if points.is_empty() {
+                (0, 0, 0)
+            } else {
+                (
+                    (self.uv_mult[plane] + 128).clamp(0, 255) as u8,
+                    (self.uv_mult_luma[plane] + 128).clamp(0, 255) as u8,
+                    (self.uv_offset[plane] + 256).clamp(0, 511) as u16,
+                )
+            };
+            (points, coeffs, mult)
+        };
+        let (cb_points, ar_coeffs_cb, (cb_mult, cb_luma_mult, cb_offset)) = chroma(0);
+        let (cr_points, ar_coeffs_cr, (cr_mult, cr_luma_mult, cr_offset)) = chroma(1);
+        FilmGrain {
+            seed: seed as u16,
+            model: GrainModel {
+                ar_coeff_lag: lag as u8,
+                ar_coeff_shift: self.ar_coeff_shift as u8,
+                grain_scale_shift: self.grain_scale_shift as u8,
+                scaling_shift: self.scaling_shift as u8,
+                chroma_scaling_from_luma: self.chroma_scaling_from_luma != 0,
+                overlap: self.overlap_flag != 0,
+                cb_mult,
+                cb_luma_mult,
+                cb_offset,
+                cr_mult,
+                cr_luma_mult,
+                cr_offset,
+                ar_coeffs_y: coded(&self.ar_coeffs_y, luma_coeffs, !y_points.is_empty()),
+                y_points,
+                cb_points,
+                cr_points,
+                ar_coeffs_cb,
+                ar_coeffs_cr,
+            },
+        }
+    }
+}
+
+type GetFrameFilmGrain =
+    unsafe extern "C" fn(*mut FFMS_VideoSource, *mut u64) -> *const AVFilmGrainAOMParams;
+
+unsafe extern "C" {
+    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const c_char) -> *mut std::ffi::c_void;
+}
+
+fn frame_film_grain() -> Option<GetFrameFilmGrain> {
+    // By name at run time: only an FFMS2 with packaging/ffms2-export-film-grain.patch has it, and any other applies the grain itself.
+    static GET: OnceLock<Option<GetFrameFilmGrain>> = OnceLock::new();
+    *GET.get_or_init(|| {
+        let symbol = unsafe { dlsym(std::ptr::null_mut(), c"FFMS_GetFrameFilmGrain".as_ptr()) };
+        (!symbol.is_null()).then(|| unsafe {
+            std::mem::transmute::<*mut std::ffi::c_void, GetFrameFilmGrain>(symbol)
+        })
+    })
+}
+
+/// Whether FFMS2 decodes AV1 without its film grain.
+pub fn exports_film_grain() -> bool {
+    frame_film_grain().is_some()
 }
 
 #[link(name = "ffms2")]
@@ -378,9 +484,6 @@ pub fn pixel_layout_of(name: &str) -> Option<PixelLayout> {
 
 fn descriptor(pix_fmt: c_int) -> Option<&'static AVPixFmtDescriptor> {
     type DescGet = unsafe extern "C" fn(c_int) -> *const AVPixFmtDescriptor;
-    unsafe extern "C" {
-        fn dlsym(handle: *mut std::ffi::c_void, symbol: *const c_char) -> *mut std::ffi::c_void;
-    }
     // By name at run time: libffms2 has libavutil in the process, and no build needs FFmpeg's headers for it.
     static DESC_GET: OnceLock<Option<DescGet>> = OnceLock::new();
     let desc_get = (*DESC_GET.get_or_init(|| {
@@ -491,14 +594,6 @@ pub struct VideoInfo {
     pub num_frames: u32,
     pub pixel_format: PixelFormat,
     pub rotated_or_mirrored: bool,
-}
-
-thread_local! {
-    static RESIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub fn take_resized() -> bool {
-    RESIZED.replace(false)
 }
 
 pub struct VideoSource {
@@ -650,6 +745,22 @@ impl VideoSource {
             .collect()
     }
 
+    /// The film grain of frames `start..=end`, which FFMS2 leaves out of the pictures.
+    pub fn film_grain(&mut self, start: u64, end: u64) -> Result<Vec<Option<FilmGrain>>> {
+        let get = frame_film_grain().context("this FFMS2 applies the film grain itself")?;
+        let mut ei = ErrorInfo::new();
+        (start..=end)
+            .map(|n| {
+                if unsafe { FFMS_GetFrame(self.ptr, n as c_int, &mut ei.raw) }.is_null() {
+                    bail!("FFMS_GetFrame({n}) failed: {}", ei.message());
+                }
+                let mut seed = 0;
+                let params = unsafe { get(self.ptr, &mut seed).as_ref() };
+                Ok(params.map(|p| p.film_grain(seed)))
+            })
+            .collect()
+    }
+
     /// div_ceil: a Y4M reader takes ceil(w/2) x ceil(h/2) from the header.
     fn chroma_geometry(
         out_w: usize,
@@ -748,14 +859,6 @@ impl VideoSource {
                     info.height
                 );
             }
-            if (
-                frame_ref.encoded_width as u32,
-                frame_ref.encoded_height as u32,
-            ) != (info.width, info.height)
-            {
-                RESIZED.set(true);
-            }
-
             writer.write_all(b"FRAME\n").context("write FRAME marker")?;
 
             if let Some(out) = hdr_metadata.as_deref_mut() {

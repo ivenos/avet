@@ -219,7 +219,7 @@ pub fn audio_format(codec: &str, profile: Option<&str>) -> String {
             "DTS Express" => "DTS Express",
             _ => "DTS",
         },
-        "aac" | "aac_latm" => match profile {
+        "aac" => match profile {
             "HE-AAC" => "HE-AAC",
             "HE-AACv2" => "HE-AACv2",
             "xHE-AAC" => "xHE-AAC",
@@ -238,10 +238,10 @@ pub fn audio_format(codec: &str, profile: Option<&str>) -> String {
     .to_string()
 }
 
-/// By the codec written: avet converts MP4 text to SRT, and mkvmerge teletext.
+/// By the codec written: avet converts MP4 text to SRT.
 pub fn subtitle_format(codec: &str) -> String {
     match codec {
-        "subrip" | "srt" | "text" | "mov_text" | "dvb_teletext" => "SRT",
+        "subrip" | "srt" | "text" | "mov_text" => "SRT",
         "ass" => "ASS",
         "ssa" => "SSA",
         "hdmv_pgs_subtitle" => "PGS",
@@ -249,7 +249,6 @@ pub fn subtitle_format(codec: &str) -> String {
         "dvb_subtitle" => "DVB",
         "webvtt" => "WebVTT",
         "hdmv_text_subtitle" => "TextST",
-        "arib_caption" => "ARIB",
         other => return other.to_uppercase(),
     }
     .to_string()
@@ -399,7 +398,7 @@ pub(crate) fn known_channels(text: &str) -> Option<String> {
     })
 }
 
-/// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode.
+/// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode, unless the rest names the track's own format and layout.
 pub fn retitle(template: &str, track: &Track) -> String {
     let title = track.title.map(str::trim).unwrap_or_default();
     let flags = flags(track.kind, track.disposition, track.title);
@@ -421,6 +420,10 @@ pub fn retitle(template: &str, track: &Track) -> String {
     } else {
         known_format(&before)
     };
+    let own_format = audio_format(track.codec, track.profile);
+    let source = source.filter(|&format| {
+        format != own_format || known_channels(&before).is_some_and(|c| c != written)
+    });
     let (format, channels, codec_channels, codec, title) = match source {
         Some(format) => {
             let channels = known_channels(&before).unwrap_or_else(|| written.clone());

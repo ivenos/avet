@@ -47,6 +47,8 @@ const VERSION: &str = match option_env!("AVET_VERSION") {
     _ => "dev",
 };
 
+const ORPHAN_SWEEP: Duration = Duration::from_secs(3600);
+
 const USAGE: &str = "usage: avet [--version | --help]
        avet status
        avet retitle [--profile PROFILE] [--apply] PATH...
@@ -118,7 +120,12 @@ fn main() -> Result<()> {
     };
     let _status = status::start(&input_dir, &output_dir, ctx.poll, shows_view());
 
+    let mut swept: Option<std::time::Instant> = None;
     loop {
+        if swept.is_none_or(|at| at.elapsed() >= ORPHAN_SWEEP) {
+            resume::remove_orphans(&input_dir, &output_dir);
+            swept = Some(std::time::Instant::now());
+        }
         let scanned = scanner::scan(&input_dir, &output_dir).map(|jobs| {
             jobs.into_iter()
                 .filter(|j| job::RETRIES.due(j))

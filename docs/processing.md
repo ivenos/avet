@@ -8,24 +8,24 @@
 - A video with soft telecine throughout is encoded at the film's 23.976 or 24 frames per second.
 - Where soft telecine covers only parts of a video, its film frames get even timestamps and aren't deinterlaced.
 - Aspect ratio, the color description, HDR10, HLG and HDR10+ metadata and the offsets between streams are kept.
+- An AV1 source's film grain is kept: the encoder gets the picture without it and the source's grain for every frame, in place of `film-grain` and `film-grain-denoise` from `encode.toml`.
 - The flags of each track, such as default and forced, are kept. MPEG-TS, AVI and FLV have no default flag, so from them the first video and the first audio track are marked default.
 - A source whose color matrix, color range or transfer changes inside the video fails with a `.failed` marker. avet checks the start and the points at 20, 50 and 80 % of the video. A change it doesn't see there, and any switch between SDR and HLG, leaves the whole output with the colors of the start.
-- From a transport stream with several programs, only the video, sound and subtitles of the first video's program are kept.
-- With `video = "copy"`, a transport stream with several programs keeps the video of every program.
-- A TS joined from several recordings can show wrong pictures at a seam where its parts overlap by part of a frame or where one starts inside a group of pictures.
 - A text subtitle that starts before the first picture and runs into it starts at the first picture. One that ends before it is dropped.
 - A bitmap subtitle still on screen at the first picture starts there. Earlier bitmap subtitles are dropped.
 - A folder without `encode.toml` is skipped, with a warning if it holds videos. A video directly in `input/` is skipped with a warning.
 - An `encode.toml` in a folder inside a profile is ignored with a warning.
 - Files and folders inside a profile whose name starts with a dot are skipped.
 - A file whose output already exists is skipped. A file still being copied in is picked up once it stops growing, and an MKV, WebM, MP4, MOV or AVI file only once it holds all the data its header announces. One that stays short of that for an hour while avet runs fails with a `.failed` marker, which no longer counts once the file changes.
-- A file that ends in 64 KiB of zeros counts as still being copied, since a copier that sets the full size first leaves the rest as zeros. After an hour without a change it counts as finished.
+- A file that ends in 64 KiB of zeros counts as still being copied, since a copier that sets the full size first leaves the rest as zeros. After an hour without a change, an MKV, WebM, MP4, MOV, AVI or TS file whose structure has zeros where data should be fails with a `.failed` marker. Any other file counts as finished then, such as one whose zeros are padding or audio silence.
 - A sparse file with gaps, as a torrent client writes it, counts as still being copied for as long as it has them. A client that reserves the full size on disk first and fills it out of order is not noticed.
 - A TS or FLV file has no length in its header, and neither has an MKV or WebM written as a live recording. A copy of one of them that stalls is encoded as far as it got, and so is a fragmented MP4 copy that stalls between two fragments.
 - Output files keep the source's name with `.mkv`. Two sources with the same name, such as `film.mkv` and `film.mp4`, wait until one is renamed.
 - A name already taken in `processed/` gets a number, such as `film.2.mkv`. A source that could not be archived is archived on a later scan.
 - Once a folder's last video is encoded, the empty source folder is removed.
 - Work in progress lives in `.avet_<name>/` next to the output file. Delete it to encode a file from scratch.
+- avet deletes the `.avet_<name>/` of a source that is gone from its profile folder, unless the output file is there. It checks at start and then once an hour.
+- A `.avet_<name>/` stays while its profile folder is gone, such as on a share that isn't mounted.
 - An `encode.toml` avet cannot read or rejects, a missing GPU, a tool that does not start, a timeout or a full disk is retried: on the next scan, then at doubling intervals of up to 60 scans, and at once after a change of `encode.toml`.
 - Any other failure, such as an option the encoder refuses, writes `.failed`. So does a file during which avet or one of its tools is killed three times in a row. A stop by signal does not count.
 - On `SIGTERM`, `SIGINT` or `SIGHUP` avet exits after the current file. On a second signal it exits at once and ends the tools it started. Started with `nohup`, it ignores `SIGHUP`.
@@ -40,12 +40,3 @@
 - `avet retitle` takes `{format}` of an encoded track from the title an earlier encode left, such as `DD+ 5.1 (Opus)`, by full names and short ones such as `DD+`, `TrueHD` or `DTS-HD MA`. Without a format it knows, the track is named like one that was never encoded, such as `Opus 5.1`, and `{title}` keeps the whole title, such as `English (Opus)`.
 - `avet retitle` takes `{channels}` of an encoded track from the same title. Without channels in that title, it takes them from the track. `{codec_channels}` comes from the track.
 - `avet retitle` reports a file it cannot read or change, goes on with the others and exits with 1 at the end.
-
-## TV recordings
-
-- TV recordings are tested with generated MPEG-TS files only, not with real broadcasts.
-- The generated recordings cover MPEG-2, H.264 and HEVC, cuts at any point, timestamps that wrap, several programs, audio tracks that start late or change their channel layout, DVB subtitles, closed captions and HLG as DVB sends it.
-- A real broadcast can hold what they don't, such as a switch to a regional program or an ad break in the middle of a recording.
-- If a TV recording fails, or its output looks or sounds wrong, please open a bug report with as much detail as you can: the log with `RUST_LOG=avet=debug`, how the recording was received and made (DVB-C, DVB-S or DVB-T2, the channel, the receiver or recording software), whether and with which tool it was cut, and the time in the output where the problem shows.
-- Please add the timestamps of its video, as [ffprobe](https://ffmpeg.org/ffprobe.html) lists them: `ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,dts_time,flags -of csv recording.ts > times.csv`
-- The recording itself isn't needed.

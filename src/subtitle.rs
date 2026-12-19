@@ -15,7 +15,6 @@ const MATROSKA_SUBTITLES: &[&str] = &[
     "dvb_subtitle",
     "hdmv_pgs_subtitle",
     "hdmv_text_subtitle",
-    "arib_caption",
 ];
 
 #[derive(Default)]
@@ -27,12 +26,7 @@ pub struct SubtitlePlan {
     pub keeps_ass: bool,
 }
 
-pub fn plan(
-    source: &Path,
-    config: &SubtitleConfig,
-    options: &[&str],
-    stem: &str,
-) -> Result<SubtitlePlan> {
+pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<SubtitlePlan> {
     if config.mode == SubtitleMode::Strip {
         return Ok(SubtitlePlan::default());
     }
@@ -40,10 +34,16 @@ pub fn plan(
     #[derive(Deserialize)]
     struct Probe {
         streams: Vec<Stream>,
+        #[serde(default)]
+        format: Format,
+    }
+    #[derive(Deserialize, Default)]
+    struct Format {
+        #[serde(default)]
+        format_name: String,
     }
     #[derive(Deserialize)]
     struct Stream {
-        index: usize,
         id: Option<String>,
         codec_name: Option<String>,
         #[serde(default)]
@@ -68,7 +68,6 @@ pub fn plan(
 
     let probe: Probe = crate::ext::ffprobe_json(
         &[
-            options,
             crate::audio::STREAMS_ONLY,
             &[
                 "-v",
@@ -76,7 +75,7 @@ pub fn plan(
                 "-select_streams",
                 "s",
                 "-show_entries",
-                "stream=index,id,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired,comment",
+                "stream=id,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired,comment:format=format_name",
                 "-of",
                 "json",
             ],
@@ -86,7 +85,8 @@ pub fn plan(
     )
     .context("probe subtitle streams")?;
     let streams = probe.streams.len();
-    let other_programs = crate::audio::other_program_streams(source, options, stem)?;
+    // mkvmerge starts the tracks it takes from an MPEG-TS at its own zero, not at the container start.
+    let transport_stream = probe.format.format_name == "mpegts";
 
     let selected = |language: Option<&str>| {
         crate::config::language_selected(&config.language_whitelist, language)
@@ -97,14 +97,17 @@ pub fn plan(
             language.unwrap_or("und")
         );
     };
+    let skipped = |id: Option<&str>, codec: &str| {
+        tracing::warn!(
+            "[{stem}] subtitle stream {} ({codec}) cannot be stored in Matroska - skipped",
+            id.unwrap_or("?")
+        );
+    };
     let mut plan = SubtitlePlan::default();
     let mut unsupported = Vec::new();
     let mut languages = Vec::new();
     let mut read = None;
     for (index, stream) in probe.streams.into_iter().enumerate() {
-        if other_programs.contains(&stream.index) {
-            continue;
-        }
         languages.push(stream.tags.language.clone().unwrap_or_else(|| "und".into()));
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
         if let Some(template) = &config.title {
@@ -132,8 +135,7 @@ pub fn plan(
         }
         match route(&codec) {
             Route::ExtractWithFfmpeg(convert) => {
-                let legacy =
-                    || Ok(Languages::cached(&mut read, source, options)?.legacy_subtitle(index));
+                let legacy = || Ok(Languages::cached(&mut read, source)?.legacy_subtitle(index));
                 if crate::audio::language_selected(
                     &config.language_whitelist,
                     stream.tags.language.as_deref(),
@@ -148,11 +150,16 @@ pub fn plan(
                     left_out(index, stream.tags.language.as_deref());
                 }
             }
-            Route::FromSourceWithMkvmerge => unsupported.push((index, stream.id, codec)),
+            Route::FromSourceWithMkvmerge if transport_stream => {
+                skipped(stream.id.as_deref(), &codec);
+            }
+            Route::FromSourceWithMkvmerge => {
+                unsupported.push((index, stream.id, codec));
+            }
         }
     }
     if !unsupported.is_empty() {
-        let tracks = identify(source, "subtitles", options)?;
+        let tracks = identify(source, "subtitles")?;
         for (index, id, codec) in unsupported {
             let matched = same_track(&tracks, |t| t.number, index, id.as_deref(), streams);
             for track in &matched {
@@ -164,10 +171,7 @@ pub fn plan(
                 }
             }
             if matched.is_empty() {
-                tracing::warn!(
-                    "[{stem}] subtitle stream {} ({codec}) cannot be stored in Matroska - skipped",
-                    id.as_deref().unwrap_or("?")
-                );
+                skipped(id.as_deref(), &codec);
             }
         }
     }
@@ -234,10 +238,9 @@ pub struct Identified {
     pub language: Option<String>,
 }
 
-pub fn identify(source: &Path, track_type: &str, options: &[&str]) -> Result<Vec<Identified>> {
+pub fn identify(source: &Path, track_type: &str) -> Result<Vec<Identified>> {
     let mut cmd = crate::ext::mkvmerge();
-    cmd.args(crate::audio::mkvmerge_probe_range(source, options))
-        .args(["--identify", "--identification-format", "json"])
+    cmd.args(["--identify", "--identification-format", "json"])
         .arg(source);
     let out = crate::ext::mkvmerge_output(&mut cmd, 300, "mkvmerge identify")?;
 

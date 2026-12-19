@@ -328,6 +328,9 @@ impl TempDir {
     }
 
     pub fn remove_unfinished_chunks(&self) {
+        if self.chunks_dir.is_symlink() {
+            return;
+        }
         let done: DoneState =
             load_json_or_default(&self.done_path, "done.json").unwrap_or_default();
         let Ok(entries) = std::fs::read_dir(&self.chunks_dir) else {
@@ -464,6 +467,60 @@ impl TempDir {
         std::fs::remove_dir_all(&self.path)
             .with_context(|| format!("remove {}", self.path.display()))
     }
+}
+
+pub fn remove_orphans(input_dir: &Path, output_dir: &Path) {
+    let mut dirs = Vec::new();
+    find_job_dirs(output_dir, &mut dirs);
+    for dir in dirs {
+        let Some(source) = recorded_source(&dir) else {
+            continue;
+        };
+        let profile = source
+            .strip_prefix(input_dir)
+            .ok()
+            .and_then(|rel| rel.components().next());
+        if !profile.is_some_and(|p| input_dir.join(p).is_dir()) {
+            continue;
+        }
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let output = dir.with_file_name(format!("{stem}.mkv"));
+        if source.symlink_metadata().is_ok() || output.symlink_metadata().is_ok() {
+            continue;
+        }
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => tracing::info!(
+                "[{stem}] removed {}: its source {} is gone",
+                dir.display(),
+                source.display()
+            ),
+            Err(e) => crate::scanner::report(format!("could not remove {}: {e}", dir.display())),
+        }
+    }
+}
+
+fn find_job_dirs(dir: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".avet_") {
+            found.push(entry.path());
+        } else if !name.starts_with('.') {
+            find_job_dirs(&entry.path(), found);
+        }
+    }
+}
+
+fn recorded_source(dir: &Path) -> Option<PathBuf> {
+    let record = std::fs::read_to_string(dir.join("source.path")).ok()?;
+    let (path, size) = without_hash(record.trim_end()).rsplit_once('\n')?;
+    (!size.is_empty() && size.bytes().all(|b| b.is_ascii_digit())).then(|| PathBuf::from(path))
 }
 
 pub fn profile_id(encode_toml: &Path) -> Option<String> {

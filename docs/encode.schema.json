@@ -1,0 +1,545 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "audio": {
+      "additionalProperties": false,
+      "properties": {
+        "bitrate": {
+          "anyOf": [
+            {
+              "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "3.0": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "5.0": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "5.1": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "6.1": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "7.1": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "default": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "mono": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "quad": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                "stereo": {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "description": "Required for lossy codecs. Values: `\"192k\"`, or a table per layout"
+        },
+        "codec": {
+          "description": "Required for `\"encode\"`. Values: [ffmpeg](https://ffmpeg.org) encoder, e.g. `\"libopus\"`",
+          "type": "string"
+        },
+        "codec_rules": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "`[audio.codec_rules]` applies by source codec as [ffprobe](https://ffmpeg.org/ffprobe.html) names it, and wins over `[audio.lossless]`.",
+            "properties": {
+              "bitrate": {
+                "anyOf": [
+                  {
+                    "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "3.0": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "5.0": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "5.1": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "6.1": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "7.1": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "default": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "mono": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "quad": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      },
+                      "stereo": {
+                        "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ],
+                "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`"
+              },
+              "codec": {
+                "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+                "type": "string"
+              },
+              "mode": {
+                "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+                "enum": [
+                  "copy",
+                  "encode"
+                ],
+                "type": "string"
+              },
+              "options": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "description": "`[audio.codec_rules]` applies by source codec as [ffprobe](https://ffmpeg.org/ffprobe.html) names it, and wins over `[audio.lossless]`.",
+          "type": "object"
+        },
+        "language_whitelist": {
+          "default": [],
+          "description": "Keep only these languages. Empty keeps all. Values: ISO 639-2 codes, e.g. `[\"eng\"]`",
+          "items": {
+            "pattern": "^\\s*[A-Za-z]{3}([-_][\\s\\S]*)?\\s*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lossless": {
+          "additionalProperties": false,
+          "description": "`[audio.lossless]` applies to tracks with a lossless source, `dts` only as DTS-HD MA.",
+          "properties": {
+            "bitrate": {
+              "anyOf": [
+                {
+                  "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                  "type": "string"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "3.0": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "5.0": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "5.1": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "6.1": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "7.1": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "default": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "mono": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "quad": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    },
+                    "stereo": {
+                      "pattern": "^\\s*(0*[1-9][0-9]{3,}(\\.[0-9]*)?|0*[1-9][0-9]*(\\.[0-9]*)?[kK]|(0*[1-9][0-9]*(\\.[0-9]*)?|0*\\.0{0,2}[1-9][0-9]*)M)\\s*$",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`"
+            },
+            "codec": {
+              "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+              "type": "string"
+            },
+            "mode": {
+              "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+              "enum": [
+                "copy",
+                "encode"
+              ],
+              "type": "string"
+            },
+            "options": {
+              "additionalProperties": true,
+              "default": {},
+              "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "mode": {
+          "default": "copy",
+          "description": "Copy or re-encode each track. Values: `\"copy\"`, `\"encode\"`",
+          "enum": [
+            "copy",
+            "encode"
+          ],
+          "type": "string"
+        },
+        "options": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Extra per-track encoder options. Values: table, e.g. `{ compression_level = 12 }`",
+          "type": "object"
+        },
+        "title": {
+          "description": "Title of every audio track. Unset keeps the source title. Values: text with placeholders, e.g. `\"{format} {channels} ({codec})\"`",
+          "pattern": "^([^{}]|\\{(format|channels|codec|codec_channels|flags|title)\\})*$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "avet": {
+      "additionalProperties": false,
+      "properties": {
+        "bit_depth": {
+          "description": "Encoder input bit depth. Unset keeps the source depth, at most 10. Values: `8`, `10`",
+          "enum": [
+            8,
+            10
+          ],
+          "type": "integer"
+        },
+        "crop": {
+          "default": false,
+          "description": "Remove black bars. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "dv": {
+          "default": false,
+          "description": "Carry Dolby Vision as AV1 profile 10. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "keep_temp": {
+          "default": false,
+          "description": "Keep `.avet_<name>/` after a finished encode. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "keyint": {
+          "default": false,
+          "description": "Keyframe about every 5 s. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "provenance": {
+          "default": false,
+          "description": "Write how avet made each track it encodes into the track's tags. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "scale": {
+          "description": "Maximum output size as a 16:9 frame of this height, such as `1080` for 1920x1080. Values: `64` and up",
+          "maximum": 4294967295,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "strip": {
+          "default": [],
+          "description": "Leave out the source's title, global tags or attachments. Values: `\"title\"`, `\"tags\"`, `\"attachments\"`",
+          "items": {
+            "enum": [
+              "title",
+              "tags",
+              "attachments"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "video": {
+          "default": "encode",
+          "description": "`\"copy\"` keeps the video and processes only audio and subtitles. Values: `\"encode\"`, `\"copy\"`",
+          "enum": [
+            "encode",
+            "copy"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "encoder": {
+      "description": "The video encoder. Not needed with `avet.video = \"copy\"`. Values: `\"svt-av1\"`, `\"svt-av1-hdr\"`, `\"svt-av1-essential\"`",
+      "enum": [
+        "svt-av1",
+        "svt-av1-hdr",
+        "svt-av1-essential"
+      ],
+      "type": "string"
+    },
+    "encoder_params": {
+      "additionalProperties": true,
+      "description": "Every key goes to the encoder as `--key value`, booleans as `1` or `0`.",
+      "properties": {
+        "chroma-sample-position": {
+          "description": "Replace the color description avet reads from the source. Values: numeric code, such as 1 for left or 2 for top-left",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "pattern": "^\\+?[0-9]+$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "color-primaries": {
+          "description": "Replace the color description avet reads from the source. Values: numeric code, such as 9 for BT.2020 primaries",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "pattern": "^\\+?[0-9]+$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "color-range": {
+          "description": "Replace the color description avet reads from the source. Values: numeric code, such as 0 for studio or 1 for full",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "pattern": "^\\+?[0-9]+$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "crf": {
+          "description": "Also the first probe of `[target_quality]`. Values: a number",
+          "pattern": "^[+-]?([0-9]{1,200}(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]{1,2})?$",
+          "type": [
+            "number",
+            "string"
+          ]
+        },
+        "matrix-coefficients": {
+          "description": "Replace the color description avet reads from the source. Values: numeric code, such as 9 for BT.2020 non-constant luminance",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "pattern": "^\\+?[0-9]+$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "transfer-characteristics": {
+          "description": "Replace the color description avet reads from the source. Values: numeric code, such as 16 for PQ",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "pattern": "^\\+?[0-9]+$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "scene_detection": {
+      "additionalProperties": false,
+      "properties": {
+        "downscale_height": {
+          "description": "Detect scenes on a copy scaled to this height. Values: `64` and up",
+          "maximum": 4294967295,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "extra_split": {
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 24
+            }
+          ],
+          "default": 0,
+          "description": "Maximum chunk length in frames, `0` disables. Values: `0`, or `24` and up",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extra_split_sec": {
+          "default": 10,
+          "description": "Maximum chunk length in seconds, `0` disables. Values: `0` and up",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_scene_len": {
+          "default": 24,
+          "description": "Minimum distance between scene cuts in frames. Values: `1` and up",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "speed": {
+          "default": "standard",
+          "description": "`\"fast\"` trades accuracy for speed. Values: `\"standard\"`, `\"fast\"`",
+          "enum": [
+            "standard",
+            "fast"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "subtitles": {
+      "additionalProperties": false,
+      "properties": {
+        "language_whitelist": {
+          "default": [],
+          "description": "Keep only these languages. Empty keeps all. Values: as in `[audio]`",
+          "items": {
+            "pattern": "^\\s*[A-Za-z]{3}([-_][\\s\\S]*)?\\s*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "default": "copy",
+          "description": "Keep or drop subtitle tracks. Values: `\"copy\"`, `\"strip\"`",
+          "enum": [
+            "copy",
+            "strip"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "description": "Title of every subtitle track. Unset keeps the source title. Values: text with placeholders, e.g. `\"{format} ({flags})\"`",
+          "pattern": "^([^{}]|\\{(format|flags|title)\\})*$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "target_quality": {
+      "additionalProperties": false,
+      "description": "Replaces the fixed `crf`: avet probes each chunk at a few CRF values and encodes at the highest one that still holds `jod`. [CVVDP](https://codeberg.org/Line-fr/Vship) scores in JOD from 0 to 10, where 10 means no visible difference from the source.",
+      "properties": {
+        "jod": {
+          "description": "Minimum CVVDP score per chunk (required). Values: above `0`, below `10`",
+          "exclusiveMaximum": 10,
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "max_cambi": {
+          "description": "Maximum [CAMBI](https://github.com/Netflix/vmaf/blob/master/resource/doc/cambi.md) of the encode. Values: `0` and up",
+          "minimum": 0,
+          "type": "number"
+        },
+        "max_cambi_diff": {
+          "description": "Maximum CAMBI the encode may add to its input. Values: `0` and up",
+          "minimum": 0,
+          "type": "number"
+        },
+        "max_crf": {
+          "default": 70,
+          "description": "Highest CRF to try. Values: above `min_crf`, up to `70`",
+          "maximum": 70,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "max_encoded_percent": {
+          "default": 90.0,
+          "description": "Maximum chunk size, in percent of the source's bytes for that chunk. Values: above `0`",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "max_probes": {
+          "default": 7,
+          "description": "Maximum probes per chunk. Values: `min_probes` and up",
+          "maximum": 4294967295,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "min_crf": {
+          "default": 1,
+          "description": "Lowest CRF to try. Values: `1` and up, below `max_crf`",
+          "maximum": 69,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "min_probes": {
+          "default": 2,
+          "description": "Probes before `tolerance` may stop the search. Values: `2` and up",
+          "maximum": 4294967295,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "probe_preset": {
+          "default": 13,
+          "description": "Encoder preset for probes. Values: `0` to `13`",
+          "maximum": 13,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tolerance": {
+          "default": 0.05,
+          "description": "Stop once a probe is at most this far above `jod`. Values: `0` and up",
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "jod"
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

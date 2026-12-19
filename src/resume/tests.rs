@@ -385,6 +385,23 @@ fn claiming_a_temp_dir_removes_the_links_in_it_and_spares_their_targets() {
 }
 
 #[test]
+fn removing_unfinished_chunks_spares_the_folder_a_link_at_chunks_points_to() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let library = dir.path().join("Library");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::write(library.join("film.mkv"), b"kept").unwrap();
+    let temp = TempDir::for_video(dir.path(), "Film");
+    std::fs::create_dir(&temp.path).unwrap();
+    symlink(&library, &temp.chunks_dir).unwrap();
+
+    temp.remove_unfinished_chunks();
+
+    assert_eq!(std::fs::read(library.join("film.mkv")).unwrap(), b"kept");
+}
+
+#[test]
 fn a_link_at_chunks_or_at_the_source_record_is_replaced_by_the_real_thing() {
     use std::os::unix::fs::symlink;
 
@@ -611,4 +628,102 @@ fn a_damaged_done_json_or_tq_json_starts_its_list_over() {
         CrfCache::load_or_create(&tq_path).unwrap().get("00001"),
         Some(28.25)
     );
+}
+
+struct Orphans {
+    _root: tempfile::TempDir,
+    input: PathBuf,
+    output: PathBuf,
+}
+
+impl Orphans {
+    fn new() -> Self {
+        let root = tempfile::TempDir::new().unwrap();
+        let (input, output) = (root.path().join("input"), root.path().join("output"));
+        std::fs::create_dir_all(input.join("movies/Film")).unwrap();
+        std::fs::create_dir_all(output.join("Film")).unwrap();
+        Orphans {
+            _root: root,
+            input,
+            output,
+        }
+    }
+
+    fn job(&self, source: &Path) -> PathBuf {
+        let rel = source.strip_prefix(&self.input).unwrap().parent().unwrap();
+        let out = self
+            .output
+            .join(rel.components().skip(1).collect::<PathBuf>());
+        let temp = TempDir::for_video(&out, source.file_stem().unwrap().to_str().unwrap());
+        temp.create_dirs().unwrap();
+        std::fs::write(
+            &temp.source_id_path,
+            format!("{}\n1234\n{HASH_PREFIX}0123456789abcdef", source.display()),
+        )
+        .unwrap();
+        temp.path
+    }
+}
+
+#[test]
+fn the_job_folder_of_a_source_gone_from_its_profile_is_removed() {
+    let o = Orphans::new();
+    let gone = o.job(&o.input.join("movies/Film/Film.mkv"));
+    let kept_file = o.input.join("movies/Other.mkv");
+    std::fs::write(&kept_file, b"video").unwrap();
+    let kept = o.job(&kept_file);
+    remove_orphans(&o.input, &o.output);
+    assert!(!gone.exists());
+    assert!(kept.exists());
+}
+
+#[test]
+fn a_job_folder_stays_while_its_profile_folder_is_gone() {
+    let o = Orphans::new();
+    let job = o.job(&o.input.join("unmounted/Film.mkv"));
+    remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn a_job_folder_stays_next_to_a_finished_output() {
+    let o = Orphans::new();
+    let job = o.job(&o.input.join("movies/Film/Film.mkv"));
+    std::fs::write(o.output.join("Film/Film.mkv"), b"encoded").unwrap();
+    remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn a_job_folder_of_another_input_folder_stays() {
+    let o = Orphans::new();
+    let job = o.job(&o.input.join("movies/Film/Film.mkv"));
+    std::fs::write(
+        job.join("source.path"),
+        format!("/elsewhere/movies/Film/Film.mkv\n1234\n{HASH_PREFIX}0123456789abcdef"),
+    )
+    .unwrap();
+    remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn a_job_folder_without_a_record_stays() {
+    let o = Orphans::new();
+    let job = o.job(&o.input.join("movies/Film/Film.mkv"));
+    std::fs::remove_file(job.join("source.path")).unwrap();
+    remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn hidden_folders_in_the_output_are_not_searched() {
+    let o = Orphans::new();
+    let hidden = o.output.join(".trickplay");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let job = o.job(&o.input.join("movies/Film/Film.mkv"));
+    let inside = hidden.join(job.file_name().unwrap());
+    std::fs::rename(&job, &inside).unwrap();
+    remove_orphans(&o.input, &o.output);
+    assert!(inside.exists());
 }

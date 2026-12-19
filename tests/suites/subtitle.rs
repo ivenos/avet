@@ -41,17 +41,6 @@ fn run_subs_with(
     (job, source)
 }
 
-fn first_frame_time(t: &T, file: &Path, interval: &str) -> f64 {
-    let times = t
-        .ffprobe()
-        .args("-v error -select_streams v:0 -read_intervals")
-        .arg(interval)
-        .args("-show_entries frame=pts_time -of default=nw=1:nk=1")
-        .arg(file)
-        .stdout();
-    number(times.lines().next().unwrap_or_default())
-}
-
 fn assert_captions(t: &T, file: &Path) {
     assert_captions_at(t, file, 28.0);
 }
@@ -230,7 +219,6 @@ fn bitmap(t: T) {
 
 #[rstest]
 #[case::subs_bitmap_m2ts("subs_bitmap.m2ts")]
-#[case::subs_dvb_ts("subs_dvb.ts")]
 #[case::subs_text_mp4("subs_text.mp4")]
 fn container(t: T, #[case] fixture: &str) {
     let (job, source) = run_subs(&t, fixture, fixture, "");
@@ -247,19 +235,6 @@ fn container(t: T, #[case] fixture: &str) {
         t.assert_subtitle_language(&job.result(), 1, "ger");
         t.assert_stream_value(&job.result(), "s", "stream=codec_name", "subrip subrip");
     }
-}
-
-#[rstest]
-fn whitelist_dvb(t: T) {
-    let (job, source) = run_subs(
-        &t,
-        "whitelist_dvb",
-        "subs_dvb.ts",
-        "[subtitles]\nlanguage_whitelist = [\"deu\"]\n",
-    );
-    t.assert_subtitle_track_count(&job.result(), 1);
-    t.assert_subtitle_language(&job.result(), 0, "ger");
-    t.assert_subtitle_events_match(&job.result(), "s:0", &source, "s:0");
 }
 
 // a TTML track Matroska cannot hold goes, and the whitelist still picks the right track
@@ -326,17 +301,6 @@ fn captions_copy(t: T) {
         "Closed Captions",
         t.frames_with_side_data(&source, "Closed Captions"),
     );
-}
-
-// a recording cut mid-GOP: the captions keep their time to the picture, though the frames before the first one that decodes stay out
-#[rstest]
-fn captions_cut(t: T) {
-    let (job, source) = run_subs_with(&t, "captions_cut", "captions_cut.ts", "", true);
-    t.assert_log_contains("do not decode on their own");
-    let first = first_frame_time(&t, &source, "%+#30");
-    let whole = first_frame_time(&t, &t.fixture("captions.ts"), "%+#1");
-    let shown_frame = format!("{:.3}", 28.0 - (first - whole) * 30000.0 / 1001.0);
-    assert_captions_at(&t, &job.result(), number(&shown_frame));
 }
 
 // caption data that begins after the first 300 frames

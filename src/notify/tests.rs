@@ -91,3 +91,15 @@ fn an_address_nobody_listens_on_is_an_error() {
     };
     assert!(post(&format!("http://127.0.0.1:{port}/notify"), &message).is_err());
 }
+
+#[test]
+fn a_failure_message_starts_with_the_cause_and_keeps_the_tools_output_below() {
+    assert_eq!(failure_body("no video track found"), "no video track found");
+    let reason = "ffmpeg remux failed (exit status: 234):\n[h264 @ 0x1] no frame!\n[matroska @ 0x2] Can't write packet with unknown timestamp\n[out#0/matroska @ 0x3] Error muxing a packet\n";
+    assert_eq!(
+        failure_body(reason),
+        format!(
+            "ffmpeg remux failed (exit status: 234): [matroska] Can't write packet with unknown timestamp\n\n{reason}"
+        )
+    );
+}

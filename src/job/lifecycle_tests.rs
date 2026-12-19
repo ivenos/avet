@@ -434,3 +434,71 @@ fn a_source_replaced_mid_job_is_retried_and_not_locked_out() {
     assert!(!temp.failed_path.exists(), "the replacement was locked out");
     assert_eq!(temp.recorded_id(), claimed);
 }
+
+#[test]
+fn a_failed_job_keeps_only_the_chunks_it_finished() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let profile = dir.path().join("input").join("p");
+    std::fs::create_dir_all(&profile).unwrap();
+    let source = profile.join("film.mkv");
+    std::fs::write(&source, b"data").unwrap();
+
+    let ctx = JobContext {
+        input_dir: dir.path().join("input"),
+        output_dir: dir.path().join("output"),
+        poll: POLL,
+    };
+    let job = Job {
+        encode_toml: profile.join("encode.toml"),
+        source_file: source.clone(),
+        rel_dir: PathBuf::new(),
+        delivered: false,
+    };
+    let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), "film");
+    temp.claim_source(&source, "film").unwrap();
+    std::fs::write(temp.chunk_path("00001"), b"finished").unwrap();
+    std::fs::write(temp.chunk_path("00002"), b"cut").unwrap();
+    crate::resume::DoneFile::load_or_create(&temp.done_path)
+        .unwrap()
+        .mark_done("00001", 24, 8)
+        .unwrap();
+
+    let err = anyhow::anyhow!("encoder exited with status 1");
+    handle_failure(&job, &ctx, "film", &err, false, None);
+
+    assert!(temp.chunk_path("00001").exists());
+    assert!(!temp.chunk_path("00002").exists());
+}
+
+#[test]
+fn a_job_retried_after_a_full_disk_leaves_no_partial_remux_or_realigned_copy() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let profile = dir.path().join("input").join("p");
+    std::fs::create_dir_all(&profile).unwrap();
+    let source = profile.join("film.avi");
+    std::fs::write(&source, b"data").unwrap();
+
+    let ctx = JobContext {
+        input_dir: dir.path().join("input"),
+        output_dir: dir.path().join("output"),
+        poll: POLL,
+    };
+    let job = Job {
+        encode_toml: profile.join("encode.toml"),
+        source_file: source.clone(),
+        rel_dir: PathBuf::new(),
+        delivered: false,
+    };
+    let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), "film");
+    temp.claim_source(&source, "film").unwrap();
+    let realigned = temp.path.join("realigned.mkv");
+    let remux = temp.remux_path.with_extension("mkv.part");
+    std::fs::write(&realigned, b"cut").unwrap();
+    std::fs::write(&remux, b"cut").unwrap();
+
+    let err = anyhow::Error::new(Transient).context("No space left on device");
+    handle_failure(&job, &ctx, "film", &err, false, None);
+
+    assert!(!realigned.exists());
+    assert!(!remux.exists());
+}

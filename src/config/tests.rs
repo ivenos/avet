@@ -526,16 +526,6 @@ fn und_counts_as_untagged_not_as_a_language() {
 }
 
 #[test]
-fn a_ts_track_announcing_several_languages_is_kept_for_any_of_them() {
-    let deu = vec!["deu".to_string()];
-    assert!(language_selected(&deu, Some("ger,eng")));
-    assert!(language_selected(&deu, Some("eng, ger")));
-    assert!(language_selected(&deu, Some("ger,ger")));
-    assert!(!language_selected(&deu, Some("eng,fre")));
-    assert!(language_selected(&deu, Some(",")));
-}
-
-#[test]
 fn scale_below_the_minimum_is_rejected() {
     for bad in [0u32, 1, 63] {
         let c: Config =
@@ -544,6 +534,43 @@ fn scale_below_the_minimum_is_rejected() {
     }
     let c: Config = toml::from_str("encoder = \"svt-av1\"\n[avet]\nscale = 720\n").unwrap();
     assert!(c.validate().is_ok());
+}
+
+#[test]
+fn an_integer_key_takes_a_float_without_a_fraction() {
+    let c = Config::from_str_for_test(
+        "encoder = \"svt-av1\"\n[avet]\nscale = 1080.0\nbit_depth = 10.0\n\
+         [scene_detection]\nextra_split_sec = 5.0\n[encoder_params]\ncolor-primaries = 9.0\n",
+    )
+    .unwrap();
+    assert_eq!(c.avet.scale, Some(1080));
+    assert_eq!(c.avet.bit_depth, Some(10));
+    assert_eq!(c.scene_detection.extra_split_sec, 5);
+    let c = Config::from_str_for_test(
+        "encoder = \"svt-av1\"\n[target_quality]\njod = 9.5\nmin_crf = 10.0\nprobe_preset = 4.0\n",
+    )
+    .unwrap();
+    let tq = c.target_quality.unwrap();
+    assert_eq!((tq.min_crf, tq.probe_preset), (10, 4));
+}
+
+#[test]
+fn an_integer_key_refuses_a_fraction_and_a_value_past_its_type() {
+    for bad in [
+        "[avet]\nscale = 1080.5",
+        "[avet]\nscale = 4294967296",
+        "[avet]\nscale = 4294967296.0",
+        "[avet]\nscale = \"1080\"",
+        "[avet]\nbit_depth = 266.0",
+        "[scene_detection]\nextra_split_sec = -1.0",
+        "[scene_detection]\nextra_split_sec = inf",
+        "[encoder_params]\ncolor-primaries = 9.5",
+    ] {
+        assert!(
+            Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n{bad}\n")).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -599,6 +626,24 @@ fn target_quality_refuses_a_bitrate_target() {
         assert!(err.contains("rc, tbr or cqp"), "{bad}: {err}");
     }
     Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\ncqp = 50\n").unwrap();
+}
+
+#[test]
+fn target_quality_refuses_film_grain_denoising() {
+    let tq = |params: &str| {
+        format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n")
+    };
+    Config::from_str_for_test(&tq("film-grain = 10\nfilm-grain-denoise = 0")).unwrap();
+    for bad in [
+        "film-grain-denoise = 1",
+        "film-grain-denoise = true",
+        "film-grain-denoise = \"1\"",
+    ] {
+        let err = Config::from_str_for_test(&tq(bad)).unwrap_err().to_string();
+        assert!(err.contains("film-grain-denoise"), "{bad}: {err}");
+    }
+    Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\nfilm-grain-denoise = 1\n")
+        .unwrap();
 }
 
 #[test]

@@ -222,5 +222,46 @@ pub fn segment_end(f: &mut File) -> std::io::Result<Option<u64>> {
         .and_then(|s| s.checked_add(segment_pos + segment.data as u64)))
 }
 
+/// Whether an element header in the Segment reads as zeros, skipping the Clusters that end before `at`; None for another format.
+pub fn zero_header(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
+    let mut head = [0u8; 12];
+    let mut element_at = |f: &mut File, pos: u64| -> std::io::Result<(bool, Option<Element>)> {
+        f.seek(SeekFrom::Start(pos))?;
+        let n = f.read(&mut head)?;
+        Ok((
+            head[..n].iter().all(|&b| b == 0),
+            read_element(&head[..n], 0),
+        ))
+    };
+    let Some(ebml) = element_at(f, 0)?.1.filter(|el| el.id == EBML_HEADER) else {
+        return Ok(None);
+    };
+    let Some(segment_pos) = ebml.size.and_then(|s| s.checked_add(ebml.data as u64)) else {
+        return Ok(None);
+    };
+    let Some(segment) = element_at(f, segment_pos)?.1.filter(|el| el.id == SEGMENT) else {
+        return Ok(None);
+    };
+    let mut pos = segment_pos + segment.data as u64;
+    let end = segment
+        .size
+        .and_then(|s| s.checked_add(pos))
+        .map_or(len, |end| end.min(len));
+    while pos < end {
+        let (zeros, el) = element_at(f, pos)?;
+        let Some(el) = el else {
+            return Ok(Some(zeros));
+        };
+        let data = pos + el.data as u64;
+        let el_end = el.size.and_then(|s| s.checked_add(data));
+        pos = match el_end {
+            _ if el.id == CLUSTER && el_end.is_none_or(|e| e > at) => data,
+            Some(e) => e,
+            None => return Ok(Some(false)),
+        };
+    }
+    Ok(Some(false))
+}
+
 #[cfg(test)]
 mod tests;

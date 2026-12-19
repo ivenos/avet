@@ -47,7 +47,7 @@ pub fn detect(
         let handles: Vec<_> = windows
             .into_iter()
             .chain([None])
-            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek, (orig_w, orig_h))))
+            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek)))
             .collect();
         handles.into_iter().map(|h| h.join()).collect()
     });
@@ -150,11 +150,7 @@ fn is_bars(c: &Crop, src_w: u32, src_h: u32) -> bool {
 }
 
 /// The last box, which cropdetect accumulates: ten seconds from `seek_secs`, or every keyframe.
-fn run_cropdetect(
-    source_file: &Path,
-    seek_secs: Option<u64>,
-    (width, height): (u32, u32),
-) -> Result<Option<Crop>> {
+fn run_cropdetect(source_file: &Path, seek_secs: Option<u64>) -> Result<Option<Crop>> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
     let timeout = match seek_secs {
         Some(seek) => {
@@ -166,19 +162,14 @@ fn run_cropdetect(
             crate::ext::whole_file_timeout(source_file, 1800)
         }
     };
-    cmd.arg("-i")
+    cmd.args(crate::ext::WITHOUT_FILM_GRAIN)
+        .arg("-i")
         .arg(source_file)
         // The track FFMS2 indexes; ffmpeg's own pick is by resolution.
         .args(["-map", "0:v:0"])
         // Below 1.0 ffmpeg scales the limit by the bit depth; round=16 would report
         // 640x352 for a clean 640x360 source.
-        .args([
-            "-vf",
-            &format!("{},cropdetect=0.094:2:0", frame_size(width, height)),
-            "-f",
-            "null",
-            "-",
-        ]);
+        .args(["-vf", "cropdetect=0.094:2:0", "-f", "null", "-"]);
     let what = seek_secs.map_or_else(
         || "ffmpeg cropdetect on the keyframes".to_string(),
         |s| format!("ffmpeg cropdetect at {s}s"),
@@ -200,11 +191,6 @@ fn run_cropdetect(
             Crop::from_str(line[pos..].split_whitespace().next()?)
         })
         .next_back())
-}
-
-/// FFMS2 scales a frame of another size to the first one's; ffmpeg rebuilds its filters for it, and a crop no longer fits.
-pub fn frame_size(width: u32, height: u32) -> String {
-    format!("scale={width}:{height}")
 }
 
 fn cache_result(path: &Path, content: &str, stem: &str) {

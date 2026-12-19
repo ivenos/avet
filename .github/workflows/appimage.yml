@@ -201,7 +201,7 @@ jobs:
           git clone --depth 1 --branch "$FFMS2_VERSION" \
             https://github.com/FFMS/ffms2.git /tmp/ffms2
           cd /tmp/ffms2
-          git apply "$GITHUB_WORKSPACE/packaging/ffms2-frame-hdr-metadata.patch"
+          git apply "$GITHUB_WORKSPACE"/packaging/ffms2-*.patch
           mkdir -p src/config
           autoreconf -fiv
           PKG_CONFIG_PATH=/usr/local/lib/pkgconfig \
@@ -234,7 +234,7 @@ jobs:
           git clone --depth 1 --branch "$FFMS2_VERSION" \
             https://github.com/FFMS/ffms2.git /tmp/ffms2-vship
           cd /tmp/ffms2-vship
-          git apply "$GITHUB_WORKSPACE/packaging/ffms2-frame-hdr-metadata.patch"
+          git apply "$GITHUB_WORKSPACE"/packaging/ffms2-*.patch
           mkdir -p src/config
           autoreconf -fiv
           PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig \

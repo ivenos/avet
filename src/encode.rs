@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 
 use crate::config::{Config, Encoder};
@@ -37,14 +37,28 @@ pub struct EncodeOptions {
     /// Replaces what FFMS2 decodes, which loses a carried HDR10+ value at every seek.
     pub hdr10plus_frames: Option<crate::hevc::Hdr10PlusFrames>,
     pub linear_decode: bool,
+    /// The source's AV1 film grain, handed to the encoder in place of the grain FFMS2 leaves out.
+    pub film_grain: Option<GrainTables>,
 }
+
+/// Where each chunk's `--fgs-table` goes, and the source it is read from.
+#[derive(Clone)]
+pub struct GrainTables {
+    pub source: PathBuf,
+    pub index: PathBuf,
+    pub dir: PathBuf,
+}
+
+/// The profile's film grain settings, which a source's own grain replaces.
+pub const SOURCE_GRAIN_REPLACES: [&str; 2] = ["film-grain", "film-grain-denoise"];
 
 const ENCODER_READER: usize = 0;
 const REFERENCE_READER: usize = 1;
+const GRAIN_READER: usize = 2;
 
 thread_local! {
     // FFMS_SEEK_LINEAR decodes from frame 0 in every newly opened source.
-    static LINEAR_SOURCES: RefCell<[Option<VideoSource>; 2]> = const { RefCell::new([None, None]) };
+    static LINEAR_SOURCES: RefCell<[Option<VideoSource>; 3]> = const { RefCell::new([None, None, None]) };
 }
 
 pub fn encode_chunk(
@@ -57,7 +71,7 @@ pub fn encode_chunk(
     overrides: EncodeOverrides,
 ) -> Result<u64> {
     let (encoder_bin, encoder_name, encoder_args) =
-        encoder_invocation(config, output_path, opts, overrides)?;
+        encoder_invocation(config, output_path, opts, overrides, scene)?;
     let mut vs = take_source(source_file, index_file, opts, ENCODER_READER)?;
 
     let mut hdr_metadata = Vec::new();
@@ -120,6 +134,7 @@ fn encoder_invocation(
     output_path: &Path,
     opts: &EncodeOptions,
     overrides: EncodeOverrides,
+    scene: &SceneEntry,
 ) -> Result<(std::ffi::OsString, &'static str, Vec<String>)> {
     let encoder = config
         .encoder
@@ -132,7 +147,33 @@ fn encoder_invocation(
     if let Some(preset) = overrides.preset {
         set_arg(&mut encoder_args, "--preset", preset.to_string());
     }
+    if let Some(tables) = &opts.film_grain {
+        let table = grain_table(tables, scene, opts)?;
+        let table = table
+            .to_str()
+            .with_context(|| format!("non-UTF8 film grain table path: {}", table.display()))?;
+        set_arg(&mut encoder_args, "--fgs-table", table.to_string());
+    }
     Ok((external_bin(encoder_name), encoder_name, encoder_args))
+}
+
+/// The film grain table of the chunk's frames, kept for its probes and a resumed job.
+fn grain_table(tables: &GrainTables, scene: &SceneEntry, opts: &EncodeOptions) -> Result<PathBuf> {
+    let path = tables.dir.join(format!(
+        "grain_{}-{}.tbl",
+        scene.start_frame, scene.end_frame
+    ));
+    if path.exists() {
+        return Ok(path);
+    }
+    let mut vs = take_source(&tables.source, &tables.index, opts, GRAIN_READER)?;
+    let frames = vs
+        .film_grain(scene.start_frame, scene.end_frame)
+        .with_context(|| format!("read the film grain of chunk {:05}", scene.index + 1))?;
+    keep_source(vs, opts, GRAIN_READER);
+    let table = crate::av1::grain_table(&frames, opts.fps_num, opts.fps_den);
+    crate::resume::write_atomic(&path, table.as_bytes())?;
+    Ok(path)
 }
 
 fn open_source(source_file: &Path, index_file: &Path, opts: &EncodeOptions) -> Result<VideoSource> {
@@ -187,11 +228,19 @@ fn filter_chain(opts: &EncodeOptions, scene: &SceneEntry) -> Vec<String> {
 }
 
 fn frames_in_chunk(ranges: &[(u64, u64)], scene: &SceneEntry) -> Vec<(u64, u64)> {
+    let len = scene.frame_count();
     ranges
         .iter()
         .map(|&(first, last)| (first.max(scene.start_frame), last.min(scene.end_frame)))
         .filter(|(first, last)| first <= last)
         .map(|(first, last)| (first - scene.start_frame, last - scene.start_frame))
+        // bwdif puts out the last frame at the end with the enable of the last input, which a run ending one frame before turns off.
+        .filter_map(|(first, last)| {
+            if last + 2 != len {
+                return Some((first, last));
+            }
+            (last > first).then(|| (first, last - 1))
+        })
         .collect()
 }
 
@@ -339,7 +388,7 @@ pub fn encode_reference(
     overrides: EncodeOverrides,
 ) -> Result<u64> {
     let (encoder_bin, encoder_name, encoder_args) =
-        encoder_invocation(config, output_path, opts, overrides)?;
+        encoder_invocation(config, output_path, opts, overrides, scene)?;
 
     let mut ff = spawn_reference_decoder(reference, opts, Stdio::piped())?;
     let ff_err_t = crate::ext::drain_text(ff.stderr.take());
@@ -714,8 +763,18 @@ fn build_encoder_args(
 }
 
 /// Config args plus auto-HDR and auto-keyint, unless `encoder_params` already has the key.
+/// A source with its own film grain drops the profile's.
 pub fn merged_encoder_args(config: &Config, opts: &EncodeOptions) -> Vec<String> {
-    let mut args = config.encoder_args();
+    let mut args: Vec<String> = config
+        .encoder_args()
+        .chunks(2)
+        .filter(|pair| {
+            opts.film_grain.is_none()
+                || !SOURCE_GRAIN_REPLACES.contains(&pair[0].trim_start_matches('-'))
+        })
+        .flatten()
+        .cloned()
+        .collect();
 
     debug_assert_eq!(
         opts.hdr_args.len() % 2,

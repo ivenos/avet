@@ -1091,7 +1091,7 @@ impl T {
             return;
         }
         let codec = self.stream_value(source, source_spec, "stream=codec_name");
-        if ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"]
+        if ["hdmv_pgs_subtitle", "dvd_subtitle", "xsub"]
             .iter()
             .any(|bitmap| codec.starts_with(bitmap))
         {
@@ -1504,6 +1504,68 @@ impl T {
         };
         self.fail(format!(
             "HDR10+ per frame: {} against {}: {problem}",
+            out.display(),
+            reference.display()
+        ));
+    }
+
+    /// Every frame's Dolby Vision metadata in display order, empty for a frame without.
+    pub fn dovi_fields(&self, file: &Path) -> Vec<String> {
+        let mut frames: Vec<String> = Vec::new();
+        let mut keep = false;
+        for line in self.probe_lines(
+            "-v error -select_streams v:0 -show_entries frame_side_data -of default",
+            file,
+        ) {
+            if line == "[FRAME]" {
+                frames.push(String::new());
+            } else if let Some(kind) = line.strip_prefix("side_data_type=") {
+                keep = kind == "Dolby Vision Metadata";
+            } else if line == "[/SIDE_DATA]" {
+                keep = false;
+            } else if keep && let Some(frame) = frames.last_mut() {
+                frame.push_str(&line);
+                frame.push(' ');
+            }
+        }
+        frames
+    }
+
+    /// The Dolby Vision metadata of every frame of OUT, in display order, is that of REFERENCE.
+    pub fn assert_dovi_matches(&self, out: &Path, reference: &Path) {
+        if !self.assert_probeable(out) {
+            return;
+        }
+        let got = self.dovi_fields(out);
+        let wanted = self.dovi_fields(reference);
+        if wanted.iter().all(String::is_empty) {
+            self.fail(format!(
+                "Dolby Vision per frame: {} carries none",
+                reference.display()
+            ));
+            return;
+        }
+        let problem = match got.iter().zip(&wanted).position(|(a, b)| a != b) {
+            Some(frame) if got[frame].is_empty() => format!("frame {frame} carries none"),
+            Some(frame) if wanted[frame].is_empty() => {
+                format!("frame {frame} carries some, expected none")
+            }
+            Some(frame) => {
+                let mut theirs = wanted[frame].split(' ');
+                let (mine, theirs) = got[frame]
+                    .split(' ')
+                    .map(|field| (field, theirs.next().unwrap_or_default()))
+                    .find(|(mine, theirs)| mine != theirs)
+                    .unwrap_or_default();
+                format!("frame {frame} has {mine}, expected {theirs}")
+            }
+            None if got.len() != wanted.len() => {
+                format!("{} frames, expected {}", got.len(), wanted.len())
+            }
+            None => return,
+        };
+        self.fail(format!(
+            "Dolby Vision per frame: {} against {}: {problem}",
             out.display(),
             reference.display()
         ));

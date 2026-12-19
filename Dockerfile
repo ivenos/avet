@@ -141,12 +141,12 @@ FROM ffmpeg AS ffms2
 
 ARG FFMS2_VERSION
 
-COPY packaging/ffms2-frame-hdr-metadata.patch /tmp/
+COPY packaging/ffms2-*.patch /tmp/
 # Shared, not static: C++ static-init crashes when embedded in a Rust binary.
 RUN git clone --depth 1 --branch ${FFMS2_VERSION} \
         https://github.com/FFMS/ffms2.git /ffms2 && \
     cd /ffms2 && \
-    git apply /tmp/ffms2-frame-hdr-metadata.patch && \
+    git apply /tmp/ffms2-*.patch && \
     mkdir -p src/config && \
     autoreconf -fiv && \
     ./configure --prefix=/usr/local --enable-shared=yes --enable-static=no && \
@@ -163,7 +163,7 @@ ARG FFMPEG_VERSION
 ARG FFMS2_VERSION
 ARG VSHIP_VERSION
 
-COPY packaging/ffms2-frame-hdr-metadata.patch /tmp/
+COPY packaging/ffms2-*.patch /tmp/
 RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
         https://github.com/FFmpeg/FFmpeg.git /ffmpeg && \
     cd /ffmpeg && \
@@ -183,7 +183,7 @@ RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
     git clone --depth 1 --branch ${FFMS2_VERSION} \
         https://github.com/FFMS/ffms2.git /ffms2 && \
     cd /ffms2 && \
-    git apply /tmp/ffms2-frame-hdr-metadata.patch && \
+    git apply /tmp/ffms2-*.patch && \
     mkdir -p src/config && \
     autoreconf -fiv && \
     PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig ./configure --prefix=/opt/vship --enable-shared=no --enable-static=yes && \

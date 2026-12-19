@@ -390,42 +390,6 @@ fn ffprobe_channel_layouts(t: T) {
     }
 }
 
-// ffprobe: a TS stream it has read no packet of has no type until avet probes deeper
-#[rstest]
-fn ffprobe_late_stream_types(t: T) {
-    let types = |options: &str| {
-        let listing = t
-            .ffprobe()
-            .args("-v error")
-            .args(options)
-            .args("-show_entries stream=index,codec_type -of csv=p=0")
-            .arg(t.fixture("audio_late_latm.ts"))
-            .stdout();
-        let streams: BTreeSet<&str> = listing.lines().filter(|line| line.contains(',')).collect();
-        let mut types: Vec<&str> = streams
-            .iter()
-            .map(|stream| stream.split(',').nth(1).unwrap_or_default())
-            .collect();
-        types.sort();
-        types
-            .iter()
-            .map(|kind| format!("{kind} "))
-            .collect::<String>()
-    };
-    let got = types("");
-    if got != "audio unknown video " {
-        t.fail(format!(
-            "ffprobe: the late LATM stream has the types '{got}', expected 'audio unknown video '"
-        ));
-    }
-    let got = types("-analyzeduration 300M -probesize 1G -fflags +nobuffer");
-    if got != "audio audio video " {
-        t.fail(format!(
-            "ffprobe: the deeper probe gives the types '{got}', expected 'audio audio video '"
-        ));
-    }
-}
-
 // ffprobe: the packets an MP4 edit list cuts off carry the flag D
 #[rstest]
 fn ffprobe_edit_list_flag(t: T) {
@@ -441,6 +405,28 @@ fn ffprobe_edit_list_flag(t: T) {
     if dropped != 8 {
         t.fail(format!(
             "ffprobe: {dropped} packets of gop_cut.mp4 carry the flag D, expected 8"
+        ));
+    }
+}
+
+// ffmpeg: an AV1 track's first packet with dump_extra, an av1C or an OBU first, where avet finds the sequence header
+#[rstest]
+fn ffmpeg_av1_first_packet(t: T) {
+    let data = t
+        .ffmpeg()
+        .args("-hide_banner -loglevel error -nostdin -i")
+        .arg(t.fixture("av1_grain.mkv"))
+        .args("-map 0:v:0 -c copy -frames:v 1 -bsf:v dump_extra=freq=all -f data pipe:1")
+        .bytes();
+    let first_obu = if data.first().is_some_and(|byte| byte & 0x80 != 0) {
+        data.get(4)
+    } else {
+        data.first()
+    };
+    if first_obu != Some(&0x0a) {
+        t.fail(format!(
+            "ffmpeg: the first packet of av1_grain.mkv starts {:02x?}, expected a sequence header OBU first or after an av1C",
+            &data[..data.len().min(8)]
         ));
     }
 }

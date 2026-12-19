@@ -138,6 +138,13 @@ struct ProbeOutput {
     streams: Vec<ProbeStream>,
     #[serde(default)]
     frames: Vec<ProbeFrame>,
+    #[serde(default)]
+    format: ProbeFormat,
+}
+
+#[derive(Deserialize, Default)]
+struct ProbeFormat {
+    start_time: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -250,17 +257,40 @@ fn has_dv_after_first_stream(probe: &ProbeOutput) -> bool {
 }
 
 pub fn refuse_changing_colors(source_file: &Path, duration_secs: f64) -> Result<()> {
+    // With -skip_frame nokey ffprobe has no start time for some Matroska files, which a relative seek needs.
+    let start = crate::ext::ffprobe_json::<ProbeOutput>(
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            "format=start_time",
+            "-print_format",
+            "json",
+        ],
+        source_file,
+    )
+    .context("read the start of the source")?
+    .format
+    .start_time
+    .and_then(|s| s.parse::<f64>().ok())
+    .unwrap_or(0.0);
     let mut frames = Vec::new();
     for share in [0.0, 0.2, 0.5, 0.8] {
         let interval = if share > 0.0 {
-            format!("+{:.3}%+#24", duration_secs * share)
+            format!(
+                "{:.3}{}",
+                start + duration_secs * share,
+                crate::interlace::SAMPLE_WINDOW
+            )
         } else {
-            "%+#24".to_string()
+            crate::interlace::SAMPLE_WINDOW.to_string()
         };
         let probe: Result<ProbeOutput> = crate::ext::ffprobe_json(
             &[
                 "-v",
                 "error",
+                "-skip_frame",
+                "nokey",
                 "-select_streams",
                 "v:0",
                 "-read_intervals",
@@ -347,7 +377,7 @@ fn same_transfer(a: &str, b: &str) -> bool {
 fn detect_with(mut probe: impl FnMut(&str) -> Result<ProbeOutput>) -> Result<HdrInfo> {
     // A source whose first HDR10+ message sits on a later frame would read as HDR10.
     let mut output = probe("%+#48")?;
-    // A recording cut mid-GOP decodes nothing before its first IRAP, which can be seconds in.
+    // A source cut mid-GOP decodes nothing before its first IRAP, which can be seconds in.
     if output.frames.is_empty() {
         output = probe("%+10")?;
     }
@@ -359,7 +389,7 @@ impl HdrInfo {
         let stream = probe.streams.into_iter().next().unwrap_or_default();
         let layout = crate::ffms2::pixel_layout_of(&stream.pix_fmt);
         let first = probe.frames.first();
-        // HLG for DVB and some cameras: the VUI says BT.2020 and an alternative transfer SEI says HLG.
+        // HLG from some cameras: the VUI says BT.2020 and an alternative transfer SEI says HLG.
         let frame_transfer = first
             .and_then(|f| f.color_transfer.clone())
             .filter(|t| t == "smpte2084" || t == "arib-std-b67");
@@ -811,7 +841,12 @@ fn turns_the_picture(matrix: &str) -> bool {
         .flat_map(|(_, row)| row.split_whitespace())
         .map(|v| v.parse().unwrap_or(i64::MIN))
         .collect();
-    values != [1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30]
+    match values[..] {
+        [a, b, u, c, d, v, _, _, w] => {
+            [a, b, u, c, d, v, w] != [1 << 16, 0, 0, 0, 1 << 16, 0, 1 << 30]
+        }
+        _ => true,
+    }
 }
 
 #[cfg(test)]

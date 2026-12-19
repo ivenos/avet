@@ -20,7 +20,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - The color keys are `color-primaries`, `transfer-characteristics`, `matrix-coefficients`, `color-range` and `chroma-sample-position`.
 - avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows, and always at least one. A container's CPU and memory limits count.
 - With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
-- `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, or the color keys except `chroma-sample-position`.
+- `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, `film-grain-denoise = 1`, or the color keys except `chroma-sample-position`.
 
 ## `[avet]`
 
@@ -80,11 +80,10 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Empty items of a comma list in parentheses are left out.
 - A title that is only a group in parentheses loses them: `{title} ({codec})` gives `Opus` for a source without a title.
 - A title that comes out empty removes the track's title.
-- Copied Blu-ray LPCM is stored as PCM, copied LATM AAC from DVB-T2 as plain AAC.
+- Copied Blu-ray LPCM is stored as PCM.
 - Copied audio that Matroska has no codec ID for is stored as PCM.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
 - A track that changes its channel layout midway is encoded in the widest layout found at 40 points spread over it. A short stretch in a wider layout that falls between them, such as a trailer, is mixed down.
-- A TS track that starts within the first 5 minutes and the first 1 GB is kept. A stream avet finds no type for by then is skipped with a warning.
 - Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) are mixed down to the Opus layout with as many channels, here 7.1.
 - Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
 - Encoding a track with more than 8 channels fails the file. `mode = "copy"` in `[audio.codec_rules]` keeps such a track.

@@ -141,22 +141,6 @@ fn bitmap(t: T) {
     t.assert_stream_value(&out, "s:2", "stream_tags=title", "VobSub");
 }
 
-// LATM AAC that mkvmerge takes from the transport stream is named as well
-#[rstest]
-fn latm(t: T) {
-    let (i, o) = t.folders();
-    let out = o.join("test.mkv");
-    copy(&t.fixture("audio_latm.ts"), &i.join("p/test.ts"));
-    write(
-        &i.join("p/encode.toml"),
-        "[avet]\nvideo = \"copy\"\n[audio]\ntitle = \"{format} {channels} ({codec})\"\n",
-    );
-    t.avet(&i, &o).must_run(&out, 120);
-    t.assert_log_contains("copy as AAC");
-    t.assert_stream_value(&out, "a:0", "stream_tags=title", "AAC 2.0");
-    t.assert_stream_value(&out, "a:1", "stream_tags=title", "Dolby Digital 2.0");
-}
-
 // a track the encoder mixes down is logged and named by both layouts, tagged and given its bitrate by the one written, and retitled alike
 #[rstest]
 fn mixdown(t: T) {

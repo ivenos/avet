@@ -4,7 +4,7 @@ target/
 !.github/scripts/crate-licenses.sh
 tests/
 packaging/
-!packaging/ffms2-frame-hdr-metadata.patch
+!packaging/ffms2-*.patch
 .gitignore
 .dockerignore
 *.md
