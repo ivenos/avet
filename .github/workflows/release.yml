@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The new version, such as 1.5.0 or 2.0.0-rc.1
-        required: true
+        description: The new version, such as 1.5.0 or 2.0.0-rc.1. Empty takes the version that the Unreleased heading names
+        required: false
         type: string
   push:
     tags: ["v*"]
@@ -48,6 +48,11 @@ jobs:
             exit 1
           fi
           sh .github/scripts/crate-changelog.sh
+          [ -n "$VERSION" ] || VERSION=$(sed -n 's/^## \[Unreleased\] (\(.*\))$/\1/p' CHANGELOG.md)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Enter the version, or name it in the Unreleased heading"
+            exit 1
+          fi
           sh .github/scripts/changelog.sh release "$VERSION"
           sh .github/scripts/changelog.sh notes "$VERSION" > /dev/null
           git config user.name "github-actions[bot]"

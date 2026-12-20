@@ -18,7 +18,7 @@
     "dataFileTemplate": "{{{depName}}}\t{{#if (equals updateType 'digest')}}{{{currentDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{currentValue}}}{{else}}{{#if currentVersion}}{{{currentVersion}}}{{else}}{{{currentValue}}}{{/if}}{{/if}}{{/if}}\t{{#if (equals updateType 'digest')}}{{{newDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{newValue}}}{{else}}{{#if newVersion}}{{{newVersion}}}{{else}}{{{newValue}}}{{/if}}{{/if}}{{/if}}\n",
     "fileFilters": ["CHANGELOG.md"]
   },
-  "lockFileMaintenance": { "enabled": true, "commitMessageAction": "lock file maintenance" },
+  "lockFileMaintenance": { "enabled": true, "commitMessagePrefix": "chore(deps):", "commitMessageAction": "refresh", "commitMessageTopic": "lock files", "schedule": ["* * * * 0,6"], "postUpgradeTasks": { "commands": [] } },
   "packageRules": [
     {
       "matchUpdateTypes": ["major"],
@@ -32,10 +32,12 @@
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "description": "Test tools reach no user, so they get no changelog line.",
+      "description": "Test tools reach no user, so they get no changelog line, and a pull request apart from the program's update of the same dependency.",
       "matchFileNames": ["tests/**"],
+      "additionalBranchPrefix": "tests-",
       "commitMessagePrefix": "ci:",
       "automerge": true,
+      "schedule": ["* * * * 0,6"],
       "postUpgradeTasks": { "commands": [] }
     },
     {
@@ -61,6 +63,7 @@
     {
       "matchManagers": ["dockerfile"],
       "matchFileNames": ["!tests/**"],
+      "matchPackageNames": ["!alpine"],
       "matchUpdateTypes": ["minor"],
       "automerge": false
     },

@@ -91,7 +91,7 @@ cargo nextest run --partition slice:2/4 # the second of four equal shares of the
 
 - Rust 2024, formatted with rustfmt. `tests/` is a package of its own: `cargo fmt --check --manifest-path tests/Cargo.toml`.
 - Formatters run with their defaults and `.editorconfig`, and CI checks the formatting.
-- Shell scripts pass [ShellCheck](https://www.shellcheck.net/) and [shfmt](https://github.com/mvdan/sh): `shellcheck -S warning $(git ls-files '*.sh')` and `shfmt -d $(git ls-files '*.sh')`.
+- Shell scripts pass [ShellCheck](https://www.shellcheck.net/) and [shfmt](https://github.com/mvdan/sh): `bash .github/scripts/shell-scripts.sh | xargs -0 shellcheck -S warning` and `bash .github/scripts/shell-scripts.sh | xargs -0 shfmt -d`.
 - American English in code, comments, tests and docs.
 - Errors are `anyhow::Result` with a `.context()` naming the failed step. A failed job must never stop the scan loop.
 - Failures that clear on their own carry `job::Transient` and are retried. Everything else writes a `.failed` marker, which an edit of `encode.toml` lifts.
@@ -150,6 +150,7 @@ Fixed
 
 - `CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), with the sections in the order Security, Removed, Changed, Deprecated, Fixed, Added.
 - Every commit that changes something for users adds its entry under `Unreleased`. CI, tests and refactoring stay out.
+- The `Unreleased` heading can name the next version, such as `## [Unreleased] (1.2.0)`. It is higher than the last release. A release then takes only that version or a prerelease of it.
 - An entry is one short sentence in plain words that anyone understands. Details belong in the README.
 - What users have to act on after an update starts with `**Breaking:**` and goes under `Changed` or `Removed`.
 - An entry that goes back to an issue or a pull request ends with its number: `(#12)`. The release turns the numbers into links.
@@ -181,14 +182,14 @@ Fixed
 
 ### Releases
 
-- Run the Release workflow with the new version, such as `1.5.0`. It runs the tests, turns `Unreleased` into that version, tags the commit and builds a draft release with the AppImages, `encode.schema.json` and the notes from `CHANGELOG.md`.
+- Run the Release workflow with the new version, such as `1.5.0`, or leave it empty to take the version that the `Unreleased` heading names. It runs the tests, turns `Unreleased` into that version, tags the commit and builds a draft release with the AppImages, `encode.schema.json` and the notes from `CHANGELOG.md`.
 - A prerelease such as `2.0.0-beta.1` or `2.0.0-rc.1` tags the commit without a section of its own. Its notes come from `Unreleased`, which the next release turns into its version.
 - A tag pushed by hand builds the draft too, from the section of its version.
 - Every release and every tag pushed by hand publishes the image to GHCR and Docker Hub, for amd64 and arm64. A release moves `latest`, a prerelease such as `v2.0.0-rc.1` does not. Commits on `main` publish `dev`.
-- Every image carries an SBOM and a build provenance signed by GitHub.
+- Every image carries an SBOM and a build provenance, and GitHub keeps a signed build provenance of it.
 - A release updates the description on Docker Hub. The Docker Hub workflow updates it in between.
 - Images build in this repository's own jobs, not with docker/github-builder.
-- The AppImages and `encode.schema.json` carry a build provenance signed by GitHub too.
+- GitHub also keeps a signed build provenance of the AppImages and `encode.schema.json`.
 - The git tag is the version. `Cargo.toml` stays at `0.0.0`.
 - A published release is final. Its tag and files can't change.
 - Rebuild the README animation before every release.
@@ -206,10 +207,11 @@ Fixed
 - [Renovate](https://docs.renovatebot.com/) opens the bumps and the fixes for known vulnerabilities. [Dependabot](https://docs.github.com/en/code-security/dependabot) stays off.
 - Renovate merges every update on its own once CI passes, except for these, which the maintainer merges:
   - major updates, other than those of [GitHub Actions](https://docs.github.com/en/actions) and of tools that only build or test
-  - updates of the base image, other than patches
-  - updates of actions that pull requests don't run
+  - minor updates of the base image, other than those of `alpine`
+  - updates of `actions/attest`, `peter-evans/dockerhub-description` and `softprops/action-gh-release`
   - a package that replaces another
-- From the first release on, Renovate adds the bumps that reach users to the changelog under `Changed`, not GitHub Actions or test tools. The release adds the numbers of their pull requests. Other pull requests don't bump dependencies.
+- Renovate opens lock file maintenance and updates of test tools only on Saturdays and Sundays.
+- From the first release on, Renovate adds the bumps that reach users to the changelog under `Changed`, not GitHub Actions, test tools or lock file refreshes. The release adds the numbers of their pull requests. Other pull requests don't bump dependencies.
 - GitHub Actions and base images stay on version tags, not commit SHAs or digests.
 - A dependency that Renovate doesn't track goes into the changelog with `sh .github/scripts/changelog.sh dependency NAME FROM TO`.
 - Renovate opens a pull request for a crate only when `Cargo.toml` has to change. The weekly lock file maintenance brings everything else.

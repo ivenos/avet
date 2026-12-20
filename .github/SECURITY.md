@@ -13,7 +13,7 @@ There are no releases right now. Security fixes go into the `dev` image.
 
 ## Verifying the image
 
-Every image carries a build provenance signed by GitHub. Check it with [GitHub CLI](https://cli.github.com/):
+GitHub keeps a signed build provenance of every image. Check it with [GitHub CLI](https://cli.github.com/):
 
 ```sh
 gh attestation verify oci://ghcr.io/ivenos/avet:dev -R ivenos/avet
