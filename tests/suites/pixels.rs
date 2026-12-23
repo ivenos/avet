@@ -79,7 +79,7 @@ fn scaled_chroma(t: T) {
     t.assert_stream_value(&out, "v:0", "stream=chroma_location", "left");
 }
 
-// what ADR-0001 leaves out fails before the source is indexed, a frame rate FFMS2 counts before the scenes are detected
+// what ADR-0001 leaves out fails before the source is indexed, a frame rate avet counts from the index before the scenes are detected
 #[rstest]
 #[case::pattern_rgb("pattern_rgb.mkv", "the video is RGB", "indexing")]
 #[case::pattern_gray("pattern_gray.mkv", "the video is grayscale", "indexing")]
@@ -244,7 +244,7 @@ fn up8to10(t: T) {
     t.assert_frames_match(&out, &src);
 }
 
-// 8-bit chroma, dithered differently by FFMS2 and by the reference conversion.
+// 8-bit chroma, dithered differently by avet and by the reference conversion.
 #[rstest]
 fn down10to8(t: T) {
     let (o, src) = encode(&t, "pattern_hdr10.mkv", "bit_depth = 8");

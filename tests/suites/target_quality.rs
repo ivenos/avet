@@ -402,6 +402,25 @@ fn crop_hd(t: T) {
     }
 }
 
+// FFVship reads other frames where the timestamps start over: every chunk is held against a reference
+#[rstest]
+fn misread_by_ffvship(t: T) {
+    let source = t.fixture("gop_wrap_early.ts");
+    let job = search(
+        &t,
+        "misread",
+        &source,
+        "",
+        "[scene_detection]\nextra_split = 40\n",
+    );
+    t.assert_log_contains("FFVship reads other frames of this source");
+    t.assert_log_not_contains("floor unreachable");
+    t.assert_frames_match_with(&job.result(), &t.fixture("pattern.mkv"), "null", 20.0);
+    if left_behind(&job, &PROBE_AND_REFERENCE_FILES) {
+        t.fail("misread_by_ffvship: probe files were left behind");
+    }
+}
+
 // only the chunk that starts near the end of the file is held against a reference
 #[rstest]
 fn near_end(t: T) {

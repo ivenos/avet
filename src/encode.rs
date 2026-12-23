@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -7,9 +6,9 @@ use std::process::{ExitStatus, Stdio};
 
 use crate::config::{Config, Encoder};
 use crate::ext::external_bin;
-use crate::ffms2::{Crop, FrameHdrMetadata, OpenOpts, VideoSource};
 use crate::hdr::{DynamicHdr, Geometry};
 use crate::resume::SceneEntry;
+use crate::source::{Crop, FrameHdrMetadata, OpenOpts, VideoSource};
 
 /// Per-call overrides; CRF is fractional, the SVT-AV1 encoders accept 0.25 steps.
 #[derive(Default, Clone, Copy)]
@@ -29,15 +28,15 @@ pub struct EncodeOptions {
     /// First and last frame of each soft telecine run: MPEG-2 repeats fields of progressive frames only.
     pub film_frames: Vec<(u64, u64)>,
     pub chroma_loc: Option<&'static str>,
-    /// FFMS2's own rate is the average of the timestamps, such as 1000000/31227 for VFR.
+    /// The index's own rate is the average of the timestamps, such as 1000000/31227 for VFR.
     pub fps_num: u32,
     pub fps_den: u32,
     pub target_bit_depth: Option<u8>,
     pub dynamic_hdr: DynamicHdr,
-    /// Replaces what FFMS2 decodes, which loses a carried HDR10+ value at every seek.
+    /// Replaces what the decoder reports, which loses a carried HDR10+ value at every seek.
     pub hdr10plus_frames: Option<crate::hevc::Hdr10PlusFrames>,
-    pub linear_decode: bool,
-    /// The source's AV1 film grain, handed to the encoder in place of the grain FFMS2 leaves out.
+    pub misread_by_ffvship: bool,
+    /// The source's AV1 film grain, handed to the encoder in place of the grain the pictures lack.
     pub film_grain: Option<GrainTables>,
 }
 
@@ -52,15 +51,6 @@ pub struct GrainTables {
 /// The profile's film grain settings, which a source's own grain replaces.
 pub const SOURCE_GRAIN_REPLACES: [&str; 2] = ["film-grain", "film-grain-denoise"];
 
-const ENCODER_READER: usize = 0;
-const REFERENCE_READER: usize = 1;
-const GRAIN_READER: usize = 2;
-
-thread_local! {
-    // FFMS_SEEK_LINEAR decodes from frame 0 in every newly opened source.
-    static LINEAR_SOURCES: RefCell<[Option<VideoSource>; 3]> = const { RefCell::new([None, None, None]) };
-}
-
 pub fn encode_chunk(
     source_file: &Path,
     index_file: &Path,
@@ -72,7 +62,7 @@ pub fn encode_chunk(
 ) -> Result<u64> {
     let (encoder_bin, encoder_name, encoder_args) =
         encoder_invocation(config, output_path, opts, overrides, scene)?;
-    let mut vs = take_source(source_file, index_file, opts, ENCODER_READER)?;
+    let mut vs = open_source(source_file, index_file, opts)?;
 
     let mut hdr_metadata = Vec::new();
     let capture = opts.dynamic_hdr.any().then_some(&mut hdr_metadata);
@@ -122,7 +112,6 @@ pub fn encode_chunk(
             scene,
         )?;
     }
-    keep_source(vs, opts, ENCODER_READER);
 
     Ok(std::fs::metadata(output_path)
         .with_context(|| format!("chunk output not found: {}", output_path.display()))?
@@ -166,11 +155,10 @@ fn grain_table(tables: &GrainTables, scene: &SceneEntry, opts: &EncodeOptions) -
     if path.exists() {
         return Ok(path);
     }
-    let mut vs = take_source(&tables.source, &tables.index, opts, GRAIN_READER)?;
+    let mut vs = open_source(&tables.source, &tables.index, opts)?;
     let frames = vs
         .film_grain(scene.start_frame, scene.end_frame)
         .with_context(|| format!("read the film grain of chunk {:05}", scene.index + 1))?;
-    keep_source(vs, opts, GRAIN_READER);
     let table = crate::av1::grain_table(&frames, opts.fps_num, opts.fps_den);
     crate::resume::write_atomic(&path, table.as_bytes())?;
     Ok(path)
@@ -180,35 +168,11 @@ fn open_source(source_file: &Path, index_file: &Path, opts: &EncodeOptions) -> R
     let open_opts = OpenOpts {
         target_bit_depth: opts.target_bit_depth,
     };
-    let mut vs = if opts.linear_decode {
-        VideoSource::open_linear(source_file, index_file, open_opts)
-    } else {
-        VideoSource::open(source_file, index_file, open_opts)
-    }
-    .context("open FFMS2 VideoSource")?;
+    let mut vs =
+        VideoSource::open(source_file, index_file, open_opts).context("open the source")?;
     vs.info.fps_num = opts.fps_num;
     vs.info.fps_den = opts.fps_den;
     Ok(vs)
-}
-
-fn take_source(
-    source_file: &Path,
-    index_file: &Path,
-    opts: &EncodeOptions,
-    reader: usize,
-) -> Result<VideoSource> {
-    let kept = if opts.linear_decode {
-        LINEAR_SOURCES.with_borrow_mut(|s| s[reader].take())
-    } else {
-        None
-    };
-    kept.map_or_else(|| open_source(source_file, index_file, opts), Ok)
-}
-
-fn keep_source(vs: VideoSource, opts: &EncodeOptions, reader: usize) {
-    if opts.linear_decode {
-        LINEAR_SOURCES.with_borrow_mut(|s| s[reader] = Some(vs));
-    }
 }
 
 fn filter_chain(opts: &EncodeOptions, scene: &SceneEntry) -> Vec<String> {
@@ -253,7 +217,7 @@ pub fn write_reference(
     config: &Config,
     opts: &EncodeOptions,
 ) -> Result<()> {
-    let mut vs = take_source(source_file, index_file, opts, REFERENCE_READER)?;
+    let mut vs = open_source(source_file, index_file, opts)?;
     let encoder_args = merged_encoder_args(config, opts);
     let mut filters = filter_chain(opts, scene);
     filters.push(reference_tags(&encoder_args));
@@ -315,7 +279,6 @@ pub fn write_reference(
         });
     }
     write_res.context("write Y4M frames to ffmpeg reference")?;
-    keep_source(vs, opts, REFERENCE_READER);
     Ok(())
 }
 

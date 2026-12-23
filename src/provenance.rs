@@ -73,7 +73,7 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
-/// FFMS2 loads the libavcodec ffmpeg runs with, and with it the codec libraries, into avet's process.
+/// avet links the libavcodec ffmpeg runs with, which loads the codec libraries.
 fn loaded_version(symbol: &CStr) -> Option<String> {
     // A null handle is glibc's RTLD_DEFAULT.
     let function = unsafe { dlsym(std::ptr::null_mut(), symbol.as_ptr()) };

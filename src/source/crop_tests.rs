@@ -62,20 +62,11 @@ fn to_filter_round_trips() {
 
 #[test]
 fn chroma_planes_match_what_a_y4m_reader_expects() {
-    use super::VideoSource;
-
     // 853x480 4:2:0 needs 427x240 chroma; 426 columns puts every frame 480 bytes short.
-    let geom = |w, h| {
-        let (cw, ch, _, _) = VideoSource::chroma_geometry(w, h, 0, 0);
-        (cw, ch)
-    };
-    assert_eq!(geom(853, 480), (427, 240));
-    assert_eq!(geom(1920, 1080), (960, 540));
-    assert_eq!(geom(640, 361), (320, 181));
+    assert_eq!(c(853, 480, 0, 0).chroma(), c(427, 240, 0, 0));
+    assert_eq!(c(1920, 1080, 0, 0).chroma(), c(960, 540, 0, 0));
+    assert_eq!(c(640, 361, 0, 0).chroma(), c(320, 181, 0, 0));
 
     // An even crop keeps the chroma offset exact, which is why odd edges are rejected.
-    assert_eq!(
-        VideoSource::chroma_geometry(640, 360, 20, 60),
-        (320, 180, 10, 30)
-    );
+    assert_eq!(c(640, 360, 20, 60).chroma(), c(320, 180, 10, 30));
 }

@@ -65,7 +65,7 @@ fn fingerprint_changes_with_profile() {
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 
     let mut o = opts();
-    o.linear_decode = true;
+    o.misread_by_ffvship = true;
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 
     let mut o = opts();

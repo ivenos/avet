@@ -60,6 +60,7 @@ extra_split = 24
         assert_everything_but_video_kept(&t, &job.result());
         t.assert_keyframes_at_chunks(&job.result(), &job.output.join(".avet_test/scenes.json"));
         t.assert_log_not_contains(" WARN ");
+        t.assert_log_not_contains(" @ 0x");
         t.assert_log_not_contains("luminance-qp-bias");
         t.assert_seeks_land_on_frames(&job.result());
         // The source is archived, not rewritten.
@@ -184,7 +185,7 @@ fn segment(t: &T, color: &str, size: &str, seconds: &str, offset: &str, file: &P
         .output();
 }
 
-// a few frames FFMS2 leaves at a smaller size fail the job instead of reading past them
+// a few frames at a smaller size are scaled to the size of the rest
 #[rstest]
 fn short_size_change(t: T) {
     let job = t.job();
@@ -197,11 +198,16 @@ fn short_size_change(t: T) {
         &job.profile(),
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 40\n",
     );
-    t.avet(&job.input, &job.output).run_timed(120, "job failed");
-    t.assert_log_contains("FFMS2 did not scale");
-    t.assert_file_exists(&job.output.join(".avet_test/.failed"));
-    t.assert_file_not_exists(&job.result());
-    t.assert_file_exists(&job.input.join("p/test.ts"));
+    t.avet(&job.input, &job.output)
+        .scene_repair()
+        .must_run(&job.result(), 180);
+    t.assert_video_height(&job.result(), 720);
+    let spread = chroma_spread(&t, &job.result());
+    if spread >= 40 {
+        t.fail(format!(
+            "short size change: chroma of a flat picture spreads over {spread}"
+        ));
+    }
 }
 
 fn format_segment(t: &T, color: &str, seconds: &str, pix_fmt: &str, offset: &str, file: &Path) {

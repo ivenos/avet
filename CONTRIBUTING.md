@@ -36,15 +36,14 @@ Everyone here follows the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
 
 ### Build
 
-Rust at the version `rust-version` in `Cargo.toml` names or newer, plus the FFMS2 headers and `nasm`:
+Rust at the version `rust-version` in `Cargo.toml` names or newer, plus the FFmpeg headers (6.1 or newer), `libclang` and `nasm`:
 
 ```bash
-sudo apt-get install -y libffms2-dev nasm
+sudo apt-get install -y libavformat-dev libclang-dev libswscale-dev nasm
 cargo build
 ```
 
-- A distribution's libffms2 lacks the `packaging/ffms2-*.patch` files. Test Dolby Vision, HDR10+ and film grain in the image.
-- Running avet outside the image also needs `ffmpeg`, `ffprobe`, `mkvmerge`, `mkvpropedit`, `ffmsindex`, `FFVship`, `vmaf`, `SvtAv1EncApp`, `SvtAv1EncApp-hdr` and `SvtAv1EncApp-essential` on `PATH`. The Docker image bundles all of them:
+- Running avet outside the image also needs `ffmpeg`, `ffprobe`, `mkvmerge`, `mkvpropedit`, `FFVship`, `vmaf`, `SvtAv1EncApp`, `SvtAv1EncApp-hdr` and `SvtAv1EncApp-essential` on `PATH`. The Docker image bundles all of them:
 
 ```bash
 docker build -t avet:test .
@@ -198,7 +197,7 @@ Fixed
 
 - `Cargo.lock` is committed and CI builds with `--locked`.
 - The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well, and `rust-version` in `Cargo.toml`.
-- Both apply the `packaging/ffms2-*.patch` files to FFMS2.
+- Both build FFMS2 for FFVship only and apply the `packaging/ffms2-*.patch` files to it. `FFMS2_VERSION` and the index version in `src/ffms2/index.rs` change together.
 - The Ubuntu base image is bumped by hand.
 - CI fails while one of these versions differs between the image and the AppImage.
 - Pinned sources use release tags. Only a rolling-release source such as SVT-AV1-HDR pins a commit.

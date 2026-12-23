@@ -382,7 +382,7 @@ fn a_chunk_starting_in_the_last_64_frames_or_three_per_thread_is_near_the_end() 
 }
 
 #[test]
-fn only_a_scaled_or_linearly_decoded_chunk_is_held_against_a_reference() {
+fn only_a_scaled_or_misread_chunk_is_held_against_a_reference() {
     let deinterlaced = EncodeOptions {
         deinterlace: Some(crate::interlace::FieldOrder::Tff),
         ..Default::default()
@@ -398,7 +398,7 @@ fn only_a_scaled_or_linearly_decoded_chunk_is_held_against_a_reference() {
         ..deinterlaced
     }));
     assert!(uses_reference(&EncodeOptions {
-        linear_decode: true,
+        misread_by_ffvship: true,
         ..Default::default()
     }));
 }

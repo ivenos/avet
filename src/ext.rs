@@ -16,7 +16,7 @@ static DISK_FULL_ARGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 static SPAWNING: RwLock<()> = RwLock::new(());
 
-/// ffmpeg input options that decode AV1 without its film grain, as FFMS2 does for the encoder.
+/// ffmpeg input options that decode AV1 without its film grain, as avet reads it for the encoder.
 pub const WITHOUT_FILM_GRAIN: [&str; 2] = ["-export_side_data", "film_grain"];
 
 /// Resolves an external CLI tool: sibling of the avet binary first, then PATH.

@@ -5,7 +5,7 @@ use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
 use serde::Deserialize;
 use std::path::Path;
 
-use crate::ffms2::{Crop, FrameHdrMetadata};
+use crate::source::{Crop, FrameHdrMetadata};
 
 #[derive(Debug, Default, Clone)]
 pub struct HdrInfo {
@@ -387,7 +387,7 @@ fn detect_with(mut probe: impl FnMut(&str) -> Result<ProbeOutput>) -> Result<Hdr
 impl HdrInfo {
     fn from_probe(probe: ProbeOutput) -> Self {
         let stream = probe.streams.into_iter().next().unwrap_or_default();
-        let layout = crate::ffms2::pixel_layout_of(&stream.pix_fmt);
+        let layout = crate::source::pixel_layout_of(&stream.pix_fmt);
         let first = probe.frames.first();
         // HLG from some cameras: the VUI says BT.2020 and an alternative transfer SEI says HLG.
         let frame_transfer = first
@@ -422,9 +422,10 @@ impl HdrInfo {
             chroma_center: stream.chroma_location == "center",
             full_range: matches!(stream.color_range.as_str(), "pc" | "full")
                 || stream.pix_fmt.starts_with("yuvj"),
-            not_yuv: layout.is_some_and(|l| l.not_yuv()),
+            not_yuv: layout.is_some_and(|l| crate::source::not_yuv(&l)),
             rgb: layout.is_some_and(|l| l.rgb),
-            not_420: layout.is_some_and(|l| !l.is_420() || !matches!(l.depth, 8 | 10)),
+            not_420: layout
+                .is_some_and(|l| !crate::source::is_420(&l) || !matches!(l.depth, 8 | 10)),
             pix_fmt: stream.pix_fmt.clone(),
             ..Default::default()
         };
@@ -546,7 +547,7 @@ pub struct Geometry {
 }
 
 /// ST 2094-40's T.35 header up to the application identifier. `hevc.rs` strips exactly these
-/// bytes, and FFMS2 hands out the payload from right after them.
+/// bytes, and `ffms2` hands out the payload from right after them.
 pub const HDR10PLUS_T35_HEADER: [u8; 6] = [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04];
 
 /// ITU-T T.35 messages for one frame, country code first, in the order SVT-AV1 writes them.

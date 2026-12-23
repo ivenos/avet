@@ -64,12 +64,7 @@ fn shared_source(t: T) {
         .args("-f yuv4mpegpipe")
         .arg(w("src.y4m"))
         .output();
-    t.tool("ffmsindex")
-        .arg("-f")
-        .arg(w("src.mkv"))
-        .arg(w("src.ffindex"))
-        .output();
-    if !(nonempty(&w("src.y4m")) && nonempty(&w("src.ffindex"))) {
+    if !nonempty(&w("src.y4m")) {
         t.fail("tools: could not build the source");
         return;
     }
@@ -159,7 +154,7 @@ fn shared_source(t: T) {
         ));
     }
 
-    // ffmpeg, mkvmerge and ffmsindex on a full disk
+    // ffmpeg and mkvmerge on a full disk
     if !t
         .ffmpeg()
         .args("-nostdin -hide_banner -loglevel error -y -i")
@@ -179,17 +174,6 @@ fn shared_source(t: T) {
     {
         t.fail("mkvmerge: no 'No space left' on a full disk");
     }
-    if !t
-        .tool("ffmsindex")
-        .arg("-f")
-        .arg(w("src.mkv"))
-        .arg("/dev/full")
-        .both()
-        .contains("No space left")
-    {
-        t.fail("ffmsindex: no 'No space left' on a full disk");
-    }
-
     // FFVship: one cumulative CVVDP score per frame, for the display config target_quality.rs writes
     let _ = std::fs::remove_file(w("cvvdp.json"));
     cvvdp(&t, "avet", "0");
@@ -560,11 +544,6 @@ fn ffvship_verbose_colorspaces(t: T) {
         .arg(w("pq.mkv"))
         .args("-strict -1 -f yuv4mpegpipe")
         .arg(w("pq.y4m"))
-        .output();
-    t.tool("ffmsindex")
-        .arg("-f")
-        .arg(w("pq.mkv"))
-        .arg(w("pq.ffindex"))
         .output();
     t.tool("SvtAv1EncApp")
         .args("--preset 12 --crf 45 --color-primaries 9 --transfer-characteristics 16")

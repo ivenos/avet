@@ -137,25 +137,6 @@ RUN git clone --depth 1 --branch ${VULKAN_HEADERS_VERSION} \
     install -Dm644 -t /licenses/ffmpeg LICENSE.md COPYING.GPLv2 COPYING.LGPLv2.1 && \
     rm -rf /ffmpeg /vulkan-headers
 
-FROM ffmpeg AS ffms2
-
-ARG FFMS2_VERSION
-
-COPY packaging/ffms2-*.patch /tmp/
-# Shared, not static: C++ static-init crashes when embedded in a Rust binary.
-RUN git clone --depth 1 --branch ${FFMS2_VERSION} \
-        https://github.com/FFMS/ffms2.git /ffms2 && \
-    cd /ffms2 && \
-    git apply /tmp/ffms2-*.patch && \
-    mkdir -p src/config && \
-    autoreconf -fiv && \
-    ./configure --prefix=/usr/local --enable-shared=yes --enable-static=no && \
-    make -j$(nproc) && \
-    make install && \
-    ldconfig && \
-    install -Dm644 -t /licenses/ffms2 COPYING && \
-    rm -rf /ffms2
-
 # Vship's license forbids a use the GPL allows, so FFVship can't link the GPL FFmpeg above.
 FROM base AS vship
 
@@ -184,6 +165,7 @@ RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
         https://github.com/FFMS/ffms2.git /ffms2 && \
     cd /ffms2 && \
     git apply /tmp/ffms2-*.patch && \
+    install -Dm644 -t /licenses/ffms2 COPYING && \
     mkdir -p src/config && \
     autoreconf -fiv && \
     PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig ./configure --prefix=/opt/vship --enable-shared=no --enable-static=yes && \
@@ -219,7 +201,7 @@ RUN git clone --depth 1 --branch ${VMAF_VERSION} \
     install -Dm644 -t /licenses/libvmaf /vmaf/LICENSE && \
     rm -rf /vmaf
 
-FROM ffms2 AS builder
+FROM ffmpeg AS builder
 
 ARG RUST_VERSION
 ARG TARGETARCH
@@ -229,7 +211,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY .github/scripts/crate-licenses.sh ./
 
@@ -240,7 +222,7 @@ ARG AVET_VERSION
 RUN --mount=type=cache,target=/root/.cargo/registry,id=cargo-registry-${TARGETARCH} \
     --mount=type=cache,target=/root/.cargo/git,id=cargo-git-${TARGETARCH} \
     --mount=type=cache,target=/src/target,id=cargo-target-${TARGETARCH},sharing=locked \
-    find src -type f -exec touch {} + && \
+    find build.rs src -type f -exec touch {} + && \
     cargo build --release --locked && \
     cp /src/target/release/avet /avet && \
     sh crate-licenses.sh /licenses/avet/crates
@@ -300,11 +282,10 @@ RUN apt-get update && \
 
 COPY --from=ffmpeg            /usr/local/bin/ffmpeg                 /usr/local/bin/ffmpeg
 COPY --from=ffmpeg            /usr/local/bin/ffprobe                /usr/local/bin/ffprobe
-COPY --from=ffms2             /usr/local/lib/                       /usr/local/lib/
+COPY --from=ffmpeg            /usr/local/lib/                       /usr/local/lib/
 COPY --from=svt-av1           /usr/local/bin/SvtAv1EncApp           /usr/local/bin/SvtAv1EncApp
 COPY --from=svt-av1-hdr       /usr/local/hdr/bin/SvtAv1EncApp       /usr/local/bin/SvtAv1EncApp-hdr
 COPY --from=svt-av1-essential /usr/local/essential/bin/SvtAv1EncApp /usr/local/bin/SvtAv1EncApp-essential
-COPY --from=ffms2             /usr/local/bin/ffmsindex              /usr/local/bin/ffmsindex
 COPY --from=builder           /avet                                 /usr/local/bin/avet
 COPY --from=vship             /out/bin/FFVship                      /usr/local/bin/FFVship
 COPY --from=vship             /out/lib/                             /usr/local/lib/
@@ -312,12 +293,13 @@ COPY --from=vmaf              /usr/local/bin/vmaf                   /usr/local/b
 RUN ldconfig && ln -s avet /usr/local/bin/status
 
 COPY LICENSE                                              /usr/share/licenses/avet/LICENSE
+COPY src/ffms2/LICENSE                                    /usr/share/licenses/avet/LICENSE-ffms2
 COPY --from=builder           /licenses/avet/crates       /usr/share/licenses/avet/crates
 COPY --from=svt-av1           /licenses/svt-av1           /usr/share/licenses/svt-av1
 COPY --from=svt-av1-hdr       /licenses/svt-av1-hdr       /usr/share/licenses/svt-av1-hdr
 COPY --from=svt-av1-essential /licenses/svt-av1-essential /usr/share/licenses/svt-av1-essential
 COPY --from=ffmpeg            /licenses/ffmpeg            /usr/share/licenses/ffmpeg
-COPY --from=ffms2             /licenses/ffms2             /usr/share/licenses/ffms2
+COPY --from=vship             /licenses/ffms2             /usr/share/licenses/ffms2
 COPY --from=vship             /licenses/vship             /usr/share/licenses/vship
 COPY --from=vmaf              /licenses/libvmaf           /usr/share/licenses/libvmaf
 

@@ -149,7 +149,7 @@ struct Packet {
 }
 
 /// Carries each message on in decode order, as a decoder playing from the start would; FFmpeg's
-/// does so only until the next seek. A picture an edit list discards is no frame in FFMS2.
+/// does so only until the next seek. A picture an edit list discards is no frame in the index.
 fn in_display_order(
     packets: &[Packet],
     units: Vec<Option<Vec<u8>>>,

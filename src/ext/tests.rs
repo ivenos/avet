@@ -314,7 +314,7 @@ fn ffmpeg_stopped_from_outside_counts_as_a_kill_and_its_own_errors_do_not() {
             "exit {code}"
         );
     }
-    for what in ["mkvmerge", "encoder (chunk 00001)", "FFVship", "ffmsindex"] {
+    for what in ["mkvmerge", "encoder (chunk 00001)", "FFVship"] {
         let other = tool_error(what, exit(255), "");
         assert!(
             other.downcast_ref::<crate::job::Transient>().is_none(),

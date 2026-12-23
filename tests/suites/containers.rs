@@ -87,6 +87,7 @@ fn wrap(t: T) {
 #[case::mpeg2_m2ts("gop_mpeg2.m2ts")]
 #[case::mpeg4_avi("gop_mpeg4.avi")]
 #[case::vp9_webm("gop_vp9.webm")]
+#[case::wrap_early("gop_wrap_early.ts")]
 fn gop(t: T, #[case] fixture: &str) {
     let master = t.fixture("pattern.mkv");
     let (job, _) = run(&t, fixture, fixture, ENCODE);

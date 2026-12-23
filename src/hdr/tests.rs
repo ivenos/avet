@@ -636,7 +636,7 @@ fn active_area_is_measured_from_the_crop() {
     );
 }
 
-fn ffms2_rpu(offsets: (u16, u16, u16, u16)) -> Vec<u8> {
+fn source_rpu(offsets: (u16, u16, u16, u16)) -> Vec<u8> {
     use dolby_vision::rpu::generate::GenerateConfig;
     let mut rpu = DoviRpu::profile81_config(&GenerateConfig {
         length: 1,
@@ -645,7 +645,7 @@ fn ffms2_rpu(offsets: (u16, u16, u16, u16)) -> Vec<u8> {
     .unwrap();
     rpu.set_active_area_offsets(offsets.0, offsets.1, offsets.2, offsets.3)
         .unwrap();
-    // FFMS2 drops the two NAL header bytes and keeps emulation prevention.
+    // `ffms2` drops the two NAL header bytes and keeps emulation prevention.
     rpu.write_hevc_unspec62_nalu().unwrap()[2..].to_vec()
 }
 
@@ -665,7 +665,7 @@ fn l5(t35: &[u8]) -> (u16, u16, u16, u16) {
 #[test]
 fn t35_messages_wrap_both_kinds_and_skip_what_is_not_carried() {
     let frame = FrameHdrMetadata {
-        dovi_rpu: Some(ffms2_rpu((0, 0, 140, 140))),
+        dovi_rpu: Some(source_rpu((0, 0, 140, 140))),
         hdr10plus: Some(vec![0x01, 0x40, 0x00]),
     };
     let both = DynamicHdr {
@@ -717,7 +717,7 @@ fn an_rpu_the_parser_rejects_or_panics_on_is_marked_unreadable() {
             .is_some()
     };
 
-    let mut bad_crc = ffms2_rpu((0, 0, 140, 140));
+    let mut bad_crc = source_rpu((0, 0, 140, 140));
     let mid = bad_crc.len() / 2;
     bad_crc[mid] ^= 0x10;
     assert!(unreadable(bad_crc));

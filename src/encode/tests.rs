@@ -208,12 +208,9 @@ fn auto_keyint_injected_when_not_manual() {
 
 #[test]
 fn a_decode_error_reaches_the_log_and_a_broken_pipe_does_not() {
-    let decode = Err(anyhow::anyhow!("FFMS_GetFrame(5000) failed").context("write Y4M frames"));
-    assert!(
-        feed_failure(decode)
-            .unwrap()
-            .contains("FFMS_GetFrame(5000)")
-    );
+    let decode =
+        Err(anyhow::anyhow!("decode frame 5000: Invalid data").context("write Y4M frames"));
+    assert!(feed_failure(decode).unwrap().contains("decode frame 5000"));
 
     let pipe = Err(
         anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::BrokenPipe))

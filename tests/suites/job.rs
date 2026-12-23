@@ -3,7 +3,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use avet_tests::{T, copy, mkdirs, read, size, write};
+use avet_tests::{Job, T, copy, mkdirs, read, size, write};
 use rstest::rstest;
 
 use crate::t;
@@ -112,33 +112,46 @@ fn scale_noop(t: T) {
     t.assert_video_height(&output.join("test.mkv"), 360);
 }
 
-// resume: pre-created frame index is reused
+// FFVship and avet read each other's index files
 #[rstest]
 fn resume_index(t: T) {
-    let input = t.dir.join("in");
-    let output = t.dir.join("out");
-    mkdirs(&input.join("p"));
-    mkdirs(&output.join(".avet_test"));
-    copy(&t.fixture("sdr_simple.mkv"), &input.join("p/test.mkv"));
-    write(
-        &input.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\nkeep_temp = true\n",
-    );
-    t.docker_run()
-        .args("--rm -v")
-        .arg(format!("{}:/input:z", input.display()))
-        .arg("-v")
-        .arg(format!("{}:/output:z", output.display()))
-        .args("--entrypoint ffmsindex")
-        .arg(avet_tests::image())
-        .args("/input/p/test.mkv /output/.avet_test/frame-index.ffindex")
-        .output();
-    if !output.join(".avet_test/frame-index.ffindex").is_file() {
-        t.fail("resume: ffmsindex produced no index");
+    let video = t.dir.join("test.mkv");
+    copy(&t.fixture("sdr_simple.mkv"), &video);
+    let ffvship = |index: &Path| {
+        t.tool("FFVship")
+            .arg("-s")
+            .arg(&video)
+            .arg("-e")
+            .arg(&video)
+            .args("-m CVVDP --start 0 --end 1 --gpu-id 0 --cache-index --verbose --source-index")
+            .arg(index)
+            .stdout()
+    };
+    let encode = |job: &Job| {
+        copy(&video, &job.input.join("p/test.mkv"));
+        write(
+            &job.profile(),
+            "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\nkeep_temp = true\n",
+        );
+        t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+        job.output.join(".avet_test/frame-index.ffindex")
+    };
+
+    let job = t.job_in("reused");
+    let index = job.output.join(".avet_test/frame-index.ffindex");
+    mkdirs(&job.output.join(".avet_test"));
+    ffvship(&index);
+    if !index.is_file() {
+        t.fail("resume: FFVship wrote no index");
     }
-    t.avet(&input, &output)
-        .must_run(&output.join("test.mkv"), 120);
+    encode(&job);
     t.assert_log_contains("reusing existing index");
+
+    let index = encode(&t.job_in("fresh"));
+    let said = ffvship(&index);
+    if !said.contains("Successfully read index from") {
+        t.fail(format!("FFVship does not read avet's index: {said}"));
+    }
 }
 
 // multi-file: two videos in same profile, both encoded and moved

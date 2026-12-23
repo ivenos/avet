@@ -101,6 +101,11 @@ pub fn generate(dir: &Path, avet: &Tools) -> Result<(), String> {
             "-i pattern.mkv -map 0:v -map 0:a:0 -c:v mpeg2video -q:v 1 -g 12 -bf 2 -c:a ac3 -b:a 384k gop_mpeg2.m2ts",
         ),
     )?;
+    // Its timestamps start over 4.3 s in, between a frame and the B-frames shown before it.
+    run(
+        "gop_wrap_early.ts",
+        ff(avet).args("-i gop_h264.ts -map 0 -c copy -output_ts_offset 95438 gop_wrap_early.ts"),
+    )?;
     run(
         "gop_mpeg4.avi",
         ff(avet).args(

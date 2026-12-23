@@ -20,6 +20,11 @@ signal-hook        = "0.4"
 libc               = "0.2"
 unicode-width      = "0.2"
 ureq               = { version = "3.6",  default-features = false, features = ["rustls", "json"] }
+flate2             = "1.1"
+
+[build-dependencies]
+bindgen    = { version = "0.73", default-features = false, features = ["runtime"] }
+pkg-config = "0.3"
 
 [dev-dependencies]
 tempfile = "3.27"

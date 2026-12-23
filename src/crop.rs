@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use std::path::Path;
 
 use crate::ext::external_bin;
-use crate::ffms2::Crop;
+use crate::source::Crop;
 
 /// "crop=W:H:X:Y", or None if the frame has nothing to cut. Cached in the job's temp dir.
 pub fn detect(
@@ -165,7 +165,7 @@ fn run_cropdetect(source_file: &Path, seek_secs: Option<u64>) -> Result<Option<C
     cmd.args(crate::ext::WITHOUT_FILM_GRAIN)
         .arg("-i")
         .arg(source_file)
-        // The track FFMS2 indexes; ffmpeg's own pick is by resolution.
+        // The track avet encodes; ffmpeg's own pick is by resolution.
         .args(["-map", "0:v:0"])
         // Below 1.0 ffmpeg scales the limit by the bit depth; round=16 would report
         // 640x352 for a clean 640x360 source.

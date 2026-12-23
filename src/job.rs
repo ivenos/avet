@@ -7,11 +7,11 @@ use std::time::Instant;
 use crate::audio;
 use crate::config::{Config, TargetQualityConfig, VideoMode};
 use crate::encode::{self, EncodeOptions};
-use crate::ffms2::{self, Crop};
 use crate::hdr::DynamicHdr;
 use crate::resume::{CrfCache, DoneFile, SceneEntry, TempDir};
 use crate::scanner::Job;
 use crate::scene;
+use crate::source::{self, Crop, OpenOpts, VideoSource};
 use crate::target_quality;
 use crate::workers;
 
@@ -181,7 +181,7 @@ fn run_encode(
     }
     let source_video = probe_source_video(&job.source_file)?;
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
-    let mut source_timestamps = video_source.timestamps_ms()?;
+    let mut source_timestamps = video_source.timestamps_ms();
     let transport_packets = if source_video.container == "mpegts" {
         let _doing = crate::status::doing("reading packet times");
         transport_stream_packets(&job.source_file)?
@@ -199,16 +199,18 @@ fn run_encode(
         discard_file(&temp.hdr10plus_path, temp)?;
         video_file = matroska_copy(&job.source_file, temp)?;
         video_source = open_indexed(&video_file, &temp.index_path, stem)?;
-        source_timestamps = video_source.timestamps_ms()?;
+        source_timestamps = video_source.timestamps_ms();
     }
     if let Some(shown_fps) = above_60_fps(&source_timestamps) {
         bail!(
             "the video has {shown_fps:.2} frames per second on average, and avet takes up to 60 only: convert the source to 60 fps or less first"
         );
     }
-    let linear_decode = reads_linearly(&source_video);
-    if linear_decode {
-        tracing::info!("[{stem}] FFMS2 cannot seek in this source: decoding it from the start");
+    let misread_by_ffvship = video_source.info.misread_by_ffvship;
+    if misread_by_ffvship && config.target_quality.is_some() {
+        tracing::info!(
+            "[{stem}] FFVship reads other frames of this source: measured against references"
+        );
     }
     let film_runs = pulldown_runs(&source_timestamps);
     let (fps_num, fps_den) = match film_rate(&source_timestamps, &film_runs) {
@@ -228,10 +230,10 @@ fn run_encode(
             (fps_num, fps_den)
         }
     };
-    if let Some(note) = ffms2::conversion_note(&video_source.decoded, config.target_bit_depth()) {
+    if let Some(note) = source::conversion_note(&video_source.decoded, config.target_bit_depth()) {
         tracing::info!("[{stem}] {note}");
     }
-    let input_depth = ffms2::output_depth(&video_source.decoded, config.target_bit_depth());
+    let input_depth = source::output_depth(&video_source.decoded, config.target_bit_depth());
     let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
     drop(video_source);
@@ -258,7 +260,7 @@ fn run_encode(
 
     let chroma_center = hdr.chroma_center;
     let hevc_source = hdr.codec_name == "hevc";
-    // FFMS2 hands out the RPU of HEVC only, and AV1 has a form for profiles 7 and 8 only.
+    // `ffms2` hands out the RPU of HEVC only, and AV1 has a form for profiles 7 and 8 only.
     let dv = config.avet.dv && hevc_source && hdr.dv_profile.is_none_or(|p| matches!(p, 7 | 8));
     if config.avet.dv && !hevc_source && hdr.hdr_type == "Dolby Vision" {
         tracing::warn!(
@@ -445,7 +447,7 @@ fn run_encode(
         target_bit_depth: config.target_bit_depth(),
         dynamic_hdr,
         hdr10plus_frames,
-        linear_decode,
+        misread_by_ffvship,
         film_grain,
     };
 
@@ -505,42 +507,42 @@ fn run_encode(
         scenes
     };
 
-    // clamp to FFMS2 frame count - scene detector may overcount on broken remuxes
-    let ffms2_frames = video_info.num_frames as u64;
+    // clamp to the index frame count - scene detector may overcount on broken remuxes
+    let indexed_frames = video_info.num_frames as u64;
     let mut scenes: Vec<SceneEntry> = scenes
         .into_iter()
         .filter_map(|mut s| {
-            if s.start_frame >= ffms2_frames {
+            if s.start_frame >= indexed_frames {
                 tracing::warn!(
-                    "[{stem}] dropping scene {} (start {} >= FFMS2 frame count {})",
+                    "[{stem}] dropping scene {} (start {} >= indexed frame count {})",
                     s.index,
                     s.start_frame,
-                    ffms2_frames
+                    indexed_frames
                 );
                 return None;
             }
-            if s.end_frame >= ffms2_frames {
+            if s.end_frame >= indexed_frames {
                 tracing::warn!(
                     "[{stem}] clamping scene {} end_frame {} to {}",
                     s.index,
                     s.end_frame,
-                    ffms2_frames - 1
+                    indexed_frames - 1
                 );
-                s.end_frame = ffms2_frames - 1;
+                s.end_frame = indexed_frames - 1;
             }
             Some(s)
         })
         .collect();
 
-    // The detector counts decoded frames, FFMS2 counts them in the container.
+    // The detector counts decoded frames, the index counts them in the container.
     match scenes.last_mut() {
         None => bail!("scene detection produced no chunks within the source frame count"),
-        Some(last) if last.end_frame + 1 < ffms2_frames => {
+        Some(last) if last.end_frame + 1 < indexed_frames => {
             tracing::warn!(
-                "[{stem}] scenes cover {} of {ffms2_frames} frames - extending the last chunk to the end",
+                "[{stem}] scenes cover {} of {indexed_frames} frames - extending the last chunk to the end",
                 last.end_frame + 1
             );
-            last.end_frame = ffms2_frames - 1;
+            last.end_frame = indexed_frames - 1;
         }
         Some(_) => {}
     }
@@ -554,7 +556,7 @@ fn run_encode(
         }
         _ => 0,
     };
-    validate_scene_list(&scenes, first_frame, ffms2_frames)?;
+    validate_scene_list(&scenes, first_frame, indexed_frames)?;
 
     let mut shown_timestamps = source_timestamps[first_frame as usize..].to_vec();
     let shown_runs = pulldown_runs(&shown_timestamps);
@@ -670,7 +672,7 @@ fn run_encode(
 
     let source_byte_index = if config.target_quality.is_some() {
         let _doing = crate::status::doing("reading packet sizes");
-        probe_source_byte_index(&video_file, ffms2_frames, stem)?
+        probe_source_byte_index(&video_file, indexed_frames, stem)?
     } else {
         Vec::new()
     };
@@ -994,7 +996,7 @@ fn tq_summary(cache: &CrfCache, scenes: &[SceneEntry]) -> Option<String> {
     Some(summary)
 }
 
-/// Frames FFMS2 counts before the first one ffmpeg decodes, such as the open-GOP leftovers at
+/// Frames the index counts before the first one ffmpeg decodes, such as the open-GOP leftovers at
 /// the start of a cut. The scene detector numbers its frames from after them.
 fn leading_frames(source: &Path, timestamps_ms: &[f64], gap: u64) -> Result<u64> {
     #[derive(serde::Deserialize)]
@@ -1095,7 +1097,7 @@ fn transport_stream_needs_copy(
     stretched_transport_stream(ts, &times, frame_ms)
 }
 
-/// FFMS2 takes its time-jump threshold from an MPEG-TS's first two PTS, so a one-tick step makes every B-frame a jump.
+/// The index takes its time-jump threshold from an MPEG-TS's first two PTS, so a one-tick step makes every B-frame a jump.
 fn stretched_transport_stream(ts: &[f64], packet_times_s: &[f64], frame_ms: f64) -> bool {
     let (Some(first), Some(last)) = (ts.first(), ts.last()) else {
         return false;
@@ -1108,11 +1110,6 @@ fn stretched_transport_stream(ts: &[f64], packet_times_s: &[f64], frame_ms: f64)
     let packet_span_ms =
         (times().fold(f64::MIN, f64::max) - times().fold(f64::MAX, f64::min)) * 1000.0;
     packet_span_ms > 0.0 && !spans_match(last - first, packet_span_ms, frame_ms)
-}
-
-/// FFMS2 seeks by the index's key frames and times, which packed B-frames make wrong.
-fn reads_linearly(source: &SourceVideo) -> bool {
-    source.codec == "mpeg4" && source.has_b_frames > 0
 }
 
 /// ffmpeg writes a reduced frame rate into the Y4M it hands the encoder.
@@ -1452,11 +1449,11 @@ pub fn format_duration(secs: u64) -> String {
     }
 }
 
-/// An index from another FFMS2 or FFmpeg build no longer opens; indexing again keeps the chunks.
-fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<ffms2::VideoSource> {
+/// An index from another FFmpeg version no longer opens; indexing again keeps the chunks.
+fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<VideoSource> {
     if index.exists() {
         tracing::debug!("[{stem}] reusing existing index");
-        match ffms2::VideoSource::open(video_file, index, ffms2::OpenOpts::default()) {
+        match VideoSource::open(video_file, index, OpenOpts::default()) {
             Ok(vs) => return Ok(vs),
             Err(e) => {
                 tracing::warn!("[{stem}] the existing index does not open - indexing again: {e:#}")
@@ -1465,13 +1462,13 @@ fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<ffms2::Vi
     }
     tracing::debug!("[{stem}] indexing");
     let _doing = crate::status::doing("indexing");
-    ffms2::run_ffmsindex(video_file, index)?;
+    source::write_index(video_file, index)?;
     tracing::debug!("[{stem}] indexing done");
-    ffms2::VideoSource::open(video_file, index, ffms2::OpenOpts::default())
+    VideoSource::open(video_file, index, OpenOpts::default())
 }
 
-/// FFMS2 puts the frames of AVI video with runs of B-frames out of order, having only decode
-/// times to go by; with timestamps generated into a Matroska copy it does not.
+/// FFVship reads other frames of AVI video with B-frames, which has decode times only. With
+/// timestamps generated into a Matroska copy it does not.
 fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<PathBuf> {
     #[derive(serde::Deserialize)]
     struct Probe {
@@ -2199,7 +2196,7 @@ impl Attempts {
             bail!(
                 "avet or one of its tools was stopped {before} times in a row while working on this \
                  file, without finishing or failing it. Something takes the job down, such as a crash \
-                 in FFMS2 or the out-of-memory killer; the log before each stop shows how far it got."
+                 in a decoder or the out-of-memory killer; the log before each stop shows how far it got."
             );
         }
         if !state.stopping {
@@ -2368,7 +2365,7 @@ fn run_copy(
         -source_video.matroska_start_ms,
         -source_video.chapter_start_ms,
     );
-    // mkvmerge times the B-frames of an AVI no better than FFMS2 orders them.
+    // mkvmerge times the B-frames of an AVI no better than the index orders them.
     let video_file = frame_accurate_source(&job.source_file, temp, stem)?;
     let video = MuxVideo {
         path: &video_file,
@@ -2544,7 +2541,7 @@ fn round_down_even(v: u32) -> u32 {
     v & !1
 }
 
-/// AV1 film grain in the source, which FFMS2 leaves out and the encoder gets from a table.
+/// AV1 film grain in the source, which is left out of the pictures and the encoder gets from a table.
 fn carries_film_grain(video_file: &Path, codec: &str, config: &Config, stem: &str) -> Result<bool> {
     if codec != "av1" {
         return Ok(false);
@@ -2556,12 +2553,6 @@ fn carries_film_grain(video_file: &Path, codec: &str, config: &Config, stem: &st
         return Ok(false);
     };
     if !header.film_grain {
-        return Ok(false);
-    }
-    if !ffms2::exports_film_grain() {
-        tracing::warn!(
-            "[{stem}] this FFMS2 applies the source's film grain, so the encoder takes it for noise"
-        );
         return Ok(false);
     }
     let replaced: Vec<String> = encode::SOURCE_GRAIN_REPLACES
@@ -2631,7 +2622,7 @@ fn profile_fingerprint(
         target_bit_depth,
         dynamic_hdr,
         hdr10plus_frames,
-        linear_decode,
+        misread_by_ffvship,
         film_grain,
     } = opts;
     let mut parts = vec![
@@ -2653,8 +2644,8 @@ fn profile_fingerprint(
     if !film_frames.is_empty() {
         parts.push(format!("film_frames={film_frames:?}"));
     }
-    if *linear_decode {
-        parts.push("linear_decode".to_string());
+    if *misread_by_ffvship {
+        parts.push("misread_by_ffvship".to_string());
     }
     if film_grain.is_some() {
         parts.push("source_film_grain".to_string());
@@ -3133,7 +3124,6 @@ struct SourceVideo {
     sar: Option<(u32, u32)>,
     container: String,
     codec: String,
-    has_b_frames: u32,
 }
 
 impl SourceVideo {
@@ -3160,8 +3150,6 @@ struct VideoProbe {
 struct VideoProbeStream {
     #[serde(default)]
     codec_name: String,
-    #[serde(default)]
-    has_b_frames: u32,
     avg_frame_rate: String,
     #[serde(default)]
     r_frame_rate: String,
@@ -3177,10 +3165,18 @@ struct VideoProbeFormat {
 
 fn probe_source_video(source: &Path) -> Result<SourceVideo> {
     let probe: VideoProbe = crate::ext::ffprobe_json(
-        &["-v", "error", "-select_streams", "v:0",
-          "-show_entries", "stream=codec_name,has_b_frames,avg_frame_rate,r_frame_rate,start_time,sample_aspect_ratio",
-          "-show_entries", "format=format_name,start_time",
-          "-of", "json"],
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,avg_frame_rate,r_frame_rate,start_time,sample_aspect_ratio",
+            "-show_entries",
+            "format=format_name,start_time",
+            "-of",
+            "json",
+        ],
         source,
     )
     .context("probe the source video stream")?;
@@ -3228,7 +3224,6 @@ impl SourceVideo {
             sar,
             container: probe.format.format_name,
             codec: stream.codec_name,
-            has_b_frames: stream.has_b_frames,
         })
     }
 }

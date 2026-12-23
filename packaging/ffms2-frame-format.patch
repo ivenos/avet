@@ -1,5 +1,5 @@
 diff --git a/src/core/videosource.cpp b/src/core/videosource.cpp
-index 018c005..1c76fa4 100644
+index 018c005..ac20486 100644
 --- a/src/core/videosource.cpp
 +++ b/src/core/videosource.cpp
 @@ -72,7 +72,7 @@ FFMS_Frame *FFMS_VideoSource::OutputFrame(AVFrame *Frame) {
@@ -11,19 +11,7 @@ index 018c005..1c76fa4 100644
                  InputColorSpace = AVCOL_SPC_UNSPECIFIED;
                  InputColorRange = AVCOL_RANGE_UNSPECIFIED;
              }
-@@ -139,6 +139,11 @@ FFMS_Frame *FFMS_VideoSource::OutputFrame(AVFrame *Frame) {
-     /* MasteringDisplayMinLuminance can be 0 */
-     LocalFrame.HasMasteringDisplayLuminance = !!LocalFrame.MasteringDisplayMaxLuminance;
- 
-+    LocalFrame.DolbyVisionRPU = nullptr;
-+    LocalFrame.DolbyVisionRPUSize = 0;
-+    LocalFrame.HDR10Plus = nullptr;
-+    LocalFrame.HDR10PlusSize = 0;
-+
-     const AVFrameSideData *DolbyVisionRPUSideData = av_frame_get_side_data(Frame, AV_FRAME_DATA_DOVI_RPU_BUFFER);
-     if (DolbyVisionRPUSideData) {
-         if (DolbyVisionRPUSideData->size > RPUBufferSize) {
-@@ -471,6 +476,8 @@ void FFMS_VideoSource::SetOutputFormat(const AVPixelFormat *TargetFormats, int W
+@@ -471,6 +471,8 @@ void FFMS_VideoSource::SetOutputFormat(const AVPixelFormat *TargetFormats, int W
      OutputColorRangeSet = true;
      OutputFormat = AV_PIX_FMT_NONE;
  
@@ -32,3 +20,14 @@ index 018c005..1c76fa4 100644
      ReAdjustOutputFormat(DecodeFrame);
      OutputFrame(DecodeFrame);
  }
+@@ -561,8 +563,8 @@ void FFMS_VideoSource::ReAdjustOutputFormat(AVFrame *Frame) {
+     }
+ 
+     if (InputFormat != OutputFormat ||
+-        TargetWidth != CodecContext->width ||
+-        TargetHeight != CodecContext->height ||
++        TargetWidth != Frame->width ||
++        TargetHeight != Frame->height ||
+         InputColorSpace != OutputColorSpace ||
+         InputColorRange != OutputColorRange) {
+         SWS = GetSwsContext(

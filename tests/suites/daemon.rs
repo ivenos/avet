@@ -486,7 +486,7 @@ fn crashes(t: T) {
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
     );
     copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
-    // what the OOM killer or an abort in FFMS2 leaves: no signal avet could act on
+    // what the OOM killer or an abort in a decoder leaves: no signal avet could act on
     let crash = || {
         let avet = avet_for(&t, &job).cpus("0.5").start(2);
         if !avet.wait_for_log("] encoding:", 240) {

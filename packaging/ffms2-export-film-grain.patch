@@ -1,49 +1,8 @@
-diff --git a/include/ffms.h b/include/ffms.h
-index e3f1503..e69e2a7 100644
---- a/include/ffms.h
-+++ b/include/ffms.h
-@@ -431,6 +431,8 @@ FFMS_API(const FFMS_VideoProperties *) FFMS_GetVideoProperties(FFMS_VideoSource
- FFMS_API(const FFMS_AudioProperties *) FFMS_GetAudioProperties(FFMS_AudioSource *A);
- FFMS_API(const FFMS_Frame *) FFMS_GetFrame(FFMS_VideoSource *V, int n, FFMS_ErrorInfo *ErrorInfo);
- FFMS_API(const FFMS_Frame *) FFMS_GetFrameByTime(FFMS_VideoSource *V, double Time, FFMS_ErrorInfo *ErrorInfo);
-+/* The AV1 film grain the decoder exported instead of applying to the frame returned last: an AVFilmGrainAOMParams, or NULL */
-+FFMS_API(const void *) FFMS_GetFrameFilmGrain(FFMS_VideoSource *V, uint64_t *Seed);
- FFMS_API(int) FFMS_GetAudio(FFMS_AudioSource *A, void *Buf, int64_t Start, int64_t Count, FFMS_ErrorInfo *ErrorInfo);
- FFMS_API(int) FFMS_SetOutputFormatV2(FFMS_VideoSource *V, const int *TargetFormats, int Width, int Height, int Resizer, FFMS_ErrorInfo *ErrorInfo); /* Introduced in FFMS_VERSION ((2 << 24) | (15 << 16) | (3 << 8) | 0) */
- FFMS_API(void) FFMS_ResetOutputFormatV(FFMS_VideoSource *V);
-diff --git a/src/core/ffms.cpp b/src/core/ffms.cpp
-index 8ee6974..53cce7a 100644
---- a/src/core/ffms.cpp
-+++ b/src/core/ffms.cpp
-@@ -147,6 +147,10 @@ FFMS_API(const FFMS_Frame *) FFMS_GetFrame(FFMS_VideoSource *V, int n, FFMS_Erro
-     }
- }
- 
-+FFMS_API(const void *) FFMS_GetFrameFilmGrain(FFMS_VideoSource *V, uint64_t *Seed) {
-+    return V->GetFilmGrain(Seed);
-+}
-+
- FFMS_API(const FFMS_Frame *) FFMS_GetFrameByTime(FFMS_VideoSource *V, double Time, FFMS_ErrorInfo *ErrorInfo) {
-     ClearErrorInfo(ErrorInfo);
-     try {
 diff --git a/src/core/videosource.cpp b/src/core/videosource.cpp
-index 018c005..4d40796 100644
+index 018c005..cb7e456 100644
 --- a/src/core/videosource.cpp
 +++ b/src/core/videosource.cpp
-@@ -189,6 +189,12 @@ FFMS_Frame *FFMS_VideoSource::OutputFrame(AVFrame *Frame) {
-     /* Only check for either of them */
-     LocalFrame.HasContentLightLevel = !!LocalFrame.ContentLightLevelMax || !!LocalFrame.ContentLightLevelAverage;
- 
-+    const AVFrameSideData *FilmGrainSideData = av_frame_get_side_data(Frame, AV_FRAME_DATA_FILM_GRAIN_PARAMS);
-+    HasFilmGrain = FilmGrainSideData && FilmGrainSideData->size >= sizeof(FilmGrain) &&
-+        reinterpret_cast<const AVFilmGrainParams *>(FilmGrainSideData->data)->type == AV_FILM_GRAIN_PARAMS_AV1;
-+    if (HasFilmGrain)
-+        memcpy(&FilmGrain, FilmGrainSideData->data, sizeof(FilmGrain));
-+
-     LastFrameHeight = Frame->height;
-     LastFrameWidth = Frame->width;
-     LastFramePixelFormat = (AVPixelFormat) Frame->format;
-@@ -253,6 +259,8 @@ FFMS_VideoSource::FFMS_VideoSource(const char *SourceFile, FFMS_Index &Index, in
+@@ -253,6 +253,8 @@ FFMS_VideoSource::FFMS_VideoSource(const char *SourceFile, FFMS_Index &Index, in
                  "Could not copy video decoder parameters.");
          CodecContext->thread_count = DecodingThreads;
          CodecContext->has_b_frames = Frames.MaxBFrames;
@@ -52,46 +11,3 @@ index 018c005..4d40796 100644
  
          // Full explanation by more clever person availale here: https://github.com/Nevcairiel/LAVFilters/issues/113
          if (CodecContext->codec_id == AV_CODEC_ID_H264 && CodecContext->has_b_frames)
-@@ -847,6 +855,13 @@ bool FFMS_VideoSource::SeekTo(int n, int SeekOffset) {
-     return false;
- }
- 
-+const AVFilmGrainAOMParams *FFMS_VideoSource::GetFilmGrain(uint64_t *Seed) const {
-+    if (!HasFilmGrain)
-+        return nullptr;
-+    *Seed = FilmGrain.seed;
-+    return &FilmGrain.codec.aom;
-+}
-+
- FFMS_Frame *FFMS_VideoSource::GetFrame(int n) {
-     GetFrameCheck(n);
-     n = Frames.RealFrameNumber(n);
-diff --git a/src/core/videosource.h b/src/core/videosource.h
-index aed306f..7c94019 100644
---- a/src/core/videosource.h
-+++ b/src/core/videosource.h
-@@ -32,6 +32,7 @@ extern "C" {
- 
- #include "ffmscompat.h"
- #include <libavutil/hdr_dynamic_metadata.h>
-+#include <libavutil/film_grain_params.h>
- }
- 
- #include <vector>
-@@ -105,6 +106,8 @@ private:
-     size_t RPUBufferSize = 0;
-     uint8_t *HDR10PlusBuffer = nullptr;
-     size_t HDR10PlusBufferSize = 0;
-+    AVFilmGrainParams FilmGrain = {};
-+    bool HasFilmGrain = false;
-     AVFrame *DecodeFrame = nullptr;
-     AVFrame *LastDecodedFrame = nullptr;
-     int LastFrameNum = 0;
-@@ -136,6 +139,7 @@ public:
-     FFMS_Frame *GetFrame(int n);
-     void GetFrameCheck(int n);
-     FFMS_Frame *GetFrameByTime(double Time);
-+    const AVFilmGrainAOMParams *GetFilmGrain(uint64_t *Seed) const;
-     void SetOutputFormat(const AVPixelFormat *TargetFormats, int Width, int Height, int Resizer);
-     void ResetOutputFormat();
-     void SetInputFormat(int ColorSpace, int ColorRange, AVPixelFormat Format);

@@ -151,7 +151,6 @@ jobs:
             SvtAv1EncApp-hdr       --version >/dev/null
             SvtAv1EncApp-essential --version >/dev/null
             vmaf                   --version >/dev/null
-            ffmsindex 2>&1 | grep -qi usage
             FFVship --list-gpu             >/dev/null
             [ "$(avet --version)" = "avet $AVET_VERSION" ]
             if ldd /usr/local/bin/FFVship | grep -E "lib(av|sw|ffms|x26|postproc)" | grep -v _vship; then

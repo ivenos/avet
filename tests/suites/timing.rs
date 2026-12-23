@@ -548,6 +548,5 @@ fn packed_xvid(t: T) {
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 10\ncrf = 20\n[scene_detection]\nextra_split = 25\n",
     );
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
-    t.assert_log_contains("decoding it from the start");
     t.assert_frames_match_with(&job.result(), &source, "null", 24.0);
 }

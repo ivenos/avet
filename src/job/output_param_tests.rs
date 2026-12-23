@@ -106,27 +106,6 @@ fn source_video(json: &str) -> SourceVideo {
 }
 
 #[test]
-fn only_mpeg4_with_b_frames_decodes_linearly() {
-    let source = |container: &str, codec: &str, b_frames: u32| {
-        source_video(&format!(
-            r#"{{"streams": [{{"avg_frame_rate": "24/1", "codec_name": "{codec}", "has_b_frames": {b_frames}}}],
-            "format": {{"format_name": "{container}"}}}}"#
-        ))
-    };
-    assert!(reads_linearly(&source("avi", "mpeg4", 1)));
-    assert!(reads_linearly(&source("matroska,webm", "mpeg4", 1)));
-    assert!(reads_linearly(&source(
-        "mov,mp4,m4a,3gp,3g2,mj2",
-        "mpeg4",
-        1
-    )));
-    assert!(!reads_linearly(&source("avi", "mpeg4", 0)));
-    assert!(!reads_linearly(&source("matroska,webm", "mpeg4", 0)));
-    assert!(!reads_linearly(&source("avi", "h264", 2)));
-    assert!(!reads_linearly(&source("mpegts", "h264", 2)));
-}
-
-#[test]
 fn stream_offsets_are_measured_from_the_container_start() {
     let ts = source_video(
         r#"{"streams": [{"avg_frame_rate": "25/1", "start_time": "1.721000"}],

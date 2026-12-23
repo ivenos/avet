@@ -6,9 +6,9 @@ use std::process::{Command, Stdio};
 
 use crate::config::{SceneDetectionConfig, SceneDetectionSpeedConfig};
 use crate::ext::external_bin;
-use crate::ffms2::Crop;
 use crate::hdr::HdrInfo;
 use crate::resume::SceneEntry;
+use crate::source::Crop;
 
 // FFmpeg n9.1 decodes H.264 through Vulkan with errors that carry over into the following frames.
 const VULKAN_VIDEO_CODECS: [&str; 3] = ["hevc", "av1", "vp9"];

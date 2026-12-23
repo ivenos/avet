@@ -19,6 +19,7 @@ mod scanner;
 mod scene;
 #[cfg(test)]
 mod schema;
+mod source;
 mod status;
 mod subtitle;
 mod target_quality;
@@ -81,6 +82,7 @@ fn main() -> Result<()> {
         }
     }
     init_logging();
+    ffms2::silence_ffmpeg();
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if !hdr::EXPECTED_PANIC.get() {

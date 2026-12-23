@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use crate::config::{Config, TargetQualityConfig};
 use crate::encode::{self, EncodeOptions};
 use crate::ext::{external_bin, reap};
-use crate::ffms2::{Crop, OpenOpts, VideoSource};
 use crate::resume::SceneEntry;
+use crate::source::{Crop, OpenOpts, VideoSource};
 
 // CRF granularity of the SVT-AV1 encoders (and the HDR fork): quarter steps.
 const CRF_STEP: f64 = 0.25;
@@ -575,14 +575,14 @@ pub fn measurable(opts: &EncodeOptions) -> bool {
 }
 
 fn uses_reference(opts: &EncodeOptions) -> bool {
-    opts.scale.is_some() || opts.linear_decode
+    opts.scale.is_some() || opts.misread_by_ffvship
 }
 
 fn seek_misreads(ctx: &ProbeContext, scene: &SceneEntry) -> Result<bool> {
     let frames = match ctx.source_byte_index.len() {
         0 => u64::from(
             VideoSource::open(ctx.source, ctx.index, OpenOpts::default())
-                .context("open FFMS2 VideoSource")?
+                .context("open the source")?
                 .info
                 .num_frames,
         ),
@@ -945,7 +945,7 @@ struct MeasureOpts<'a> {
     /// Holds the chunk's frames from 0 and at the encode's size, where the source does neither.
     reference: Option<&'a Path>,
     source: &'a Path,
-    /// avet's existing FFMS2 index for the source, reused read-only by FFVship.
+    /// avet's existing index of the source, reused read-only by FFVship.
     index: &'a Path,
     work_dir: &'a Path,
     /// First source frame of the chunk; the probe holds those frames from 0.
@@ -1210,7 +1210,7 @@ fn measure_cambi(
                 target_bit_depth: opts.target_bit_depth,
             },
         )
-        .context("open FFMS2 VideoSource")?;
+        .context("open the source")?;
         vs.info.fps_num = opts.fps_num;
         vs.info.fps_den = opts.fps_den;
         let mut out = std::io::BufWriter::with_capacity(256 * 1024, sink);
