@@ -237,6 +237,31 @@ fn cambi(t: T) {
     t.assert_log_contains(", CAMBI ");
 }
 
+// banding under synthesized film grain is measured without the grain, which would hide it
+#[rstest]
+fn cambi_under_film_grain(t: T) {
+    let source = t.dir.join("grainy_ramp.mkv");
+    lavfi(
+        &t,
+        "gradients=size=640x360:rate=24:c0=0x303030:c1=0x505050:x0=0:y0=0:x1=639:y1=0:speed=0.00001,format=yuv420p,noise=alls=12:allf=t+u",
+        "-frames:v 24 -c:v ffv1",
+        &source,
+    );
+    let job = t.job();
+    copy(&source, &job.input.join("p/test.mkv"));
+    write(
+        &job.input.join("p/encode.toml"),
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\nfilm-grain = 50\n[target_quality]\njod = 2.0\nmin_crf = 50\nmax_probes = 2\nmax_cambi = 20\n",
+    );
+    t.avet(&job.input, &job.output)
+        .software_gpu()
+        .must_run(&job.result(), 600);
+    let banded = Regex::new(r"probe 1/2 .* CAMBI (0\.\d*[1-9]|[1-9])").unwrap();
+    if !banded.is_match(&t.logs_raw()) {
+        t.fail("cambi_under_film_grain: the first probe shows no banding");
+    }
+}
+
 // an 8-bit source that SVT-AV1-Essential encodes as 10-bit is held against a 10-bit reference
 #[rstest]
 fn essential_cambi(t: T) {
@@ -540,6 +565,20 @@ fn resume_deinterlaced(t: T) {
         t.fail("resume_deinterlaced: not detected as top field first");
     }
     t.assert_log_not_contains("already done, measuring it");
+}
+
+// a chunk whose encode avet's stop cut off keeps the CRF its search found
+#[rstest]
+fn resume_solved(t: T) {
+    let source = t.fixture("sdr_ffv1.mkv");
+    let job = search(&t, "resume_solved", &source, "", "");
+    std::fs::remove_file(job.result()).expect("resume_solved: remove the output");
+    std::fs::remove_file(job.state("done.json")).expect("resume_solved: remove done.json");
+    copy(&source, &job.input.join("p/test.mkv"));
+    t.avet(&job.input, &job.output)
+        .software_gpu()
+        .must_run(&job.result(), 600);
+    t.assert_log_contains("chunk 00001 using cached target crf");
 }
 
 // an option the encoder refuses fails the job when the probes encode from the scaled reference

@@ -283,7 +283,7 @@ fn run(
     let results = results.context("av-scenechange failed")?;
 
     // A truncated Y4M stream reaches the detector as a clean end of input.
-    if !status.success() {
+    if !status.success() || crate::ext::lost_the_input(&ffmpeg_stderr) {
         return Err(crate::ext::tool_error(
             "ffmpeg during scene detection",
             status,

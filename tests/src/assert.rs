@@ -203,21 +203,6 @@ impl T {
         }
     }
 
-    pub fn assert_audio_language(&self, file: &Path, index: usize, expected: &str) {
-        let actual = self.stream_entry(
-            file,
-            &format!("a:{index}"),
-            "stream_tags=language",
-            "csv=p=0",
-        );
-        if actual != expected {
-            self.fail(format!(
-                "audio track {index} language: expected {expected}, got '{actual}' ({})",
-                file.display()
-            ));
-        }
-    }
-
     pub fn assert_video_height(&self, file: &Path, expected: u32) {
         let actual = self.stream_entry(file, "v:0", "stream=height", "default=nw=1:nk=1");
         if actual != expected.to_string() {

@@ -154,3 +154,21 @@ fn full_frame_scene(t: T) {
         "320 180",
     );
 }
+
+// a full-frame scene without a keyframe of its own, which only one cropdetect window sees
+#[rstest]
+fn full_frame_scene_between_keyframes(t: T) {
+    let job = t.job();
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24:duration=60")
+        .arg("-vf")
+        .arg("drawbox=h=22:c=black:t=fill:enable='not(between(t,37,39))',drawbox=y=158:h=22:c=black:t=fill:enable='not(between(t,37,39))'")
+        .args("-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -g 240 -sc_threshold 0")
+        .arg(job.source("test.mkv"))
+        .output();
+    job.write_profile(
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\ncrop = true\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_video_height(&job.result(), 180);
+}

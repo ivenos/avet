@@ -2,7 +2,7 @@ use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 
 use super::av::{Decoder, Demuxer, Packet, Picture};
-use super::error::{END_OF_FILE, Error, Result, check, is_io_error};
+use super::error::{END_OF_FILE, Error, Result};
 use super::ffi;
 use super::format::PixelFormat;
 use super::frame::Frame;
@@ -151,6 +151,16 @@ impl VideoSource {
             .shown
             .iter()
             .map(move |&i| self.track.entries[i].pts as f64 * num as f64 / den as f64)
+    }
+
+    /// The place of each frame's packet in decoding order, and the number of packets.
+    pub fn decode_positions(&self) -> (Vec<usize>, usize) {
+        let entries = &self.track.entries;
+        let shown = self.track.shown.iter();
+        (
+            shown.map(|&i| entries[i].decode_position).collect(),
+            entries.len(),
+        )
     }
 
     pub fn set_output(&mut self, format: PixelFormat, width: u32, height: u32) -> Result<()> {
@@ -315,11 +325,7 @@ impl VideoSource {
     fn read_packet(&mut self) -> Result<bool> {
         loop {
             self.packet.clear();
-            let code = self.demuxer.read(&mut self.packet);
-            if is_io_error(code) {
-                check(code, "read the video")?;
-            }
-            if code < 0 {
+            if !self.demuxer.read(&mut self.packet)? {
                 return Ok(false);
             }
             if self.packet.as_ref().stream_index as usize == self.stream {
@@ -397,12 +403,6 @@ impl VideoSource {
             );
         }
         let frame_rate = common_frame_rate(frame_rate);
-
-        let (num, den) = self.track.time_base;
-        let fps = f64::from(frame_rate.0) / f64::from(frame_rate.1);
-        if 1000.0 / (num as f64 / den as f64) / fps < 1.0 {
-            self.track.time_base = (i64::from(frame_rate.1) * 1000, frame_rate.0.into());
-        }
 
         let sar = Some(ctx.sample_aspect_ratio)
             .filter(|r| r.num > 0 && r.den > 0)

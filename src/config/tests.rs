@@ -644,6 +644,37 @@ fn restored_film_grain_refuses_the_encoders_own() {
 }
 
 #[test]
+fn quantizer_offsets_only_svt_av1_hdr_can_write_are_refused_for_the_others() {
+    let check = |encoder: &str, params: &str| {
+        Config::from_str_for_test(&format!(
+            "encoder = \"{encoder}\"\n[encoder_params]\n{params}\n"
+        ))
+        .map_err(|e| e.to_string())
+    };
+    let equal = "chroma-u-ac-qindex-offset = -5\nchroma-v-ac-qindex-offset = -5";
+    let different = [
+        "chroma-u-ac-qindex-offset = -5\nchroma-v-ac-qindex-offset = 7",
+        "chroma-u-ac-qindex-offset = -5",
+        "chroma-v-ac-qindex-offset = 7",
+        "chroma-u-dc-qindex-offset = -5",
+        "chroma-v-dc-qindex-offset = 7",
+        "luma-y-dc-qindex-offset = -1",
+    ];
+    for encoder in ["svt-av1", "svt-av1-essential"] {
+        check(encoder, equal).unwrap();
+        check(encoder, "luma-y-dc-qindex-offset = 0").unwrap();
+        check(encoder, "chroma-u-dc-qindex-offset = 0").unwrap();
+        for params in different {
+            let err = check(encoder, params).unwrap_err();
+            assert!(err.contains("qindex-offset"), "{encoder}, {params}: {err}");
+        }
+    }
+    for params in different {
+        check("svt-av1-hdr", params).unwrap();
+    }
+}
+
+#[test]
 fn target_quality_refuses_film_grain_denoising() {
     let tq = |params: &str| {
         format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n")

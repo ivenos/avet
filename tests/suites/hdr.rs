@@ -468,6 +468,30 @@ fn hdr10plus_cut(t: T) {
     t.assert_hdr10plus_matches(&out, &cut);
 }
 
+// HDR10+ in an M2TS whose timestamps start over
+#[rstest]
+fn hdr10plus_restarting_timestamps(t: T) {
+    let (i, o) = t.folders();
+    let out = o.join("test.mkv");
+    let part = t.dir.join("part.m2ts");
+    let source = t.dir.join("both.m2ts");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("hdr10plus_sparse.mkv"))
+        .args("-map 0:v:0 -c copy -mpegts_m2ts_mode 1")
+        .arg(&part)
+        .output();
+    concat(&[&part, &part], &source);
+    copy(&source, &i.join("p/test.m2ts"));
+    write(
+        &i.join("p/encode.toml"),
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
+    );
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_log_not_contains("using the decoder's values");
+    t.assert_hdr10plus_matches(&out, &source);
+}
+
 // HDR10+ from the fourth second on, past the first 48 packets: detected and carried
 #[rstest]
 fn hdr10plus_late(t: T) {

@@ -12,6 +12,18 @@ use std::time::{Duration, Instant};
 
 const DISK_FULL: [&str; 4] = ["No space left", "ENOSPC", "Disk quota exceeded", "EDQUOT"];
 
+const UNREACHABLE: [&str; 9] = [
+    "Host is down",
+    "No route to host",
+    "Transport endpoint is not connected",
+    "Connection reset by peer",
+    "Connection timed out",
+    "Stale file handle",
+    "Network is unreachable",
+    "Network is down",
+    "Software caused connection abort",
+];
+
 static DISK_FULL_ARGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 static SPAWNING: RwLock<()> = RwLock::new(());
@@ -79,12 +91,11 @@ pub fn output_with_timeout(cmd: &mut Command, secs: u64, what: &str) -> Result<O
                     stdout: stdout.join().unwrap_or_default(),
                     stderr: stderr.join().unwrap_or_default(),
                 };
-                if ffmpeg_stopped(what, status) {
-                    return Err(tool_error(
-                        what,
-                        status,
-                        &String::from_utf8_lossy(&out.stderr),
-                    ));
+                let said = String::from_utf8_lossy(&out.stderr);
+                if ffmpeg_stopped(what, status)
+                    || (what.starts_with("ffmpeg") && lost_the_input(&said))
+                {
+                    return Err(tool_error(what, status, &said));
                 }
                 return Ok(out);
             }
@@ -211,11 +222,32 @@ pub fn tool_error(what: &str, status: std::process::ExitStatus, message: &str) -
     if stopped_from_outside(what, status) {
         err.context(crate::job::Killed)
             .context(crate::job::Transient)
-    } else if out_of_space(message) {
+    } else if out_of_space(message) || unreachable(message) {
         err.context(crate::job::Transient)
     } else {
         err
     }
+}
+
+/// ffmpeg and mkvmerge take a read error for the end of the file. ffmpeg even exits with 0.
+pub fn lost_the_input(message: &str) -> bool {
+    ["Error during demuxing: ", "end of file error / "]
+        .iter()
+        .flat_map(|before| message.split(before).skip(1))
+        .any(|error| {
+            UNREACHABLE
+                .iter()
+                .chain(&["Input/output error"])
+                .any(|e| error.starts_with(e))
+        })
+}
+
+fn unreachable(message: &str) -> bool {
+    message.lines().any(|l| {
+        UNREACHABLE.iter().any(|e| {
+            l.ends_with(&format!(": {e}")) || l.contains(&format!("end of file error / {e}"))
+        })
+    })
 }
 
 pub fn stopped_from_outside(what: &str, status: std::process::ExitStatus) -> bool {
@@ -283,12 +315,9 @@ fn mkvtoolnix(tool: &str) -> Command {
 
 pub fn mkvmerge_output(cmd: &mut Command, secs: u64, what: &str) -> Result<Output> {
     let out = output_with_timeout(cmd, secs, what)?;
-    if out.status.code().unwrap_or(2) >= 2 {
-        return Err(tool_error(
-            what,
-            out.status,
-            &String::from_utf8_lossy(&out.stdout),
-        ));
+    let said = String::from_utf8_lossy(&out.stdout);
+    if out.status.code().unwrap_or(2) >= 2 || lost_the_input(&said) {
+        return Err(tool_error(what, out.status, &said));
     }
     Ok(out)
 }

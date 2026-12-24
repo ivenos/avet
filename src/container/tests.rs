@@ -396,3 +396,65 @@ fn a_gap_in_avi_junk_is_padding() {
     .concat();
     assert!(!gaps_in(&extended));
 }
+
+fn tracks(codec: &[u8]) -> Vec<u8> {
+    let entry = [element(&[0xD7], &[1]), element(&[0x86], codec)].concat();
+    element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &entry))
+}
+
+#[test]
+fn a_gap_inside_an_h264_or_hevc_frame_of_a_matroska_marks_a_cut_copy() {
+    let frame = |fill: u8| [&[0x81, 0, 0, 0x80][..], &[fill; 100_000]].concat();
+    let cluster = |id: &[u8], block: &[u8]| {
+        let block = element(id, block);
+        element(&[0x1F, 0x43, 0xB6, 0x75], &block)
+    };
+    let group = element(&[0xA1], &frame(7));
+    for (codec, cut) in [
+        (&b"V_MPEG4/ISO/AVC"[..], true),
+        (b"V_MPEGH/ISO/HEVC", true),
+        (b"V_MPEG2", false),
+        (b"A_PCM/INT/LIT", false),
+    ] {
+        for body in [cluster(&[0xA3], &frame(7)), cluster(&[0xA0], &group)] {
+            let whole = mkv(&[tracks(codec), body, clusters(1)].concat(), 0);
+            assert!(!zeros_in(&whole));
+            assert_eq!(gaps_in(&zeroed(whole, 16_384..49_152)), cut);
+        }
+    }
+}
+
+#[test]
+fn a_gap_inside_an_h264_or_hevc_chunk_of_an_mp4_marks_a_cut_copy() {
+    let film = |codec: &[u8; 4]| {
+        let ftyp = bx(b"ftyp", &[7; 16]);
+        let start = (ftyp.len() + 8) as u32;
+        let mdat = [vec![5; 80_000], vec![0; 40_000], vec![5; 40_000]].concat();
+        let table =
+            |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        let stbl = [
+            bx(
+                b"stsd",
+                &[&table(&[0, 1, 16]), &codec[..], &[0; 8]].concat(),
+            ),
+            bx(b"stsc", &table(&[0, 2, 1, 2, 1, 3, 1, 1])),
+            bx(
+                b"stsz",
+                &table(&[0, 0, 5, 20_000, 20_000, 20_000, 20_000, 40_000]),
+            ),
+            bx(
+                b"stco",
+                &table(&[0, 3, start, start + 40_000, start + 120_000]),
+            ),
+        ]
+        .concat();
+        let hdlr = bx(b"hdlr", &[&[0; 8][..], b"vide", &[0; 12]].concat());
+        let minf = bx(b"minf", &bx(b"stbl", &stbl));
+        let trak = bx(b"trak", &bx(b"mdia", &[hdlr, minf].concat()));
+        [ftyp, bx(b"mdat", &mdat), bx(b"moov", &trak)].concat()
+    };
+    assert!(!gaps_in(&film(b"hvc1")));
+    assert!(gaps_in(&zeroed(film(b"hvc1"), 49_152..65_536)));
+    assert!(gaps_in(&zeroed(film(b"avc1"), 126_976..131_072)));
+    assert!(!gaps_in(&zeroed(film(b"mp4v"), 49_152..65_536)));
+}

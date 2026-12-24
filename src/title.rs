@@ -422,10 +422,22 @@ pub fn retitle(template: &str, track: &Track) -> String {
     };
     let own_format = audio_format(track.codec, track.profile);
     let own_title = format!("{own_format} {written}");
+    let own_from_template = expand(
+        template,
+        &[
+            ("format", &own_format),
+            ("channels", &written),
+            ("codec", ""),
+            ("codec_channels", ""),
+            ("flags", &flags),
+            ("title", ""),
+        ],
+    );
     let source = source.filter(|&format| {
         (format != own_format && own_format.strip_suffix(" Atmos") != Some(format))
             || known_channels(&before).is_some_and(|c| c != written)
             || before.split(" (").next() == Some(own_title.as_str())
+            || before == own_from_template
     });
     let (format, channels, codec_channels, codec, title) = match source {
         Some(format) => {

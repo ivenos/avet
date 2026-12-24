@@ -1,7 +1,7 @@
 use super::picture::{Blocks, STEP, covariance, fine, mean, texture_variance};
 use super::simd::simd;
 use super::spectrum::{BANDS, BLOCK, Spectrum};
-use crate::ext::{drain_text, external_bin, reap, spawn, tool_error};
+use crate::ext::{drain_text, external_bin, lost_the_input, reap, spawn, tool_error};
 use anyhow::{Context, Result, bail};
 use rustfft::num_complex::Complex;
 use std::io::Read;
@@ -24,6 +24,7 @@ const AROUND: usize = 32;
 /// Pixels of a frame that are enough, and of one that is compared with the frame before.
 const ENOUGH: [usize; 2] = [1_100_000, 2_200_000];
 
+#[derive(Clone, Copy)]
 pub struct Size {
     pub width: usize,
     pub height: usize,
@@ -39,6 +40,8 @@ pub struct Features {
     pub columns: usize,
     pub windows: Vec<Window>,
     pub unrepeated: Option<Unrepeated>,
+    /// The frame shows the picture before it again, as in a film stored at 30 or 60 fps.
+    pub shown_again: bool,
 }
 
 /// Texture variance the frame before doesn't explain, halved, at the same places of both.
@@ -150,7 +153,7 @@ impl Decoder {
             .take()
             .and_then(|m| m.join().ok())
             .unwrap_or_default();
-        if status.success() {
+        if status.success() && !lost_the_input(&messages) {
             bail!("source and encode differ in length");
         }
         Err(tool_error(DECODER, status, &messages))
@@ -167,7 +170,7 @@ struct Task {
     index: usize,
     source: Arc<Picture>,
     encode: Arc<Picture>,
-    before: Option<(Arc<Picture>, Arc<Picture>)>,
+    before: Option<Pair>,
 }
 
 pub struct Inputs<'a> {
@@ -176,6 +179,150 @@ pub struct Inputs<'a> {
     pub size: Size,
     pub frames: usize,
     pub threads: usize,
+}
+
+const SAMPLE: usize = 16;
+
+#[derive(Clone, Copy, Default)]
+struct Change {
+    by: f32,
+    /// Blocks that change less than their own texture, as new grain never does, and all that have any.
+    alike: usize,
+    blocks: usize,
+}
+
+simd! {
+fn add_change(sum: &mut Change, now: &[f32], before: &[f32], width: usize) {
+    for x in (0..width / SAMPLE).map(|i| i * SAMPLE) {
+        let (mut by, mut total, mut squares, mut texture) = (0f32, 0f32, 0f32, 0f32);
+        for y in 0..SAMPLE {
+            let row = y * width + x;
+            let (now, before) = (&now[row..][..SAMPLE], &before[row..][..SAMPLE]);
+            for (a, b) in now.iter().zip(before) {
+                let d = a - b;
+                by += d.abs();
+                total += d;
+                squares += d * d;
+            }
+            for i in 1..SAMPLE {
+                texture += (now[i] - now[i - 1]) * (now[i] - now[i - 1]);
+            }
+        }
+        let differs = squares - total * total / (SAMPLE * SAMPLE) as f32;
+        sum.by += by;
+        sum.blocks += usize::from(differs + texture > 0.0);
+        sum.alike += usize::from(differs < 0.5 * texture);
+    }
+}
+}
+
+/// Whether a frame shows the picture before it again, told from how much it changes and the usual change around it.
+fn shown_again(changes: &[Change], frame: usize) -> bool {
+    const NEAR: usize = 8;
+    const COPY: f32 = 0.25;
+    let change = changes[frame];
+    if frame == 0 || change.alike * 5 < change.blocks {
+        return false;
+    }
+    let before = &changes[frame.saturating_sub(NEAR).max(1)..frame];
+    let after = &changes[frame + 1..(frame + 1 + NEAR).min(changes.len())];
+    let around = [before, after].concat();
+    // The largest change can be a flash.
+    let usual = |side: &[Change]| {
+        let side = if side.len() < NEAR { &around } else { side };
+        let mut side: Vec<f32> = side.iter().map(|c| c.by).collect();
+        side.sort_unstable_by(|a, b| b.total_cmp(a));
+        side.get(1).copied().unwrap_or(0.0)
+    };
+    change.by < COPY * usual(before).min(usual(after))
+}
+
+type Pair = (Arc<Picture>, Arc<Picture>);
+
+/// Lines up the frames of a scene for measuring and picks those that are compared with an earlier one.
+struct Lineup {
+    size: Size,
+    frames: usize,
+    changes: Vec<Change>,
+    last: Option<Pair>,
+    new: Option<Pair>,
+    /// Compared frames that seemed to be shown again, each with the new one compared in its place.
+    replaced: Vec<(usize, Option<usize>)>,
+}
+
+impl Lineup {
+    fn new(size: Size, frames: usize) -> Self {
+        Lineup {
+            size,
+            frames,
+            changes: Vec::with_capacity(frames),
+            last: None,
+            new: None,
+            replaced: Vec::new(),
+        }
+    }
+
+    fn compared(&self, frame: usize) -> bool {
+        let count = |frame| pairs_until(self.frames, frame);
+        frame > 0 && count(frame) != count(frame - 1)
+    }
+
+    fn change(&self, now: &Picture, before: &Picture) -> Change {
+        const EVERY: usize = 128;
+        let mut change = Change::default();
+        for top in (0..=self.size.height.saturating_sub(SAMPLE)).step_by(EVERY) {
+            let rows = top..top + SAMPLE;
+            let [now, before] = [now, before].map(|p| p.plane(&self.size, 0, &rows));
+            add_change(&mut change, &now, &before, self.size.width);
+        }
+        change
+    }
+
+    fn next(&mut self, source: Picture, encode: Picture) -> Task {
+        let index = self.changes.len();
+        let now = (Arc::new(source), Arc::new(encode));
+        let last = self.last.replace(now.clone());
+        let change = last
+            .as_ref()
+            .map_or_else(Change::default, |l| self.change(&now.0, &l.0));
+        self.changes.push(change);
+        let mut compared = self.compared(index);
+        let before = if shown_again(&self.changes, index) {
+            if compared {
+                self.replaced.push((index, None));
+            }
+            last
+        } else {
+            for (_, by) in self.replaced.iter_mut().filter(|r| r.1.is_none()) {
+                *by = Some(index);
+                compared = true;
+            }
+            self.new.replace(now.clone())
+        };
+        Task {
+            index,
+            source: now.0,
+            encode: now.1,
+            before: before.filter(|_| compared),
+        }
+    }
+
+    /// Marks the frames shown again, now that those after them are known, and keeps the comparisons that count.
+    fn mark(&self, features: &mut [FrameFeatures]) {
+        let again: Vec<bool> = (0..features.len())
+            .map(|frame| shown_again(&self.changes, frame))
+            .collect();
+        for (frame, features) in features.iter_mut().enumerate() {
+            let replaces = |r: &(usize, Option<usize>)| r.1 == Some(frame) && again[r.0];
+            let counts = self.compared(frame) || self.replaced.iter().any(replaces);
+            for plane in features {
+                plane.shown_again = again[frame];
+                if again[frame] || !counts {
+                    plane.unrepeated = None;
+                }
+            }
+        }
+    }
 }
 
 /// How many of the scene's `PAIRS` frames with a predecessor are up to this one.
@@ -190,6 +337,7 @@ pub fn measure(inputs: &Inputs) -> Result<Vec<FrameFeatures>> {
     let (mut source, mut encode) = (open(inputs.source)?, open(inputs.encode)?);
     let spectrum = Spectrum::new();
     let mut done: Vec<Option<FrameFeatures>> = (0..inputs.frames).map(|_| None).collect();
+    let mut lineup = Lineup::new(inputs.size, inputs.frames);
     let results = Mutex::new(&mut done);
     let (send, receive) = mpsc::sync_channel::<Task>(1);
     let receive = Mutex::new(receive);
@@ -209,19 +357,9 @@ pub fn measure(inputs: &Inputs) -> Result<Vec<FrameFeatures>> {
             });
         }
         let send = send;
-        let mut before: Option<(Arc<Picture>, Arc<Picture>)> = None;
-        for index in 0..inputs.frames {
-            let (s, e) = (Arc::new(source.next()?), Arc::new(encode.next()?));
-            let count = |index| pairs_until(inputs.frames, index);
-            let pair = before.take().filter(|_| count(index) != count(index - 1));
-            before = Some((s.clone(), e.clone()));
+        for _ in 0..inputs.frames {
             if send
-                .send(Task {
-                    index,
-                    source: s,
-                    encode: e,
-                    before: pair,
-                })
+                .send(lineup.next(source.next()?, encode.next()?))
                 .is_err()
             {
                 bail!("the measurement stopped early");
@@ -229,9 +367,12 @@ pub fn measure(inputs: &Inputs) -> Result<Vec<FrameFeatures>> {
         }
         Ok(())
     })?;
-    done.into_iter()
+    let mut features = done
+        .into_iter()
         .collect::<Option<Vec<_>>>()
-        .context("a frame was not measured")
+        .context("a frame was not measured")?;
+    lineup.mark(&mut features);
+    Ok(features)
 }
 
 simd! {
@@ -401,6 +542,7 @@ fn band_features(
             source: source_texture.values,
             luma: luma.values,
             unrepeated,
+            shown_again: false,
         }
     })
 }
@@ -645,19 +787,15 @@ pub fn measure_pictures(
     size: Size,
 ) -> Vec<FrameFeatures> {
     let frames = sources.len();
-    let mut before = None;
-    let pairs = sources.into_iter().zip(encodes).enumerate();
-    pairs
-        .map(|(index, (source, encode))| {
-            let (source, encode) = (Arc::new(source), Arc::new(encode));
-            let before = before.replace((source.clone(), encode.clone()));
-            let task = Task {
-                index,
-                source,
-                encode,
-                before,
-            };
+    let mut lineup = Lineup::new(size, frames);
+    let mut features: Vec<_> = sources
+        .into_iter()
+        .zip(encodes)
+        .map(|(source, encode)| {
+            let task = lineup.next(source, encode);
             frame_features(&task, &size, frames, &Spectrum::new(), &mut Vec::new())
         })
-        .collect()
+        .collect();
+    lineup.mark(&mut features);
+    features
 }

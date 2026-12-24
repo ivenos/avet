@@ -373,6 +373,17 @@ fn stalled_verdicts(t: T) {
     let sized = job.input.join("p/sized.mkv");
     write(&sized, &mkv[..mkv.len() / 2]);
     append(&sized, &vec![0; mkv.len() - mkv.len() / 2]);
+    let noisy = t.dir.join("noisy.mkv");
+    t.ffmpeg()
+        .args("-nostdin -hide_banner -loglevel error")
+        .args("-f lavfi -i testsrc2=size=640x360:rate=24:duration=2,noise=alls=80:allf=t")
+        .args("-c:v libx264 -preset ultrafast -crf 8 -pix_fmt yuv420p")
+        .arg(&noisy)
+        .output();
+    let noise = bytes(&noisy);
+    let download = job.input.join("p/download.mkv");
+    write(&download, &noise[..2 << 20]);
+    write_at(&download, 3 << 20, &noise[3 << 20..]);
     let avet = avet_for(&t, &job).stalled_copy_ms("5000").start(1);
     if !avet.wait_for_log("[piped] done", 120) {
         t.fail("verdicts: the AVI from a pipe was not encoded");
@@ -427,6 +438,9 @@ fn stalled_verdicts(t: T) {
             marker.trim_end_matches('\n')
         ));
     }
+    if !avet.wait_for_log("[download] job failed - the source stays", 120) {
+        t.fail("verdicts: the MKV with a gap past its first megabyte did not fail");
+    }
     write(&cut, &mkv[..mkv.len() * 3 / 5]);
     if !avet.wait_for_log_count("[cut] job failed - the source stays", 2, 120) {
         t.fail("verdicts: the MKV copied again and cut short again did not fail");
@@ -434,6 +448,10 @@ fn stalled_verdicts(t: T) {
     append(&cut, &mkv[mkv.len() * 3 / 5..]);
     if !avet.wait_for_log("[cut] done", 180) {
         t.fail("verdicts: the MKV was not encoded once whole");
+    }
+    write_at(&download, 2 << 20, &noise[2 << 20..3 << 20]);
+    if !avet.wait_for_log("[download] done", 180) {
+        t.fail("verdicts: the MKV was not encoded once its gap was filled");
     }
     avet.kill();
     t.assert_log_contains(
@@ -443,6 +461,32 @@ fn stalled_verdicts(t: T) {
     t.assert_video_frames(&job.output.join("silence.mkv"), 48);
     t.assert_video_frames(&job.output.join("sparse.mkv"), 96);
     t.assert_video_frames(&job.output.join("cut.mkv"), 240);
+    t.assert_video_frames(&job.output.join("download.mkv"), 48);
+}
+
+// a download that keeps growing is no stalled one, however long it has gaps
+#[rstest]
+fn growing_gaps(t: T) {
+    const PIECE: usize = 1 << 20;
+    let job = setup(&t, "growing", PROFILE);
+    let whole = bytes(&t.fixture("pattern.mkv"));
+    let file = job.input.join("p/test.mkv");
+    let last = whole.len() - PIECE;
+    write(&file, &whole[..PIECE]);
+    write_at(&file, last as u64, &whole[last..]);
+    let avet = avet_for(&t, &job).stalled_copy_ms("4000").start(1);
+    if !avet.wait_for_log("has gaps no data was written to - waiting", 60) {
+        t.fail("growing: the gap was not noticed");
+    }
+    for at in (PIECE..last).step_by(PIECE) {
+        write_at(&file, at as u64, &whole[at..last.min(at + PIECE)]);
+        sleep(1.5);
+    }
+    if !avet.wait_for_log("[test] done", 180) {
+        t.fail("growing: the finished download was not encoded");
+    }
+    avet.kill();
+    t.assert_log_not_contains("job failed");
 }
 
 // a signal while a copy is still running starts no encode
@@ -936,6 +980,17 @@ fn refused(t: T) {
         t.fail(format!("read-only output: avet started anyway (rc {rc})"));
     }
     t.assert_log_contains("the output folder /output has to be writable");
+}
+
+// The image sets both variables, and a relative folder has to stay the same one from any working directory.
+#[rstest]
+fn folder_options(t: T) {
+    let job = setup(&t, "options", PROFILE);
+    avet_for(&t, &job)
+        .docker_args("-w /input")
+        .args("--input p --output ../output/av1")
+        .run_timed(30, "avet started");
+    t.assert_log_contains("input=/input/p output=/input/../output/av1");
 }
 
 // SIGTERM while idle: the poll sleep ends with it, it is not slept out

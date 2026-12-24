@@ -354,6 +354,37 @@ fn failed_marker_only_blocks_the_file_it_was_written_for() {
 }
 
 #[test]
+fn a_download_that_failed_for_its_gaps_is_tried_again_once_they_are_filled() {
+    use std::os::unix::fs::FileExt;
+    let (_tmp, input, output) = make_dirs();
+    let profile = input.join("p");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(profile.join("encode.toml"), b"encoder = \"svt-av1\"\n").unwrap();
+    let source = profile.join("film.mkv");
+    let file = fs::File::create(&source).unwrap();
+    file.set_len(4 << 20).unwrap();
+    file.write_all_at(&vec![7; 1 << 20], 0).unwrap();
+    file.write_all_at(&vec![7; 1 << 20], 3 << 20).unwrap();
+
+    let temp = crate::resume::TempDir::for_video(&output, "film");
+    temp.create_dirs().unwrap();
+    fs::write(
+        &temp.source_id_path,
+        crate::resume::source_id(&source).unwrap(),
+    )
+    .unwrap();
+    let reason = format!("film.mkv {}", Unfinished::Gaps.reason());
+    fs::write(&temp.failed_path, &reason).unwrap();
+    assert!(scan(&input, &output).unwrap().is_empty());
+
+    file.write_all_at(&vec![7; 2 << 20], 1 << 20).unwrap();
+    assert_eq!(scan(&input, &output).unwrap().len(), 1);
+
+    fs::write(&temp.failed_path, b"boom").unwrap();
+    assert!(scan(&input, &output).unwrap().is_empty());
+}
+
+#[test]
 fn a_failed_file_is_tried_again_once_its_profile_is_edited() {
     let (_tmp, input, output) = make_dirs();
     let profile = input.join("p");

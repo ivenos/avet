@@ -188,7 +188,7 @@ proptest! {
         messages in prop::collection::vec(prop::option::of(any::<u8>()), 40),
     ) {
         let units: Vec<Option<Vec<u8>>> = messages.iter().map(|m| m.map(|b| vec![b])).collect();
-        let frames = in_display_order(&shown(&order), units).unwrap();
+        let frames = in_display_order(shown(&order), units).unwrap();
 
         let mut current = None;
         let mut by_pts: Vec<(i64, Option<u8>)> = order.iter().zip(&messages).map(|(&pts, m)| {
@@ -272,43 +272,27 @@ fn messages_go_to_the_picture_they_precede_or_follow() {
 fn values_carry_on_in_decode_order_not_display_order() {
     // Decode order I0 P4 B2 B1 B3 I5, with a new message on P4 only.
     let units = vec![Some(vec![10]), Some(vec![40]), None, None, None, None];
-    let frames = in_display_order(&shown(&[0, 4, 2, 1, 3, 5]), units).unwrap();
+    let frames = in_display_order(shown(&[0, 4, 2, 1, 3, 5]), units).unwrap();
     let values: Vec<Option<u8>> = frames.iter().map(|f| f.as_ref().map(|m| m[0])).collect();
     assert_eq!(
         values,
         [Some(10), Some(40), Some(40), Some(40), Some(40), Some(40)]
     );
 
-    assert!(in_display_order(&shown(&[0]), vec![None, None]).is_err());
-    assert!(
-        in_display_order(
-            &[Packet {
-                pts: None,
-                flags: String::new()
-            }],
-            vec![None]
-        )
-        .is_err()
-    );
+    assert!(in_display_order(shown(&[0]), vec![None, None]).is_err());
 }
 
-fn shown(pts: &[i64]) -> Vec<Packet> {
-    pts.iter()
-        .map(|&p| Packet {
-            pts: Some(p),
-            flags: "___".into(),
-        })
-        .collect()
+fn shown(pts: &[i64]) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..pts.len()).collect();
+    order.sort_by_key(|&i| pts[i]);
+    (order, pts.len())
 }
 
 #[test]
-fn a_picture_an_edit_list_discards_passes_its_message_on_but_is_no_frame() {
+fn a_picture_that_is_no_frame_passes_its_message_on() {
     // Cut mid-GOP: I0 and B1 are decoded only to reach B2.
-    let mut packets = shown(&[0, 3, 1, 2, 4]);
-    packets[0].flags = "KD_".into();
-    packets[2].flags = "_D_".into();
     let units = vec![Some(vec![10]), None, Some(vec![20]), None, Some(vec![40])];
-    let frames = in_display_order(&packets, units).unwrap();
+    let frames = in_display_order((vec![3, 1, 4], 5), units).unwrap();
     let values: Vec<Option<u8>> = frames.iter().map(|f| f.as_ref().map(|m| m[0])).collect();
     assert_eq!(values, [Some(20), Some(10), Some(40)]);
 }

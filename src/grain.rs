@@ -7,7 +7,7 @@ mod spectrum;
 mod stream;
 mod synth;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::Path;
 
 use crate::target_quality::Cleanup;
@@ -56,6 +56,9 @@ pub fn restore(chunk: &Chunk) -> Result<u64> {
 
 /// The grain of every frame, in the order they are shown.
 fn measure(chunk: &Chunk, layout: &stream::Layout) -> Result<Vec<fit::FrameGrain>> {
+    if layout.size_changes {
+        bail!("the encoder changes the picture size within it");
+    }
     let features = measure::measure(&measure::Inputs {
         source: chunk.reference,
         encode: chunk.path,

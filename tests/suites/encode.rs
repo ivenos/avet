@@ -373,6 +373,50 @@ fn restored_film_grain(t: T, #[case] encoder: &str) {
     }
 }
 
+// an 8-bit video whose dark half has weak noise and whose bright half has strong noise gets each back where it was
+#[rstest]
+fn restored_film_grain_follows_luma_at_8_bit(t: T) {
+    let job = setup(
+        &t,
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nfilm_grain = true\n",
+    );
+    let noisy = t.dir.join("noisy.mkv");
+    t.ff()
+        .args("-f lavfi -i color=0x404040:size=160x180:rate=24,noise=alls=6:allf=t+u[a];color=0xc0c0c0:size=160x180:rate=24,noise=alls=24:allf=t+u[b];[a][b]hstack")
+        .args("-frames:v 24 -c:v ffv1 -pix_fmt yuv420p")
+        .arg(&noisy)
+        .output();
+    copy(&noisy, &job.source("test.mkv"));
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+
+    let deviation = |file: &Path, x: u32| {
+        let listing = t
+            .ffmpeg()
+            .args("-hide_banner -nostdin -i")
+            .arg(file)
+            .arg("-map")
+            .arg("0:v:0")
+            .arg("-vf")
+            .arg(format!("crop=128:160:{x}:10,format=yuv420p10le,split[a][b];[b]avgblur=40[c];[a][c]blend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-"))
+            .args("-f null -")
+            .both();
+        let frames: Vec<f64> = listing
+            .lines()
+            .filter_map(|line| line.split_once("signalstats.YAVG="))
+            .map(|(_, value)| number(value))
+            .collect();
+        frames.iter().sum::<f64>() / frames.len().max(1) as f64
+    };
+    for (half, x) in [("dark", 8), ("bright", 184)] {
+        let (source, output) = (deviation(&noisy, x), deviation(&job.result(), x));
+        if !(0.8..1.2).contains(&(output / source)) {
+            t.fail(format!(
+                "the noise of the {half} half is {source:.2} in the source and {output:.2} in the output"
+            ));
+        }
+    }
+}
+
 fn psnr(t: &T, first: (&str, &Path), second: (&str, &Path), filter: &str) -> f64 {
     let log = t
         .ffmpeg()

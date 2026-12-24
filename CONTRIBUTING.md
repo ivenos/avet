@@ -118,7 +118,7 @@ cargo nextest run --partition slice:2/4 # the second of four equal shares of the
 ### External tools
 
 - `ext::external_bin` looks for a tool next to the avet binary first, then on `PATH`.
-- A new tool needs the call site, the runtime stage of the `Dockerfile`, the AppDir step in `.github/workflows/appimage.yml`, the "every bundled tool starts" steps in both workflows, its license texts in both artifacts and its entry in the tool list under Build.
+- A new tool needs the call site, the runtime stage of the `Dockerfile`, the AppDir step in `.github/workflows/appimage.yml`, the "every bundled tool starts" steps in `test.yml`, `appimage.yml` and `build-publish.yml`, its license texts in both artifacts and its entry in the tool list under Build.
 
 ### Configuration keys
 

@@ -99,10 +99,11 @@ fn invalid_poll_interval(t: T) {
     let o = t.dir.join("out");
     mkdirs(&i);
     mkdirs(&o);
-    let avet = t.avet(&i, &o).rust_log("warn").start("notanumber");
-    avet.wait_for_log("invalid value", 30);
+    let avet = t.avet(&i, &o).start("notanumber");
+    avet.wait_for_log("poll_s=60\n", 30);
     avet.kill();
     t.assert_log_contains("invalid value");
+    t.assert_log_contains("poll_s=60\n");
 }
 
 // a retry a very large POLL_INTERVAL away does not end avet

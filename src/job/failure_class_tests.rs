@@ -52,6 +52,16 @@ fn a_timeout_and_a_full_disk_are_transient_but_an_encoder_failure_is_not() {
 }
 
 #[test]
+fn a_full_disk_under_the_film_grain_is_transient_but_a_broken_chunk_is_not() {
+    let disk_full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+    let written = anyhow::Error::new(rabbit_av1::Error::from(disk_full));
+    assert!(is_transient(&written.context("write the film grain")));
+
+    let broken = rabbit_av1::Error::new(rabbit_av1::ErrorKind::InvalidBitstream, "truncated");
+    assert!(!is_transient(&anyhow::Error::new(broken)));
+}
+
+#[test]
 fn the_retry_log_leaves_the_transient_marker_out() {
     let config = anyhow::anyhow!("unknown field `corp`")
         .context("parse encode.toml")
@@ -75,6 +85,9 @@ fn a_tool_that_does_not_start_and_a_share_that_went_away_are_retried() {
     ))
     .context("read done.json");
     assert!(is_transient(&stale), "got: {stale:#}");
+    let host_down = anyhow::Error::new(std::io::Error::from_raw_os_error(libc::EHOSTDOWN))
+        .context("read done.json");
+    assert!(is_transient(&host_down), "got: {host_down:#}");
     let denied = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         .context("read done.json");
     assert!(!is_transient(&denied), "got: {denied:#}");

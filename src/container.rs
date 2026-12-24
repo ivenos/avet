@@ -76,8 +76,18 @@ pub fn zeros_in_data(path: &Path) -> std::io::Result<bool> {
 
 /// Where the first gap of a sparse file starts, as a torrent client leaves them or a copy with `--sparse` makes of zeros.
 fn first_gap(f: &File, len: u64) -> Option<u64> {
-    let hole = unsafe { libc::lseek(f.as_raw_fd(), 0, libc::SEEK_HOLE) };
-    u64::try_from(hole).ok().filter(|&hole| hole < len)
+    next_gap(f, 0).filter(|&hole| hole < len)
+}
+
+fn next_gap(f: &File, from: u64) -> Option<u64> {
+    let from = i64::try_from(from).ok()?;
+    let hole = unsafe { libc::lseek(f.as_raw_fd(), from, libc::SEEK_HOLE) };
+    u64::try_from(hole).ok()
+}
+
+/// Whether a gap covers part of a frame. A gap in front of it can reach into the zeros its first length field starts with.
+pub fn gap_in(f: &File, start: u64, end: u64) -> bool {
+    next_gap(f, start + 4).is_some_and(|hole| hole < end)
 }
 
 fn ends_in_zeros(f: &mut File, len: u64) -> std::io::Result<bool> {
@@ -148,7 +158,7 @@ fn riff_end(f: &mut File, len: u64) -> std::io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// For MP4 and QuickTime: a box header of zeros, or a video chunk that starts with zeros, from `at` on or from the last one if that is earlier, in an mdat that runs past `at`.
+/// For MP4 and QuickTime: a box header of zeros, an H.264 or HEVC chunk with a gap, or a video chunk that starts with zeros, from `at` on or from the last one if that is earlier, in an mdat that runs past `at`.
 fn box_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
     let mut pos = 0u64;
     let mut moov = None;
@@ -200,7 +210,15 @@ fn box_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
     let mut body = vec![0u8; usize::try_from(end - start).unwrap_or_default()];
     f.seek(SeekFrom::Start(start))?;
     f.read_exact(&mut body)?;
-    let chunks = video_chunks(&body).unwrap_or_default();
+    let stbl = video_samples(&body);
+    let escaped = stbl.and_then(escaped_chunks).unwrap_or_default();
+    if escaped
+        .iter()
+        .any(|&(start, end)| end > at && gap_in(f, start, end.min(len)))
+    {
+        return Ok(Some(true));
+    }
+    let chunks = stbl.and_then(video_chunks).unwrap_or_default();
     let from = chunks.last().map_or(at, |&last| last.min(at));
     for chunk in chunks.into_iter().filter(|&chunk| chunk >= from) {
         if chunk.saturating_add(16) > len {
@@ -234,27 +252,63 @@ fn child<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         .map(|(_, body)| body)
 }
 
-/// The file offsets in the first video track's chunk offset table.
-fn video_chunks(moov: &[u8]) -> Option<Vec<u64>> {
+fn video_samples(moov: &[u8]) -> Option<&[u8]> {
     child_boxes(moov)
         .filter(|(kind, _)| kind == b"trak")
         .filter_map(|(_, trak)| child(trak, b"mdia"))
         .find(|mdia| child(mdia, b"hdlr").and_then(|h| h.get(8..12)) == Some(b"vide"))
         .and_then(|mdia| child(child(mdia, b"minf")?, b"stbl"))
-        .and_then(|stbl| {
-            let (width, table) = match child(stbl, b"stco") {
-                Some(stco) => (4, stco),
-                None => (8, child(stbl, b"co64")?),
+}
+
+fn be32(buf: &[u8], at: usize) -> Option<u32> {
+    let bytes = buf.get(at..at.checked_add(4)?)?;
+    Some(u32::from_be_bytes(bytes.try_into().ok()?))
+}
+
+fn video_chunks(stbl: &[u8]) -> Option<Vec<u64>> {
+    let (width, table) = match child(stbl, b"stco") {
+        Some(stco) => (4, stco),
+        None => (8, child(stbl, b"co64")?),
+    };
+    let count = be32(table, 4)? as usize;
+    let entries = table.get(8..8 + count.checked_mul(width)?)?;
+    Some(
+        entries
+            .chunks(width)
+            .map(|entry| entry.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)))
+            .collect(),
+    )
+}
+
+/// Start and end of each chunk of a codec that never has a run of zeros in its frames.
+fn escaped_chunks(stbl: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let codec = child(stbl, b"stsd")?.get(12..16)?;
+    let escaped: [&[u8]; 6] = [b"avc1", b"avc3", b"hvc1", b"hev1", b"dvh1", b"dvhe"];
+    if !escaped.contains(&codec) {
+        return None;
+    }
+    let (runs, sizes) = (child(stbl, b"stsc")?, child(stbl, b"stsz")?);
+    let fixed = be32(sizes, 4)?;
+    let run = |i: usize| Some((be32(runs, 8 + i * 12)?, be32(runs, 12 + i * 12)?));
+    let (mut entry, mut sample) = (0, 0);
+    let mut out = Vec::new();
+    for (i, start) in video_chunks(stbl)?.into_iter().enumerate() {
+        while run(entry + 1).is_some_and(|(first, _)| first as usize <= i + 1) {
+            entry += 1;
+        }
+        let mut end = start;
+        for _ in 0..run(entry)?.1 {
+            let size = if fixed == 0 {
+                be32(sizes, 12 + sample * 4)?
+            } else {
+                fixed
             };
-            let count = u32::from_be_bytes(table.get(4..8)?.try_into().ok()?) as usize;
-            let entries = table.get(8..8 + count.checked_mul(width)?)?;
-            Some(
-                entries
-                    .chunks(width)
-                    .map(|entry| entry.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)))
-                    .collect(),
-            )
-        })
+            end = end.checked_add(u64::from(size))?;
+            sample += 1;
+        }
+        out.push((start, end));
+    }
+    Some(out)
 }
 
 /// For AVI: a chunk header of zeros, walking into each RIFF and into the movi list that runs into the tail.

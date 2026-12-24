@@ -301,6 +301,10 @@ impl VideoSource {
         self.video.timestamps_ms().collect()
     }
 
+    pub fn decode_positions(&self) -> (Vec<usize>, usize) {
+        self.video.decode_positions()
+    }
+
     /// The film grain of frames `start..=end`, which is not in the pictures.
     pub fn film_grain(&mut self, start: u64, end: u64) -> Result<Vec<Option<FilmGrain>>> {
         (start..=end)
@@ -395,17 +399,39 @@ impl VideoSource {
     }
 }
 
-pub fn write_index(source_file: &Path, index_file: &Path) -> Result<()> {
+fn build_index(source_file: &Path) -> Result<Index> {
     let secs = crate::ext::whole_file_timeout(source_file, 3600);
     let deadline = Instant::now() + Duration::from_secs(secs);
-    let index = Index::build(source_file, |_, _| {
+    Index::build(source_file, |_, _| {
         if Instant::now() < deadline {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
         }
     })
-    .with_context(|| format!("index {}", source_file.display()))?;
+    .with_context(|| format!("index {}", source_file.display()))
+}
+
+fn joined_clips(source_file: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the timestamps of {} jump back, as in clips joined without a remux, and the sound would drift from the picture: remux it with ffmpeg first",
+        source_file.display()
+    )
+}
+
+/// mkvmerge copies a video that starts over with the times it has.
+pub fn check_copied_times(source_file: &Path) -> Result<()> {
+    if build_index(source_file)?.jumps_back() {
+        return Err(joined_clips(source_file));
+    }
+    Ok(())
+}
+
+pub fn write_index(source_file: &Path, index_file: &Path) -> Result<()> {
+    let index = build_index(source_file)?;
+    if index.jumps_back() && !index.has_only_video() {
+        return Err(joined_clips(source_file));
+    }
 
     // Scratch name: the next run would read a partial file as "reusing existing index".
     let tmp = index_file.with_extension("ffindex.part");

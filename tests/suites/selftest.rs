@@ -787,12 +787,6 @@ fn every_assertion_catches_a_broken_file(t: T) {
     expect_fail(&t, "the wrong count", || {
         t.assert_audio_channels(&src, 0, 6)
     });
-    expect_pass(&t, "the audio language", || {
-        t.assert_audio_language(&src, 1, "ger")
-    });
-    expect_fail(&t, "the wrong language", || {
-        t.assert_audio_language(&src, 1, "jpn")
-    });
     expect_pass(&t, "the track title", || {
         t.assert_audio_title(&src, 0, "English")
     });
@@ -958,7 +952,6 @@ fn every_assertion_catches_a_broken_file(t: T) {
     sweep(&t, |file| t.assert_audio_track_count(file, 2));
     sweep(&t, |file| t.assert_audio_codec(file, 0, "flac"));
     sweep(&t, |file| t.assert_audio_channels(file, 0, 2));
-    sweep(&t, |file| t.assert_audio_language(file, 1, "ger"));
     sweep(&t, |file| t.assert_audio_title(file, 0, "English"));
     sweep(&t, |file| t.assert_subtitle_track_count(file, 3));
     sweep(&t, |file| t.assert_subtitle_language(file, 2, "jpn"));

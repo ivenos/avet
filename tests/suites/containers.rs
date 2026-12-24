@@ -100,6 +100,55 @@ fn gop(t: T, #[case] fixture: &str) {
     }
 }
 
+// H.264 with an intra refresh in place of key frames
+#[rstest]
+fn intra_refresh(t: T) {
+    let job = t.job();
+    let source = t.dir.join("refresh.mkv");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 240 -pix_fmt yuv420p")
+        .args("-c:v libx264 -preset veryfast -crf 14 -g 48 -x264-params intra-refresh=1")
+        .arg(&source)
+        .output();
+    copy(&source, &job.source("test.mkv"));
+    job.write_profile(ENCODE);
+    t.avet(&job.input, &job.output).must_run(&job.result(), 300);
+    t.assert_frames_match(&job.result(), &source);
+}
+
+// VP8 whose alternate reference frames are packets of their own and never shown
+#[rstest]
+fn vp8_alt_ref(t: T) {
+    let job = t.job();
+    let source = t.dir.join("alt.webm");
+    let shown = t.dir.join("shown.mkv");
+    for pass in ["1", "2"] {
+        t.ff()
+            .args("-y -f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 200 -pix_fmt yuv420p")
+            .args("-c:v libvpx -b:v 300k -maxrate 1000k -deadline good -cpu-used 0 -g 100")
+            .args("-auto-alt-ref 1 -lag-in-frames 25 -arnr-maxframes 7 -arnr-strength 5")
+            .args("-passlogfile")
+            .arg(t.dir.join("vp8"))
+            .args("-pass")
+            .arg(pass)
+            .arg(&source)
+            .output();
+    }
+    t.ff()
+        .arg("-i")
+        .arg(&source)
+        .args("-c:v ffv1")
+        .arg(&shown)
+        .output();
+    if t.packet_count(&source) == t.packet_count(&shown) {
+        t.fail("VP8: the source has no alternate reference frames");
+    }
+    copy(&source, &job.source("test.webm"));
+    job.write_profile(ENCODE);
+    t.avet(&job.input, &job.output).must_run(&job.result(), 300);
+    t.assert_frames_match(&job.result(), &shown);
+}
+
 // AVCHD's .MTS and HDV's .m2t are transport streams like .ts
 #[rstest]
 #[case::mts("MTS", "gop_mpeg2.m2ts")]

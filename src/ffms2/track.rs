@@ -5,6 +5,7 @@ use super::ffi;
 
 const VIDEO: u8 = ffi::AVMEDIA_TYPE_VIDEO as u8;
 const AUDIO: u8 = ffi::AVMEDIA_TYPE_AUDIO as u8;
+const SUBTITLE: u8 = ffi::AVMEDIA_TYPE_SUBTITLE as u8;
 
 /// What [`Track::finish`] has to know about the file besides the packets.
 #[derive(Debug, Clone, Copy, Default)]
@@ -73,6 +74,8 @@ pub struct Track {
     pub has_timestamps: bool,
     pub discontinuous: bool,
     pub misread_by_ffms2: bool,
+    /// The timestamps jump back, as where clips were joined byte by byte.
+    pub jumps_back: bool,
     pub entries: Vec<Entry>,
     /// The entry of each frame that is shown.
     pub shown: Vec<usize>,
@@ -81,6 +84,10 @@ pub struct Track {
 impl Track {
     pub fn is_video(&self) -> bool {
         self.kind == VIDEO
+    }
+
+    pub fn goes_with_video(&self) -> bool {
+        self.kind == AUDIO || self.kind == SUBTITLE
     }
 
     pub fn finish(&mut self, traits: Traits) -> Result<()> {
@@ -107,6 +114,7 @@ impl Track {
         {
             self.entries.pop();
         }
+        self.jumps_back = self.discontinuous && self.falls_by_a_second();
         if !self.is_video() {
             return Ok(());
         }
@@ -125,9 +133,10 @@ impl Track {
         if are_decode_times {
             self.raise_times();
         } else if self.entries.len() > 2 && self.discontinuous {
-            self.join_sections();
+            self.join_sections(&ranks);
         } else {
-            self.entries.sort_by_key(|e| e.pts);
+            self.entries
+                .sort_by_key(|e| (e.pts, ranks[e.decode_position]));
         }
         if are_decode_times || traits.orders_by_type {
             let times: Vec<_> = self.entries.iter().map(|e| e.pts).collect();
@@ -215,6 +224,21 @@ impl Track {
         }
     }
 
+    /// Reordered frames lie closer together than that.
+    fn falls_by_a_second(&self) -> bool {
+        let (num, den) = self.time_base;
+        let times = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_skipped())
+            .map(|e| e.pts);
+        num > 0
+            && times
+                .clone()
+                .zip(times.skip(1))
+                .any(|(before, now)| before.wrapping_sub(now) > 1000 * den / num)
+    }
+
     /// Interlaced H.264 can have a packet per field, and the second one has no position of its own.
     fn hide_second_fields(&mut self) {
         for i in 1..self.entries.len() {
@@ -289,7 +313,7 @@ impl Track {
     }
 
     /// Sorts each stretch between two timestamp jumps on its own and lines them up.
-    fn join_sections(&mut self) {
+    fn join_sections(&mut self, ranks: &[(usize, i32)]) {
         let e = &mut self.entries;
         // About 16 frames, the most a decoder reorders.
         let jump = e[1]
@@ -317,7 +341,7 @@ impl Track {
         starts.push(e.len());
 
         for section in starts.windows(2) {
-            e[section[0]..section[1]].sort_by_key(|e| e.pts);
+            e[section[0]..section[1]].sort_by_key(|e| (e.pts, ranks[e.decode_position]));
         }
         for section in starts[1..].windows(2) {
             let (start, end) = (section[0], section[1]);

@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::container::{Unfinished, unfinished};
 use crate::resume::TempDir;
 
 pub const NAME_MAX: usize = 255;
@@ -339,7 +340,15 @@ fn failed_marker(output_dir: &Path, job: &Job) -> Option<PathBuf> {
     if !temp.failed_path.exists() || temp.failed_under_another_profile(&job.encode_toml) {
         return None;
     }
-    (!temp.source_replaced(&job.source_file)).then_some(temp.failed_path)
+    let retry = temp.source_replaced(&job.source_file) || gaps_filled(&temp, &job.source_file);
+    (!retry).then_some(temp.failed_path)
+}
+
+/// A torrent client can fill a gap without changing the size, start and end that identify the source.
+fn gaps_filled(temp: &TempDir, source: &Path) -> bool {
+    std::fs::read_to_string(&temp.failed_path)
+        .is_ok_and(|reason| reason.contains(Unfinished::Gaps.reason()))
+        && !matches!(unfinished(source), Ok(Some(Unfinished::Gaps)) | Err(_))
 }
 
 pub fn ensure_processed_dir(input_dir: &Path, rel_dir: &Path) -> Result<PathBuf> {

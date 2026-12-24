@@ -583,3 +583,13 @@ fn scene_detection_brings_a_frame_of_another_size_to_the_source_size_before_crop
         compute_output_params(640, 360, None, Some("crop=640:272:0:44"), None, None, "t");
     assert_eq!(vf.as_deref(), Some("crop=640:272:0:44"));
 }
+
+#[test]
+fn copied_video_names_every_picture_option_it_ignores() {
+    let profile = "[avet]\nvideo = \"copy\"\ncrop = true\nkeyint = true\nscale = 1080\nbit_depth = 10\nfilm_grain = true\n";
+    let config = Config::from_str_for_test(profile).unwrap();
+    assert_eq!(
+        ignored_video_opts(&config.avet),
+        ["crop", "keyint", "scale", "bit_depth", "film_grain"]
+    );
+}

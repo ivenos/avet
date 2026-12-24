@@ -1154,6 +1154,9 @@ pub fn fit(
             std::array::from_fn(|p| planes[p].as_ref().map(|fits| &fits[frame]));
         *out = pack(fits, depth, first_frame + frame as u64, &spectrum, scratch);
     });
+    for frame in (1..frames.len()).filter(|&frame| frames[frame][0].shown_again) {
+        out[frame] = out[frame - 1].clone();
+    }
     out
 }
 

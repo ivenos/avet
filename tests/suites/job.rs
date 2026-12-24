@@ -304,6 +304,32 @@ fn done_resume(t: T) {
     t.assert_file_nonempty(&output.join("test.mkv"));
 }
 
+// and a chunk is known again by the size it has with its film grain
+#[rstest]
+fn done_resume_film_grain(t: T) {
+    let input = t.dir.join("in");
+    let output = t.dir.join("out");
+    mkdirs(&input.join("p"));
+    mkdirs(&output);
+    t.ff()
+        .args("-f lavfi -i color=gray:size=320x180:rate=24,noise=alls=12:allf=t+u -frames:v 24 -c:v ffv1")
+        .arg(input.join("p/test.mkv"))
+        .output();
+    write(
+        &input.join("p/encode.toml"),
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nfilm_grain = true\nkeep_temp = true\n",
+    );
+    t.avet(&input, &output)
+        .must_run(&output.join("test.mkv"), 120);
+    copy(&input.join("processed/test.mkv"), &input.join("p/test.mkv"));
+    std::fs::remove_file(output.join("test.mkv"))
+        .expect("done resume film grain: remove the first output");
+    t.avet(&input, &output)
+        .rust_log("debug")
+        .must_run(&output.join("test.mkv"), 90);
+    t.assert_log_contains("chunk 00001 already done");
+}
+
 // edge cases: a single picture, a name at the 255-byte limit, a file without video, an output larger than its source
 #[rstest]
 fn one_frame(t: T) {

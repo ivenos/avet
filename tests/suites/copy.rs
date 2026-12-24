@@ -1,6 +1,6 @@
 //! video = copy from every container, checked against the lossless pattern each fixture was made from.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use avet_tests::{T, copy, write};
 use rstest::rstest;
@@ -67,6 +67,62 @@ fn mid_gop(t: T, #[case] fixture: &str) {
 fn cut(t: T) {
     let out = run(&t, "gop_cut.mp4", COPY);
     t.assert_av_sync(&out, &t.fixture("gop_cut.mp4"), 0);
+}
+
+// Opus has a codec delay of its own on top of what the edit list hides.
+#[rstest]
+fn cut_opus(t: T) {
+    let (i, o) = t.folders();
+    let (whole, cut) = (t.dir.join("whole.mp4"), i.join("p/test.mp4"));
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_h264.mp4"))
+        .args("-map 0:v -map 0:a:0 -c:v copy -c:a libopus")
+        .arg(&whole)
+        .output();
+    write(&i.join("p/encode.toml"), COPY);
+    t.ff()
+        .args("-ss 3.3 -i")
+        .arg(&whole)
+        .args("-map 0 -c copy")
+        .arg(&cut)
+        .output();
+    let source = t.dir.join("cut.mp4");
+    copy(&cut, &source);
+    t.avet(&i, &o).must_run(&o.join("test.mkv"), 120);
+    t.assert_av_sync(&o.join("test.mkv"), &source, 0);
+}
+
+// Chapters move with the picture behind the frames the edit list hides.
+#[rstest]
+fn cut_chapters(t: T) {
+    let (i, o) = t.folders();
+    let chapters = t.dir.join("chapters.txt");
+    write(
+        &chapters,
+        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=4000\n",
+    );
+    let source = t.dir.join("cut.mp4");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_cut.mp4"))
+        .arg("-i")
+        .arg(&chapters)
+        .args("-map 0:v -map 0:a -map_chapters 1 -c copy")
+        .arg(&source)
+        .output();
+    copy(&source, &i.join("p/test.mp4"));
+    write(&i.join("p/encode.toml"), COPY);
+    let out = o.join("test.mkv");
+    t.avet(&i, &o).must_run(&out, 120);
+    let starts = |file: &Path| -> Vec<f64> { t.chapter_list(file).iter().map(|c| c.0).collect() };
+    let (got, wanted) = (starts(&out), starts(&source));
+    let close = got.iter().zip(&wanted).all(|(a, b)| (a - b).abs() <= 0.002);
+    if wanted.len() != 2 || got.len() != 2 || !close {
+        t.fail(format!(
+            "cut_chapters: they start at {got:?} from the first frame, in the source at {wanted:?}"
+        ));
+    }
 }
 
 // mkvmerge drops MJPEG from MP4

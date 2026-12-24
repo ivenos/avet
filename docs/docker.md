@@ -23,12 +23,13 @@ services:
 - For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
 - For notifications, run [Apprise API](https://github.com/caronc/apprise-api) as `caronc/apprise` beside avet, store the services under the key `avet` and set `NOTIFY_URL: http://apprise:8000/notify/avet`.
 - [Environment variables](environment-variables.md#docker) go under `environment`.
-- `docker compose pull` gets the newest build.
+- `docker compose pull && docker compose up -d` switches to the newest build.
 - `docker compose stop` ends avet after 10 s, or after `stop_grace_period`.
 
 ## Commands
 
 ```bash
+docker compose up -d                                                                                # starts avet
 docker compose logs -f avet                                                                         # follows the log
 docker compose exec avet status                                                                     # shows the status view
 docker compose run --rm avet retitle --profile /input/movies "/output/The Movie (2021).mkv"          # lists the new titles

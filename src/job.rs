@@ -51,23 +51,33 @@ pub fn is_transient(err: &anyhow::Error) -> bool {
     if err.downcast_ref::<Transient>().is_some() {
         return true;
     }
-    err.chain().any(|cause| {
-        cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-            matches!(
-                io.kind(),
-                StorageFull
-                    | QuotaExceeded
-                    | TimedOut
-                    | StaleNetworkFileHandle
-                    | NotConnected
-                    | HostUnreachable
-                    | NetworkUnreachable
-                    | NetworkDown
-                    | ConnectionReset
-                    | ConnectionAborted
-            )
-        })
+    err.chain().filter_map(io_kind).any(|kind| {
+        matches!(
+            kind,
+            StorageFull
+                | QuotaExceeded
+                | TimedOut
+                | StaleNetworkFileHandle
+                | NotConnected
+                | HostUnreachable
+                | NetworkUnreachable
+                | NetworkDown
+                | ConnectionReset
+                | ConnectionAborted
+        )
     })
+}
+
+/// rabbit_av1 keeps the kind of an I/O error, but not the error as its source.
+fn io_kind(cause: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
+    match cause.downcast_ref::<std::io::Error>() {
+        // std has no kind of its own for it.
+        Some(io) if io.raw_os_error() == Some(libc::EHOSTDOWN) => {
+            Some(std::io::ErrorKind::HostUnreachable)
+        }
+        Some(io) => Some(io.kind()),
+        None => cause.downcast_ref::<rabbit_av1::Error>()?.io_kind(),
+    }
 }
 
 struct WorkerCtx<'a> {
@@ -249,6 +259,7 @@ fn run_encode(
     let input_depth = source::output_depth(&video_source.decoded, config.target_bit_depth());
     let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
+    let decode_positions = video_source.decode_positions();
     drop(video_source);
 
     let threads_per_worker = config
@@ -338,7 +349,7 @@ fn run_encode(
     let hdr10plus_frames = if dynamic_hdr.hdr10plus && hevc_source {
         tracing::debug!("[{stem}] HDR10+: reading it from the bitstream");
         let _doing = crate::status::doing("reading HDR10+ metadata");
-        match crate::hevc::hdr10plus_frames(&video_file, &temp.hdr10plus_path) {
+        match crate::hevc::hdr10plus_frames(&video_file, decode_positions, &temp.hdr10plus_path) {
             Ok(frames) if frames.len() == video_info.num_frames as usize => Some(frames),
             Ok(frames) => {
                 tracing::warn!(
@@ -2423,6 +2434,10 @@ fn run_copy(
         crate::provenance::video_codec(&source_video.codec),
         "video copied".into(),
     );
+    if source_video.container == "mpegts" {
+        let _doing = crate::status::doing("indexing");
+        source::check_copied_times(&job.source_file)?;
+    }
     let (source_shift_ms, chapter_shift_ms) = (
         -source_video.matroska_start_ms,
         -source_video.chapter_start_ms,
@@ -2466,6 +2481,9 @@ fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
     }
     if a.bit_depth.is_some() {
         v.push("bit_depth");
+    }
+    if a.film_grain {
+        v.push("film_grain");
     }
     v
 }

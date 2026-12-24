@@ -378,6 +378,22 @@ fn avi_dropped_frames(t: T) {
     t.assert_stream_value(&job.result(), "v:0", "stream=r_frame_rate", "25/1");
 }
 
+// just below 25 fps, with one tick per frame as its time base
+#[rstest]
+fn avi_rate_near_a_common_one(t: T) {
+    let job = t.job();
+    let source = t.dir.join("source.avi");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=128x96:rate=2499/100 -frames:v 4000 -pix_fmt yuv420p")
+        .args("-c:v mpeg4 -q:v 5 -bf 0")
+        .arg(job.source("test.avi"))
+        .output();
+    copy(&job.source("test.avi"), &source);
+    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 55\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_frame_times_match(&job.result(), &source);
+}
+
 // AVI with B-frames: the size limit reads the Matroska copy, whose packets all have times
 #[rstest]
 fn avi_size_limit(t: T) {
@@ -498,6 +514,38 @@ fn cut_mpeg2(t: T) {
     t.assert_log_contains("do not fit the packets");
     t.assert_log_not_contains("reusing scenes.json");
     t.assert_av_sync(&job.result(), &cut_ts, 0);
+}
+
+// clips joined byte by byte are refused, and encoded once ffmpeg has made one timeline of them
+#[rstest]
+fn joined_clips(t: T) {
+    let whole = t.fixture("gop_h264.ts");
+    let joined = t.dir.join("joined.ts");
+    cat(&[&whole, &whole], &joined);
+
+    for mode in ["copy", "encode"] {
+        let job = t.job_in(mode);
+        copy(&joined, &job.source("test.ts"));
+        job.write_profile(mode_profile(mode));
+        t.avet(&job.input, &job.output).run_timed(60, "job failed");
+        t.assert_log_contains("jump back, as in clips joined without a remux");
+        t.assert_file_exists(&job.state(".failed"));
+        t.assert_file_not_exists(&job.result());
+    }
+
+    let remuxed = t.dir.join("remuxed.mkv");
+    t.ff()
+        .arg("-i")
+        .arg(&joined)
+        .args("-map 0:V -map 0:a? -map 0:s? -c copy")
+        .arg(&remuxed)
+        .output();
+    let job = t.job_in("remuxed");
+    copy(&remuxed, &job.source("test.mkv"));
+    job.write_profile(mode_profile("encode"));
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_frame_times_match(&job.result(), &remuxed);
+    t.assert_av_sync(&job.result(), &remuxed, 0);
 }
 
 // a cut TS with B-frames in a small part of it keeps its length

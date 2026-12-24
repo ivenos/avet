@@ -244,6 +244,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Refuse to move dev back to an older commit
+        if: inputs.tag == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published=$(docker buildx imagetools inspect "$GITHUB_IMAGE:dev" --format '{{ json .Image }}' |
+            jq -r 'first(.[]).config.Labels["org.opencontainers.image.revision"] // empty')
+          if [ -n "$published" ] && [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)" = behind ]; then
+            echo "::error::dev already has the newer commit $published"
+            exit 1
+          fi
+
       - name: Log in to Docker Hub
         uses: docker/login-action@v4
         with:

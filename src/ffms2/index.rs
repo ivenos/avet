@@ -9,7 +9,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 
 use super::av::{BitstreamFilter, Decoder, Demuxer, Packet, Parser};
-use super::error::{Error, Result, check, io, is_io_error, out_of_memory};
+use super::error::{Error, Result, io, out_of_memory};
 use super::ffi;
 use super::track::{Entry, Fields, Track, Traits};
 
@@ -77,11 +77,10 @@ impl Index {
         }
 
         let mut packet = Packet::new()?;
-        let end = loop {
+        loop {
             packet.clear();
-            let code = demuxer.read(&mut packet);
-            if code < 0 {
-                break code;
+            if !demuxer.read(&mut packet)? {
+                break;
             }
             if let Some((done, size)) = demuxer.progress()
                 && progress(done, size).is_break()
@@ -93,9 +92,6 @@ impl Index {
             if let Some(Some(video)) = parsing.get_mut(n) {
                 video.add(&mut tracks[n], &packet, is_mpeg)?;
             }
-        };
-        if is_io_error(end) {
-            check(end, format!("read {}", source.display()))?;
         }
 
         let is_asf = demuxer.format_name().to_bytes() == b"asf";
@@ -123,6 +119,18 @@ impl Index {
             error_handling: STOP_AT_ERRORS,
             signature,
         })
+    }
+
+    /// Known only right after [`Index::build`].
+    pub fn jumps_back(&self) -> bool {
+        self.tracks
+            .iter()
+            .find(|t| t.is_video())
+            .is_some_and(|t| t.jumps_back)
+    }
+
+    pub fn has_only_video(&self) -> bool {
+        !self.tracks.iter().any(Track::goes_with_video)
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -331,7 +339,7 @@ impl VideoParsing {
             entry.key &= !is_mpeg4 || !entry.is_b_frame();
             if counts_pictures(codec) {
                 let field = parsed.picture_structure;
-                entry.second_field = self.completes_frame(field);
+                entry.second_field = completes_frame(&mut self.field, field);
             }
         }
         if p.size > 0 {
@@ -351,26 +359,26 @@ impl VideoParsing {
         }
         Ok(())
     }
+}
 
-    /// H.264 and HEVC can have one field per packet, and two of them make one frame.
-    fn completes_frame(&mut self, field: ffi::AVPictureStructure) -> bool {
-        let pair = matches!(
-            (self.field, field),
-            (
-                ffi::AV_PICTURE_STRUCTURE_BOTTOM_FIELD,
-                ffi::AV_PICTURE_STRUCTURE_TOP_FIELD
-            ) | (
-                ffi::AV_PICTURE_STRUCTURE_TOP_FIELD,
-                ffi::AV_PICTURE_STRUCTURE_BOTTOM_FIELD
-            )
-        );
-        self.field = if pair {
-            ffi::AV_PICTURE_STRUCTURE_UNKNOWN
-        } else {
-            field
-        };
-        pair
-    }
+/// H.264 and HEVC can have one field per packet, and two of them make one frame.
+fn completes_frame(open: &mut ffi::AVPictureStructure, field: ffi::AVPictureStructure) -> bool {
+    let pair = matches!(
+        (*open, field),
+        (
+            ffi::AV_PICTURE_STRUCTURE_BOTTOM_FIELD,
+            ffi::AV_PICTURE_STRUCTURE_TOP_FIELD
+        ) | (
+            ffi::AV_PICTURE_STRUCTURE_TOP_FIELD,
+            ffi::AV_PICTURE_STRUCTURE_BOTTOM_FIELD
+        )
+    );
+    *open = if pair {
+        ffi::AV_PICTURE_STRUCTURE_UNKNOWN
+    } else {
+        field
+    };
+    pair
 }
 
 fn counts_pictures(codec: ffi::AVCodecID) -> bool {
@@ -392,3 +400,6 @@ fn vp9_is_key(first: u8) -> bool {
     let inter = first & (0x04 >> shift) != 0;
     !shows_existing && !inter
 }
+
+#[cfg(test)]
+mod tests;

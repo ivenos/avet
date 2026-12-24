@@ -8,8 +8,12 @@ const SEGMENT: u64 = 0x1853_8067;
 const TRACKS: u64 = 0x1654_AE6B;
 const CLUSTER: u64 = 0x1F43_B675;
 const TRACK_ENTRY: u64 = 0xAE;
+const TRACK_NUMBER: u64 = 0xD7;
 const CODEC_ID: u64 = 0x86;
 const CODEC_PRIVATE: u64 = 0x63A2;
+const SIMPLE_BLOCK: u64 = 0xA3;
+const BLOCK_GROUP: u64 = 0xA0;
+const BLOCK: u64 = 0xA1;
 const VOID: u8 = 0xEC;
 
 /// An element within a buffer; `size` is None for the unknown-size marker.
@@ -222,7 +226,30 @@ pub fn segment_end(f: &mut File) -> std::io::Result<Option<u64>> {
         .and_then(|s| s.checked_add(segment_pos + segment.data as u64)))
 }
 
-/// Whether an element header in the Segment reads as zeros, skipping the Clusters that end before `at`; None for another format.
+/// The tracks whose codec never has a run of zeros in its frames.
+fn escaped_video(tracks: &[u8]) -> Vec<u64> {
+    let field = |body: &[u8], id: u64| -> Option<Vec<u8>> {
+        let el = children(body).into_iter().find(|f| f.id == id)?;
+        let len = usize::try_from(el.size?).ok()?;
+        body.get(el.data..el.data + len).map(<[u8]>::to_vec)
+    };
+    children(tracks)
+        .iter()
+        .filter(|entry| entry.id == TRACK_ENTRY)
+        .filter_map(|entry| {
+            let len = usize::try_from(entry.size?).ok()?;
+            let body = &tracks[entry.data..entry.data + len];
+            let codec = field(body, CODEC_ID)?;
+            let number = field(body, TRACK_NUMBER)?;
+            let escaped = [&b"V_MPEG4/ISO/AVC"[..], b"V_MPEGH/ISO/HEVC"];
+            escaped
+                .contains(&codec.as_slice())
+                .then(|| number.iter().fold(0, |v, &b| v << 8 | u64::from(b)))
+        })
+        .collect()
+}
+
+/// Whether an element header in the Segment reads as zeros or an H.264 or HEVC frame has a gap, skipping the Clusters that end before `at`; None for another format.
 pub fn zero_header(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
     let mut head = [0u8; 12];
     let mut element_at = |f: &mut File, pos: u64| -> std::io::Result<(bool, Option<Element>)> {
@@ -247,6 +274,7 @@ pub fn zero_header(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bo
         .size
         .and_then(|s| s.checked_add(pos))
         .map_or(len, |end| end.min(len));
+    let mut escaped = Vec::new();
     while pos < end {
         let (zeros, el) = element_at(f, pos)?;
         let Some(el) = el else {
@@ -254,7 +282,30 @@ pub fn zero_header(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bo
         };
         let data = pos + el.data as u64;
         let el_end = el.size.and_then(|s| s.checked_add(data));
+        if let Some(size) = el.size.filter(|&s| el.id == TRACKS && s <= 64 << 20) {
+            f.seek(SeekFrom::Start(data))?;
+            let mut tracks = Vec::new();
+            f.take(size).read_to_end(&mut tracks)?;
+            escaped = escaped_video(&tracks);
+        }
+        if let Some(e) = el_end.filter(|_| matches!(el.id, SIMPLE_BLOCK | BLOCK)) {
+            let mut number = [0u8; 8];
+            f.seek(SeekFrom::Start(data))?;
+            let n = f.read(&mut number)?;
+            let track = vint_len(number[0]).filter(|&len| len <= n).map(|len| {
+                let mask = 0xFFu8.checked_shr(len as u32).unwrap_or(0);
+                number[1..len]
+                    .iter()
+                    .fold(u64::from(number[0] & mask), |v, &b| v << 8 | u64::from(b))
+            });
+            if track.is_some_and(|t| escaped.contains(&t))
+                && crate::container::gap_in(f, data, e.min(len))
+            {
+                return Ok(Some(true));
+            }
+        }
         pos = match el_end {
+            _ if el.id == BLOCK_GROUP => data,
             _ if el.id == CLUSTER && el_end.is_none_or(|e| e > at) => data,
             Some(e) => e,
             None => return Ok(Some(false)),

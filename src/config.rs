@@ -201,6 +201,11 @@ fn encoder_params_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     schemars::json_schema!({ "type": "object", "properties": properties, "additionalProperties": true })
 }
 
+const CHROMA_OFFSET_KEYS: [[&str; 2]; 2] = [
+    ["chroma-u-ac-qindex-offset", "chroma-v-ac-qindex-offset"],
+    ["chroma-u-dc-qindex-offset", "chroma-v-dc-qindex-offset"],
+];
+
 /// The film grain settings of the three encoders that add grain, all off at 0.
 const GRAIN_KEYS: [&str; 4] = ["film-grain", "fgs-table", "noise", "photon-noise"];
 
@@ -661,6 +666,29 @@ impl Config {
             bail!(
                 "avet.film_grain cannot be combined with encoder_params.{key}: a video has only one film grain"
             );
+        }
+        // Fixed on SVT-AV1's main in 6e501d7c. SVT-AV1-HDR writes all of them correctly.
+        if matches!(
+            self.encoder,
+            Some(Encoder::SvtAv1 | Encoder::SvtAv1Essential)
+        ) {
+            let offset = |key: &str| {
+                self.encoder_params
+                    .get(key)
+                    .map_or_else(|| "0".into(), toml_value_to_arg)
+            };
+            for [u, v] in CHROMA_OFFSET_KEYS {
+                if offset(u) != offset(v) {
+                    bail!(
+                        "encoder_params.{u} and {v} must be equal: with this encoder, no player can decode the video otherwise"
+                    );
+                }
+            }
+            if offset("luma-y-dc-qindex-offset") != "0" {
+                bail!(
+                    "encoder_params.luma-y-dc-qindex-offset must be 0: with this encoder, players show a broken picture otherwise"
+                );
+            }
         }
         if let Some(tq) = &self.target_quality {
             if self.avet.video == VideoMode::Copy {

@@ -232,6 +232,11 @@ fn color_terminal() -> bool {
     std::env::var("TERM").is_ok_and(|term| term != "dumb") && std::io::stdout().is_terminal()
 }
 
+/// Work folders record the path of their source, which has to stay the same however the folder is given.
+fn absolute(folder: PathBuf) -> PathBuf {
+    std::path::absolute(&folder).unwrap_or(folder)
+}
+
 impl Folders {
     fn parse(args: &[std::ffi::OsString], known: &[&str]) -> Result<Self> {
         let mut folders = Folders::default();
@@ -254,15 +259,19 @@ impl Folders {
     }
 
     fn input(&self) -> PathBuf {
-        self.input
-            .clone()
-            .unwrap_or_else(|| env_path("INPUT_DIR", "./input"))
+        absolute(
+            self.input
+                .clone()
+                .unwrap_or_else(|| env_path("INPUT_DIR", "./input")),
+        )
     }
 
     fn output(&self) -> PathBuf {
-        self.output
-            .clone()
-            .unwrap_or_else(|| env_path("OUTPUT_DIR", "./output"))
+        absolute(
+            self.output
+                .clone()
+                .unwrap_or_else(|| env_path("OUTPUT_DIR", "./output")),
+        )
     }
 }
 

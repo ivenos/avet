@@ -16,6 +16,7 @@ pub struct Layout {
     /// For every coded frame the place where it is shown first.
     shown: Vec<Option<usize>>,
     pub frames: usize,
+    pub size_changes: bool,
 }
 
 fn open(path: &Path) -> Result<IvfReader<BufReader<File>>> {
@@ -33,6 +34,7 @@ impl Layout {
             depth: 8,
             shown: Vec::new(),
             frames: 0,
+            size_changes: false,
         };
         let mut slots: [Option<usize>; NUM_REF_FRAMES] = [None; NUM_REF_FRAMES];
         while let Some(packet) = reader.next_packet()? {
@@ -60,7 +62,7 @@ impl Layout {
                 if out.shown.is_empty() {
                     (out.width, out.height) = (width, height);
                 } else if (out.width, out.height) != (width, height) {
-                    bail!("the picture size changes within {}", path.display());
+                    out.size_changes = true;
                 }
                 for (i, slot) in slots.iter_mut().enumerate() {
                     if header.refresh_frame_flags >> i & 1 == 1 {

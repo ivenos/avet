@@ -450,6 +450,13 @@ fn channels_swresample_places_in_a_downmix_itself_are_left_to_it() {
 }
 
 #[test]
+fn the_pre_skip_is_read_from_the_dump_of_an_opus_header() {
+    let dump = "\n00000000: 4f70 7573 4865 6164 0102 3801 80bb 0000  OpusHead..8.....\n00000010: 0000 00                                  ...\n";
+    assert_eq!(opus_pre_skip(dump), Some(312));
+    assert_eq!(opus_pre_skip("\n00000000: 0142 c01e  .B..\n"), None);
+}
+
+#[test]
 fn only_packets_mostly_inside_the_skipped_samples_are_dropped() {
     let aac = |n: usize| std::iter::repeat_n(Some(1024.0), n);
     assert_eq!(whole_packets_within(1024.0, aac(10)), 1);
@@ -527,7 +534,15 @@ fn the_plan_names_each_track_by_its_source_index_its_layout_and_a_differing_layo
                 encode("libopus", Some("192k"), "stereo"),
             ),
             track(6, Some("5.1(side)"), 6, encode("flac", None, "5.1")),
-            track(7, None, 6, Action::Copy { preroll: 0 }),
+            track(
+                7,
+                None,
+                6,
+                Action::Copy {
+                    preroll: 0,
+                    edit_ms: 0,
+                },
+            ),
             track(8, Some("7.1"), 8, eac3_to("5.1(side)", 6)),
             track(9, Some("5.1(side)"), 6, eac3_to("5.1(side)", 6)),
             track(
@@ -707,7 +722,10 @@ fn eac3_to(layout: &str, channels: u32) -> Action {
 fn a_title_template_names_copied_and_encoded_tracks_alike() {
     let template = crate::title::DEFAULT_AUDIO;
     let eac3 = source_track("eac3", "5.1(side)", Some("English"));
-    let copy = Action::Copy { preroll: 0 };
+    let copy = Action::Copy {
+        preroll: 0,
+        edit_ms: 0,
+    };
     assert_eq!(
         track_title(template, &eac3, &copy),
         "Dolby Digital Plus 5.1"
@@ -773,7 +791,13 @@ fn only_the_tracks_avet_encodes_get_provenance_tags() {
     };
     let plan = AudioPlan {
         tracks: vec![
-            planned(0, Action::Copy { preroll: 0 }),
+            planned(
+                0,
+                Action::Copy {
+                    preroll: 0,
+                    edit_ms: 0,
+                },
+            ),
             planned(1, Action::Pcm { codec: "pcm_s16le" }),
             planned(2, opus_to("5.1")),
         ],
@@ -844,7 +868,14 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
     let plan = AudioPlan {
         tracks: vec![
             planned(0, opus_to("5.1"), "Dolby Digital Plus 5.1 (Opus)"),
-            planned(1, Action::Copy { preroll: 0 }, ""),
+            planned(
+                1,
+                Action::Copy {
+                    preroll: 0,
+                    edit_ms: 0,
+                },
+                "",
+            ),
         ],
         probe: &[],
         stem: "test".into(),

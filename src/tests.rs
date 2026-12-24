@@ -224,6 +224,14 @@ fn the_options_set_the_folders() {
         }
         _ => panic!("the folders did not start avet"),
     }
+    match run(&["--input", "films", "--output", "./av1"]).unwrap() {
+        Invocation::Watch(folders) => {
+            let here = std::env::current_dir().unwrap();
+            assert_eq!(folders.input().as_os_str(), here.join("films").as_os_str());
+            assert_eq!(folders.output().as_os_str(), here.join("av1").as_os_str());
+        }
+        _ => panic!("the folders did not start avet"),
+    }
     match run(&["status", "--output", "/mnt/av1"]).unwrap() {
         Invocation::Status(folders) => {
             assert_eq!(folders.output(), std::path::Path::new("/mnt/av1"));

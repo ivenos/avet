@@ -20,6 +20,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - The color keys are `color-primaries`, `transfer-characteristics`, `matrix-coefficients`, `color-range` and `chroma-sample-position`.
 - avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows, and always at least one. A container's CPU and memory limits count.
 - With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
+- With `svt-av1` and `svt-av1-essential`, `chroma-u-ac-qindex-offset` and `chroma-u-dc-qindex-offset` must equal their `chroma-v` counterparts, and `luma-y-dc-qindex-offset` must be `0`.
 - `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, `film-grain-denoise = 1`, or the color keys except `chroma-sample-position`.
 
 ## `[avet]`
@@ -37,6 +38,8 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
 | `strip` | `[]` | `"title"`, `"tags"`, `"attachments"` | Leave out the source's title, global tags or attachments |
 
+- Only the first video track is encoded.
+- Interlaced video is deinterlaced at its frame rate.
 - `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
 - For anamorphic video, `scale` counts the width a player shows.
 - Larger sources are scaled down with Lanczos.

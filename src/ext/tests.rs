@@ -433,3 +433,43 @@ fn a_failure_is_summed_up_as_the_step_and_the_line_of_the_tool_that_names_the_ca
         assert_eq!(short_reason(reason), shown);
     }
 }
+
+#[test]
+fn a_read_error_that_ffmpeg_and_mkvmerge_take_for_the_end_of_the_file_fails_the_step() {
+    let ffmpeg = |error: &str| {
+        let line = format!("echo '[in#0/matroska,webm @ 0x55] Error during demuxing: {error}' >&2");
+        output_with_timeout(Command::new("sh").args(["-c", &line]), 30, "ffmpeg extract")
+    };
+    let mkvmerge = |error: &str| {
+        let line = format!(
+            "echo 'Warning: an exception occurred (message: end of file error / {error}; type: x)'; exit 1"
+        );
+        mkvmerge_output(Command::new("sh").args(["-c", &line]), 30, "mkvmerge")
+    };
+    for step in [&ffmpeg as &dyn Fn(&str) -> Result<Output>, &mkvmerge] {
+        let share = step("Host is down").unwrap_err();
+        assert!(crate::job::is_transient(&share), "got: {share:#}");
+        let disk = step("Input/output error").unwrap_err();
+        assert!(!crate::job::is_transient(&disk), "got: {disk:#}");
+        assert!(
+            format!("{disk:#}").contains("Input/output error"),
+            "got: {disk:#}"
+        );
+        assert!(step("Invalid data found when processing input").is_ok());
+    }
+}
+
+#[test]
+fn a_tool_that_cannot_open_a_file_on_a_lost_share_is_retried() {
+    let out = output_with_timeout(Command::new("sh").args(["-c", "exit 1"]), 30, "sh").unwrap();
+    let error = |said: &str| tool_error("ffprobe", out.status, said);
+    assert!(crate::job::is_transient(&error(
+        "/input/film.mkv: Host is down"
+    )));
+    assert!(!crate::job::is_transient(&error(
+        "/input/film.mkv: No such file or directory"
+    )));
+    assert!(!crate::job::is_transient(&error(
+        "/input/Host is down.mkv: Invalid data found"
+    )));
+}

@@ -76,23 +76,3 @@ pub fn out_of_memory(what: &str) -> Error {
 
 /// A macro in FFmpeg, out of reach for bindgen: `FFERRTAG('E', 'O', 'F', ' ')`.
 pub const END_OF_FILE: c_int = -i32::from_le_bytes(*b"EOF ");
-
-/// FFmpeg reports the end of a damaged file as an error too, only these mean the read failed.
-pub fn is_io_error(code: c_int) -> bool {
-    [
-        libc::EIO,
-        libc::ETIMEDOUT,
-        libc::EPROTO,
-        libc::EADDRINUSE,
-        libc::EADDRNOTAVAIL,
-        libc::ENETDOWN,
-        libc::ENETUNREACH,
-        libc::ENETRESET,
-        libc::ECONNABORTED,
-        libc::ECONNRESET,
-        libc::ECONNREFUSED,
-        libc::EHOSTUNREACH,
-        libc::ESTALE,
-    ]
-    .contains(&-code)
-}

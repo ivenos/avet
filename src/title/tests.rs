@@ -556,3 +556,29 @@ fn retitle_names_a_copied_track_by_its_own_codec() {
         "{{title}} is the current title"
     );
 }
+
+#[test]
+fn a_track_avet_encoded_to_its_own_format_keeps_the_title_of_another_template_when_retitled() {
+    for (template, title) in [
+        ("{format} ({codec})", "Opus (Opus)"),
+        ("{channels} {format} ({codec})", "2.0 Opus (Opus)"),
+        (
+            "{format} {channels} {flags} ({codec})",
+            "Opus 2.0 Commentary (Opus)",
+        ),
+    ] {
+        let track = Track {
+            kind: Kind::Audio,
+            codec: "opus",
+            profile: None,
+            layout: Some("stereo"),
+            channels: Some(2),
+            title: Some(title),
+            disposition: Disposition {
+                comment: title.contains("Commentary"),
+                ..Default::default()
+            },
+        };
+        assert_eq!(retitle(template, &track), title);
+    }
+}

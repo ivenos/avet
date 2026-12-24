@@ -13,7 +13,7 @@ on:
         required: false
         type: string
   pull_request:
-    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "Cargo.toml", "Cargo.lock"]
+    paths: [".github/workflows/appimage.yml", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "build.rs", "Cargo.toml", "Cargo.lock", "LICENSE"]
 
 env:
   SVT_AV1_VERSION: v4.3.1

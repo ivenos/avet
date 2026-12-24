@@ -345,16 +345,26 @@ fn probe_dispositions(
 /// By default ffmpeg reads 5 MB and 5 s of a file, 7 s of an MPEG-TS, to find each stream's parameters.
 const LATE_TRACKS: &[&str] = &["-analyzeduration", "300M", "-probesize", "1G"];
 
+/// The gigabyte [`LATE_TRACKS`] reads takes minutes on a slow share.
+fn probe_secs(options: &[&str], secs: u64) -> u64 {
+    if options.is_empty() {
+        secs
+    } else {
+        secs + 3600
+    }
+}
+
 /// ffprobe otherwise keeps every packet it reads while it looks for the streams.
 pub const STREAMS_ONLY: &[&str] = &["-fflags", "+nobuffer"];
 
 fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioTrack>> {
-    let parsed: FfprobeOutput = crate::ext::ffprobe_json(
+    let parsed: FfprobeOutput = crate::ext::ffprobe_json_with_timeout(
         &[options, STREAMS_ONLY, &["-v", "error",
           "-show_entries",
           "stream=codec_type,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,name,BPS,BPS-eng:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
           "-of", "json"]].concat(),
         source_file,
+        probe_secs(options, 120),
     )?;
 
     let number = |s: Option<String>| s.and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -524,6 +534,56 @@ fn pcm_codec(track: &AudioTrack) -> &'static str {
         (_, 17..=24) => "pcm_s24le",
         _ => "pcm_s32le",
     }
+}
+
+/// Milliseconds of Opus an MP4 edit list hides. ffmpeg's Matroska muxer adds them to the codec delay, mkvmerge resets that to the pre-skip of the Opus header.
+fn opus_edit_ms(source_file: &Path, track: &AudioTrack) -> Result<i64> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+    }
+    #[derive(Deserialize)]
+    struct Stream {
+        #[serde(default)]
+        extradata: String,
+    }
+
+    if track.codec_name != "opus" || track.initial_padding == 0 {
+        return Ok(0);
+    }
+    let probe: Probe = crate::ext::ffprobe_json(
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            &format!("a:{}", track.audio_index),
+            "-show_data",
+            "-show_entries",
+            "stream=extradata",
+            "-of",
+            "json",
+        ],
+        source_file,
+    )?;
+    let pre_skip = probe
+        .streams
+        .first()
+        .and_then(|s| opus_pre_skip(&s.extradata));
+    Ok(pre_skip.map_or(0, |n| {
+        (i64::from(track.initial_padding.saturating_sub(n)) + 24) / 48
+    }))
+}
+
+fn opus_pre_skip(extradata: &str) -> Option<u32> {
+    let line = extradata
+        .lines()
+        .find_map(|l| l.strip_prefix("00000000: "))?;
+    let group = line.split(' ').nth(5)?;
+    line.starts_with("4f70 7573 4865 6164 ")
+        .then(|| u32::from_str_radix(group, 16).ok())
+        .flatten()
+        .map(|n| u32::from((n as u16).swap_bytes()))
 }
 
 /// Encoder priming or audio before an MP4 edit; a codec delay reaches Matroska by itself.
@@ -772,6 +832,7 @@ pub(crate) fn strip_codec_marker(title: &str, marker: &str) -> String {
 enum Action {
     Copy {
         preroll: usize,
+        edit_ms: i64,
     },
     Pcm {
         codec: &'static str,
@@ -1056,7 +1117,10 @@ pub fn plan(
                 let preroll = preroll_packets(source_file, &track, probe).with_context(|| {
                     format!("probe the priming of audio track {}", track.audio_index)
                 })?;
-                Action::Copy { preroll }
+                let edit_ms = opus_edit_ms(source_file, &track).with_context(|| {
+                    format!("probe the edit list of audio track {}", track.audio_index)
+                })?;
+                Action::Copy { preroll, edit_ms }
             } else if decodable {
                 Action::Pcm {
                     codec: pcm_codec(&track),
@@ -1283,8 +1347,10 @@ impl AudioPlan {
                     .unwrap_or("?");
                 let kind = if t.lossless { "lossless" } else { "lossy" };
                 let action = match &t.action {
-                    Action::Copy { preroll: 0 } => "copy".to_string(),
-                    Action::Copy { preroll } => format!("copy without {preroll} priming packet(s)"),
+                    Action::Copy { preroll: 0, .. } => "copy".to_string(),
+                    Action::Copy { preroll, .. } => {
+                        format!("copy without {preroll} priming packet(s)")
+                    }
                     Action::Pcm { codec } => {
                         format!("{codec}, no Matroska codec ID for {}", t.codec_name)
                     }
@@ -1361,7 +1427,7 @@ pub fn extract(
 
     for (out_idx, t) in tracks.iter().enumerate() {
         match &t.action {
-            Action::Copy { preroll } => {
+            Action::Copy { preroll, .. } => {
                 cmd.args([format!("-c:a:{out_idx}"), "copy".into()]);
                 if *preroll > 0 {
                     cmd.args([
@@ -1736,7 +1802,11 @@ pub fn check_encoders(source_file: &Path, plan: &AudioPlan) -> Result<()> {
         encode_args(&mut cmd, out_idx, t);
     }
     cmd.args(["-f", "null", "-"]);
-    let out = crate::ext::output_with_timeout(&mut cmd, 300, "ffmpeg audio encoder check")?;
+    let out = crate::ext::output_with_timeout(
+        &mut cmd,
+        probe_secs(plan.probe, 300),
+        "ffmpeg audio encoder check",
+    )?;
     if !out.status.success() {
         return Err(crate::ext::tool_error(
             "ffmpeg audio encoder check",
@@ -2233,6 +2303,14 @@ impl Sources {
             .filter_map(|(tid, t)| t.named.as_deref().map(|name| track_name(tid, name)))
             .flatten()
             .collect();
+        for (tid, t) in extracted.iter().enumerate() {
+            if let Action::Copy {
+                edit_ms: ms @ 1.., ..
+            } = t.action
+            {
+                tracks_options.extend(["--sync".into(), format!("{tid}:-{ms}").into()]);
+            }
+        }
         let mut source_options: Vec<OsString> = Vec::new();
         for (n, (index, _)) in subtitles.extract.iter().enumerate() {
             if let Some(name) = subtitles.titles.get(index) {
@@ -2452,7 +2530,7 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
         (None, None) => return Ok(0),
     };
     let probe = |path: &Path, spec: &str, options: &[&str]| -> Result<Probe> {
-        crate::ext::ffprobe_json(
+        crate::ext::ffprobe_json_with_timeout(
             &[
                 options,
                 &[
@@ -2468,6 +2546,7 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
             ]
             .concat(),
             path,
+            probe_secs(options, 120),
         )
         .context("probe the start of the extracted tracks")
     };

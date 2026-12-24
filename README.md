@@ -39,7 +39,7 @@ chmod +x avet-*.AppImage
 
 avet creates the folders `input` and `output` next to it and waits for videos. To use other folders, start it with `--input` and `--output`.
 
-It needs glibc 2.39 or newer and FUSE. Without FUSE, start it with `--appimage-extract-and-run`.
+It needs glibc 2.39 or newer and FUSE. Without FUSE, run `./avet-*.AppImage --appimage-extract` once and use `squashfs-root/AppRun` in place of the AppImage.
 
 ## Usage
 

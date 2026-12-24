@@ -82,7 +82,7 @@ fn fitted(sources: Vec<Picture>, encode: &Picture) -> Vec<FrameGrain> {
         height: HEIGHT,
         depth: 10,
     };
-    let encodes = (0..3).map(|_| Picture(encode.0.clone())).collect();
+    let encodes = sources.iter().map(|_| Picture(encode.0.clone())).collect();
     fit(&measure_pictures(sources, encodes, size), 10, 2, 0)
 }
 
@@ -149,6 +149,41 @@ fn grain_the_source_repeats_comes_back_weaker() {
             let is = added(&grain, 0, luma);
             assert!((6.9..8.4).contains(&is), "luma grain {is} at {luma}");
         }
+    }
+}
+
+#[test]
+fn grain_of_frames_shown_more_than_once_comes_back_at_its_strength() {
+    for shown in [&[2, 1, 1, 1, 2, 1, 1, 1][..], &[3, 2, 3, 2]] {
+        let mut random = Random(9);
+        let sources = shown.iter().flat_map(|&times| {
+            let one = picture(&mut random, [9.0, 5.0], 1);
+            (0..times).map(move |_| Picture(one.0.clone()))
+        });
+        for grain in fitted(sources.collect(), &clean()) {
+            for luma in [90, 120, 140] {
+                let is = added(&grain, 0, luma);
+                assert!((8.0..10.0).contains(&is), "luma grain {is} at {luma}");
+            }
+            let is = added(&grain, 1, 120);
+            assert!((4.3..5.7).contains(&is), "chroma grain {is}");
+        }
+    }
+}
+
+#[test]
+fn frames_between_fast_cuts_are_not_taken_for_repeated_ones() {
+    let mut random = Random(9);
+    let sources = [0u16, 1, 1, 2, 3, 3, 4, 5].map(|shot| {
+        let mut one = picture(&mut random, [9.0, 0.0], 1);
+        for value in &mut one.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT] {
+            *value = (u16::from_le_bytes(*value) + 100 * (shot % 3)).to_le_bytes();
+        }
+        one
+    });
+    let grain = fitted(sources.into(), &clean());
+    for (frame, two) in grain.windows(2).enumerate() {
+        assert_ne!(two[0].seed, two[1].seed, "after frame {frame}");
     }
 }
 
@@ -311,4 +346,23 @@ fn every_frame_carries_its_own_grain() {
     }
     let expected: Vec<Option<u16>> = (0..18).map(|i| (i != 7).then_some(100 + i)).collect();
     assert_eq!(shown, expected);
+}
+
+#[test]
+fn a_chunk_whose_picture_size_changes_is_kept_without_grain() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("00001.ivf");
+    std::fs::write(&path, include_bytes!("tests/resized.ivf")).unwrap();
+    let size = super::restore(&super::Chunk {
+        path: &path,
+        key: "00001",
+        reference: std::path::Path::new("unused.mkv"),
+        first_frame: 0,
+        work_dir: dir.path(),
+        threads: 1,
+        stem: "film",
+    })
+    .unwrap();
+    assert_eq!(size, std::fs::metadata(&path).unwrap().len());
+    assert_eq!(crate::av1::ivf_frame_count(&path).unwrap(), 6);
 }

@@ -3,7 +3,7 @@ name: Dev release
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "Cargo.toml", "Cargo.lock"]
+    paths: [".github/workflows/**", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "build.rs", "Cargo.toml", "Cargo.lock", "LICENSE"]
 
 permissions:
   contents: read

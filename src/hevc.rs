@@ -141,30 +141,17 @@ fn hdr10plus_by_access_unit(mut r: impl Read) -> Result<Vec<Option<Vec<u8>>>> {
     }
 }
 
-#[derive(Deserialize)]
-struct Packet {
-    pts: Option<i64>,
-    #[serde(default)]
-    flags: String,
-}
-
 /// Carries each message on in decode order, as a decoder playing from the start would; FFmpeg's
-/// does so only until the next seek. A picture an edit list discards is no frame in the index.
+/// does so only until the next seek.
 fn in_display_order(
-    packets: &[Packet],
+    (positions, packets): (Vec<usize>, usize),
     units: Vec<Option<Vec<u8>>>,
 ) -> Result<Vec<Option<Arc<[u8]>>>> {
     ensure!(
-        packets.len() == units.len(),
-        "{} video packets but {} pictures in the bitstream",
-        packets.len(),
+        packets == units.len(),
+        "{packets} video packets but {} pictures in the bitstream",
         units.len()
     );
-    let pts = packets
-        .iter()
-        .map(|p| p.pts.context("a video packet has no timestamp"))
-        .collect::<Result<Vec<_>>>()?;
-
     let mut current: Option<Arc<[u8]>> = None;
     let carried: Vec<Option<Arc<[u8]>>> = units
         .into_iter()
@@ -175,43 +162,17 @@ fn in_display_order(
             current.clone()
         })
         .collect();
-
-    let mut order: Vec<usize> = (0..carried.len())
-        .filter(|&i| !packets[i].flags.contains('D'))
-        .collect();
-    order.sort_by_key(|&i| pts[i]);
-    Ok(order.into_iter().map(|i| carried[i].clone()).collect())
+    positions
+        .into_iter()
+        .map(|i| carried.get(i).cloned().context("no such picture"))
+        .collect()
 }
 
-fn video_packets(source: &Path) -> Result<Vec<Packet>> {
-    #[derive(Deserialize)]
-    struct Probe {
-        #[serde(default)]
-        packets: Vec<Packet>,
-    }
-
-    let probe: Probe = crate::ext::ffprobe_json_with_timeout(
-        &[
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "packet=pts,flags",
-            "-of",
-            "json",
-        ],
-        source,
-        crate::ext::whole_file_timeout(source, 3600),
-    )?;
-    Ok(probe.packets)
-}
-
-fn scan(source: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
+fn scan(source: &Path, order: (Vec<usize>, usize)) -> Result<Vec<Option<Arc<[u8]>>>> {
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
         .arg(source)
-        // -copyinkf: a stream cut mid-GOP starts with pictures ffmpeg would drop, but ffprobe counts.
+        // -copyinkf: a stream cut mid-GOP starts with pictures ffmpeg would drop, but the index counts.
         .args([
             "-map",
             "0:v:0",
@@ -231,25 +192,20 @@ fn scan(source: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
     let stdout = child.stdout.take().expect("ffmpeg stdout unavailable");
     let err = crate::ext::drain_text(child.stderr.take());
 
-    let (pts, units) = std::thread::scope(|s| {
-        let pts = s.spawn(|| video_packets(source));
-        let units = hdr10plus_by_access_unit(BufReader::new(stdout));
-        (pts.join(), units)
-    });
+    let units = hdr10plus_by_access_unit(BufReader::new(stdout));
     let err = err.join().unwrap_or_default();
 
     let status = child.wait().context("wait for ffmpeg")?;
     // The reader first: one that gave up closed the pipe, and ffmpeg's SIGPIPE is only the echo.
     let units = units.context("read the HDR10+ messages")?;
-    let pts = pts.map_err(|_| anyhow::anyhow!("packet probe panicked"))??;
-    if !status.success() {
+    if !status.success() || crate::ext::lost_the_input(&err) {
         return Err(crate::ext::tool_error(
             "ffmpeg reading the HEVC stream",
             status,
             &err,
         ));
     }
-    in_display_order(&pts, units)
+    in_display_order(order, units)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -312,7 +268,11 @@ fn load(path: &Path) -> Result<Vec<Option<Arc<[u8]>>>> {
 }
 
 /// HDR10+ per frame from the bitstream, cached at `cache` since it reads the whole file.
-pub fn hdr10plus_frames(source: &Path, cache: &Path) -> Result<Hdr10PlusFrames> {
+pub fn hdr10plus_frames(
+    source: &Path,
+    order: (Vec<usize>, usize),
+    cache: &Path,
+) -> Result<Hdr10PlusFrames> {
     if cache.exists() {
         match load(cache) {
             Ok(frames) => return Ok(Arc::new(frames)),
@@ -320,7 +280,7 @@ pub fn hdr10plus_frames(source: &Path, cache: &Path) -> Result<Hdr10PlusFrames> 
             Err(e) => tracing::warn!("{e:#} - reading HDR10+ from the bitstream again"),
         }
     }
-    let frames = scan(source)?;
+    let frames = scan(source, order)?;
     save(&frames, cache)?;
     Ok(Arc::new(frames))
 }

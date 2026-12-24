@@ -87,6 +87,23 @@ fn frames_with_decode_times_only_are_ordered_by_their_count() {
 }
 
 #[test]
+fn frames_with_the_same_timestamp_are_ordered_by_their_count() {
+    for discontinuous in [false, true] {
+        let mut t = track(&[0, 30, 30, 10, 50]);
+        for (e, n) in t.entries.iter_mut().zip([0, 8, 6, 2, 10]) {
+            e.picture_order = n;
+        }
+        t.discontinuous = discontinuous;
+        t.finish(Traits {
+            counts_pictures: true,
+            ..Traits::default()
+        })
+        .unwrap();
+        assert_eq!(decode_order(&t), [0, 3, 2, 1, 4]);
+    }
+}
+
+#[test]
 fn a_count_that_starts_over_without_a_key_frame_begins_anew() {
     let mut t = track(&[0, 10, 20, 30]);
     for (e, n) in t.entries.iter_mut().zip([0, 200, 0, 2]) {
@@ -169,6 +186,33 @@ fn timestamps_go_on_after_a_jump_back() {
     assert_eq!(pts(&t), [0, 10, 1000, 1010, 1020, 1030, 1040]);
     let original: Vec<_> = t.entries.iter().map(|e| e.original_pts).collect();
     assert_eq!(original, [0, 10, 1000, 1010, 500, 510, 520]);
+}
+
+#[test]
+fn only_a_fall_by_more_than_a_second_is_a_jump_back() {
+    const SECOND: i64 = 90_000;
+    let jumps = |pts: &[i64], uses_dts: bool| {
+        let mut t = track(pts);
+        t.discontinuous = true;
+        t.uses_dts = uses_dts;
+        finished(t).jumps_back
+    };
+    for uses_dts in [false, true] {
+        assert!(jumps(&[0, SECOND, 2 * SECOND, 0, SECOND], uses_dts));
+        assert!(jumps(&[0, 0, 5 * SECOND, 0, SECOND], uses_dts));
+        assert!(!jumps(&[0, 5 * SECOND, 6 * SECOND], uses_dts));
+        // a broken packet at the end
+        assert!(!jumps(&[0, 5 * SECOND, 6 * SECOND, 0], uses_dts));
+        // a cut whose leading frames share a time
+        assert!(!jumps(
+            &[SECOND, SECOND / 2, SECOND / 2, 2 * SECOND],
+            uses_dts
+        ));
+    }
+    let mut field = track(&[2 * SECOND, 0, 2 * SECOND]);
+    field.discontinuous = true;
+    field.entries[1].second_field = true;
+    assert!(!finished(field).jumps_back);
 }
 
 #[test]

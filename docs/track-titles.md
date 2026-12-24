@@ -11,5 +11,6 @@
 - It takes MKV files and folders, and goes through folders with all their subfolders. The videos of every profile land in `output`, so give it only the files or folders of the profile you name.
 - `--apply` changes only the titles, in place, without a remux.
 - For a track that avet encoded, `{format}` and `{channels}` come from the title it has, such as `DD+ 5.1 (Opus)`.
+- `{title}` is the title the track has now. A template with `{title}` next to other placeholders makes it longer with every `--apply`.
 
 [Docker](docker.md#commands) has the same commands for the image. [Configuration](configuration.md#audio) explains the placeholders.

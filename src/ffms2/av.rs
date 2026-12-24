@@ -82,8 +82,10 @@ impl Demuxer {
         Some((pos.max(0) as u64, size.max(0) as u64))
     }
 
-    pub fn read(&mut self, packet: &mut Packet) -> c_int {
-        unsafe { ffi::av_read_frame(self.as_ptr(), packet.as_mut()) }
+    pub fn read(&mut self, packet: &mut Packet) -> Result<bool> {
+        let code = unsafe { ffi::av_read_frame(self.as_ptr(), packet.as_mut()) };
+        let io_error = unsafe { self.context().pb.as_ref() }.map_or(0, |io| io.error);
+        has_packet(code, io_error)
     }
 }
 
@@ -92,6 +94,15 @@ impl Drop for Demuxer {
         let mut ctx = self.as_ptr();
         unsafe { ffi::avformat_close_input(&mut ctx) };
     }
+}
+
+/// libavformat ends the file at a failed read or goes on after it, and only its I/O context tells.
+fn has_packet(code: c_int, io_error: c_int) -> Result<bool> {
+    check(io_error, "read the source")?;
+    if code == -libc::ENOMEM {
+        check(code, "read the source")?;
+    }
+    Ok(code >= 0)
 }
 
 pub struct Decoder(NonNull<ffi::AVCodecContext>);
@@ -282,3 +293,6 @@ impl Drop for Picture {
         unsafe { ffi::av_frame_free(&mut frame) };
     }
 }
+
+#[cfg(test)]
+mod tests;
