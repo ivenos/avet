@@ -1,0 +1,65 @@
+name: Dev release
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/**", ".github/scripts/crate-licenses.sh", "packaging/**", "src/**", "Cargo.toml", "Cargo.lock"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-release
+
+jobs:
+  appimage:
+    if: github.repository == 'ivenos/avet'
+    uses: ./.github/workflows/appimage.yml
+
+  release:
+    needs: appimage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: avet-*.AppImage
+          merge-multiple: true
+
+      - name: Give the AppImages names that stay the same
+        run: |
+          for arch in x86_64 aarch64; do
+            mv "avet-dev-${GITHUB_SHA:0:7}-$arch.AppImage" "avet-dev-$arch.AppImage"
+          done
+
+      - name: Attest the build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: avet-dev-*.AppImage
+
+      - name: Update the dev release
+        run: |
+          # GITHUB_TOKEN can't move a tag to a commit whose workflows differ from main.
+          workflows() { gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows").sha'; }
+          built=$(workflows "$GITHUB_SHA")
+          current=$(workflows main)
+          if [ "$built" != "$current" ]; then
+            echo "::notice::The workflows on main changed during this run, the run for that commit updates the dev release"
+            exit 0
+          fi
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/dev...$GITHUB_SHA" --jq .status)" = behind ]; then
+            echo "::notice::The dev release already has a newer commit"
+            exit 0
+          fi
+          notes="Development version dev-[${GITHUB_SHA:0:7}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Expect bugs and breaking changes."
+          gh release view dev > /dev/null || gh release create dev --prerelease --title dev --notes "$notes" --target "$GITHUB_SHA"
+          gh release edit dev --draft=false --notes "$notes" --target "$GITHUB_SHA"
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dev" -f sha="$GITHUB_SHA" -F force=true --silent
+          gh release upload dev avet-dev-*.AppImage --clobber

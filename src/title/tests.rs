@@ -448,6 +448,60 @@ fn a_codec_in_the_title_that_gives_the_track_s_own_format_and_layout_is_a_releas
 }
 
 #[test]
+fn a_codec_in_the_title_of_an_atmos_track_that_names_its_format_without_atmos_is_a_release_name() {
+    let track = Track {
+        kind: Kind::Audio,
+        codec: "eac3",
+        profile: Some("Dolby Digital Plus + Dolby Atmos"),
+        layout: Some("5.1(side)"),
+        channels: Some(6),
+        title: Some("English DD+ 5.1 (E-AC-3)"),
+        disposition: Disposition::default(),
+    };
+    assert_eq!(
+        retitle(DEFAULT_AUDIO, &track),
+        "Dolby Digital Plus Atmos 5.1"
+    );
+}
+
+#[test]
+fn a_track_avet_encoded_to_its_own_format_keeps_its_title_when_retitled() {
+    let track = |codec, layout, channels, title, comment| Track {
+        kind: Kind::Audio,
+        codec,
+        profile: None,
+        layout: Some(layout),
+        channels: Some(channels),
+        title: Some(title),
+        disposition: Disposition {
+            comment,
+            ..Default::default()
+        },
+    };
+    for (codec, layout, channels, title, comment) in [
+        ("flac", "stereo", 2, "FLAC 2.0 (FLAC)", false),
+        ("opus", "stereo", 2, "Opus 2.0 (Opus)", false),
+        (
+            "eac3",
+            "5.1(side)",
+            6,
+            "Dolby Digital Plus 5.1 (E-AC-3)",
+            false,
+        ),
+        ("ac3", "5.1(side)", 6, "Dolby Digital 5.1 (AC3)", false),
+        ("opus", "5.1", 6, "Opus 5.1 (Opus, Commentary)", true),
+    ] {
+        assert_eq!(
+            retitle(
+                DEFAULT_AUDIO,
+                &track(codec, layout, channels, title, comment)
+            ),
+            title
+        );
+    }
+}
+
+#[test]
 fn retitle_names_a_copied_track_by_its_own_codec() {
     let track = |codec, profile, title| Track {
         kind: Kind::Audio,

@@ -32,7 +32,7 @@
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "description": "Test tools reach no user, so they get no changelog line, and a pull request apart from the program's update of the same dependency.",
+      "description": "Users don't get the test tools, so their updates get no changelog entry. If the program uses the same dependency, its update gets a pull request of its own.",
       "matchFileNames": ["tests/**"],
       "additionalBranchPrefix": "tests-",
       "commitMessagePrefix": "ci:",
@@ -44,13 +44,15 @@
       "matchDepTypes": ["devDependencies", "dependency-groups", "dev-dependencies"],
       "commitMessagePrefix": "ci:",
       "automerge": true,
+      "schedule": ["* * * * 0,6"],
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "description": "Pull requests don't run these actions, so a broken bump shows up only after the merge.",
+      "description": "Pull requests don't run these actions, so a broken update shows up only after the merge.",
       "matchPackageNames": ["actions/attest", "peter-evans/dockerhub-description", "softprops/action-gh-release"],
       "groupName": "release actions",
-      "automerge": false
+      "automerge": false,
+      "prBodyNotes": ["⚠️ **This pull request isn't merged automatically.** These actions only run during a release, so CI can't test this update. Check the release notes before you merge."]
     },
     {
       "matchManagers": ["cargo"],
@@ -59,13 +61,6 @@
     {
       "matchManagers": ["dockerfile", "docker-compose"],
       "separateMinorPatch": true
-    },
-    {
-      "matchManagers": ["dockerfile"],
-      "matchFileNames": ["!tests/**"],
-      "matchPackageNames": ["!alpine"],
-      "matchUpdateTypes": ["minor"],
-      "automerge": false
     },
     {
       "matchPackageNames": ["ivenos/avet"],
@@ -117,8 +112,10 @@
       "postUpgradeTasks": { "commands": [] }
     },
     {
-      "matchDepNames": ["cargo-nextest"],
+      "matchPackageNames": ["cargo-nextest"],
+      "groupName": null,
       "commitMessagePrefix": "ci:",
+      "schedule": ["* * * * 0,6"],
       "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
@@ -285,13 +282,6 @@
       "autoReplaceStringTemplate": "runner: ubuntu-{{{newValue}}}-arm",
       "datasourceTemplate": "github-runners",
       "depNameTemplate": "ubuntu"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^\\.github/workflows/test\\.yml$/"],
-      "matchStrings": ["tool: nextest@(?<currentValue>[0-9.]+)"],
-      "datasourceTemplate": "crate",
-      "depNameTemplate": "cargo-nextest"
     },
     {
       "customType": "regex",

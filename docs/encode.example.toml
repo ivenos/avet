@@ -1,0 +1,172 @@
+#:schema https://raw.githubusercontent.com/ivenos/avet/main/docs/encode.schema.json
+
+# Every setting of an encode.toml.
+# Lines that start with "# " and a key are off and show the default, or an example if there is none.
+# To change a setting, remove the "# " in front of it. Its [section] line has to be active too.
+
+# Video encoder: "svt-av1", "svt-av1-hdr" or "svt-av1-essential".
+encoder = "svt-av1"
+
+
+# --- Encoder ---
+# avet passes every key in this section to the encoder. Its documentation lists all options.
+[encoder_params]
+
+# Speed, from 0 (slowest, smallest files) to 13 (fastest).
+preset = 6
+
+# Quality. A lower number looks better and makes larger files.
+crf = 28
+
+# Replace the color information of the source, as numeric codes.
+# Only for sources with wrong information.
+# color-primaries = 9
+# transfer-characteristics = 16
+# matrix-coefficients = 9
+# color-range = 0
+# chroma-sample-position = 1
+
+
+# --- Video ---
+[avet]
+
+# "encode" converts the video to AV1, "copy" keeps it and processes only audio and subtitles.
+# video = "encode"
+
+# Remove black bars.
+# crop = false
+
+# Scale larger videos down to this height, counted as a 16:9 picture: 1080 stands for 1920x1080.
+# No default: the size stays.
+# scale = 1080
+
+# Bits per color, 8 or 10. 10 reduces banding.
+# No default: as in the source, at most 10.
+# bit_depth = 10
+
+# Give the video back the film grain it loses in the encode. The player adds it, so the file hardly grows.
+# film_grain = false
+
+# Set a keyframe about every 5 seconds, for faster seeking.
+# keyint = false
+
+# Keep Dolby Vision. With false, only the HDR10, HLG or SDR picture is kept.
+# dv = true
+
+# Leave out parts of the source: "title", "tags" or "attachments".
+# strip = []
+
+# Write into the tags of each track how it was encoded.
+# provenance = false
+
+# Keep the work folder after a finished video.
+# keep_temp = false
+
+
+# --- Audio ---
+[audio]
+
+# "copy" keeps the audio as it is, "encode" converts it with the codec below.
+# mode = "copy"
+
+# ffmpeg encoder, such as "libopus", "eac3" or "flac". Required for "encode".
+# codec = "libopus"
+
+# One bitrate for all tracks, such as "192k", or one per channel layout. Required for lossy codecs.
+# Layouts: mono, stereo, "3.0", quad, "5.0", "5.1", "6.1", "7.1", and default for all others.
+# bitrate = { stereo = "192k", "5.1" = "320k", "7.1" = "512k", default = "192k" }
+
+# More options for the ffmpeg encoder.
+# options = {}
+
+# Keep only these languages, as three-letter codes such as ["eng", "jpn"]. Empty keeps all.
+# language_whitelist = []
+
+# Title of every audio track.
+# Placeholders: {format}, {channels}, {codec}, {codec_channels}, {flags}, {title}.
+# No default: the title of the source stays.
+# title = "{format} {channels} ({codec})"
+
+# Other settings for tracks with lossless audio, such as TrueHD or FLAC.
+# Takes mode, codec, bitrate and options. What is missing comes from [audio].
+# [audio.lossless]
+# mode = "encode"
+# codec = "flac"
+# options = { compression_level = 12 }
+
+# Other settings for single formats. These win over [audio.lossless].
+# [audio.codec_rules]
+# opus = { mode = "copy" }
+# eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
+# "Dolby Digital Plus Atmos" = { mode = "copy" }
+
+
+# --- Subtitles ---
+[subtitles]
+
+# "copy" keeps the subtitles, "strip" leaves them out.
+# mode = "copy"
+
+# Keep only these languages, as in [audio]. Empty keeps all.
+# language_whitelist = []
+
+# Title of every subtitle track.
+# Placeholders: {format}, {flags}, {title}.
+# No default: the title of the source stays.
+# title = "{format} ({flags})"
+
+
+# --- Scene detection ---
+# avet cuts the video into chunks at scene changes and encodes several of them at once.
+[scene_detection]
+
+# "standard" finds scenes more accurately, "fast" is quicker.
+# speed = "standard"
+
+# Shortest scene, in frames.
+# min_scene_len = 24
+
+# Longest chunk in seconds. 0 turns the limit off.
+# extra_split_sec = 10
+
+# Longest chunk in frames, 24 or more. Replaces extra_split_sec unless it is 0.
+# extra_split = 0
+
+# Look for scenes in a smaller copy of this height, which is faster.
+# No default: the full size is used.
+# downscale_height = 720
+
+
+# --- Target quality ---
+# Finds the best CRF for every chunk instead of one crf for the whole video. Needs a GPU.
+# To use it, turn on [target_quality] and jod.
+# [target_quality]
+
+# Lowest quality a chunk may have, above 0 and below 10. 10 means no visible difference.
+# No default: required.
+# jod = 9.5
+
+# Lowest and highest CRF to try.
+# min_crf = 1
+# max_crf = 70
+
+# Fewest and most test encodes per chunk.
+# min_probes = 2
+# max_probes = 7
+
+# Stop when a test encode is at most this far above jod.
+# tolerance = 0.05
+
+# Preset for the test encodes. Closer to preset is slower, but hits jod more exactly.
+# probe_preset = 13
+
+# Largest size of a chunk, in percent of the source. Wins over jod.
+# max_encoded_percent = 90
+
+# Limit banding in the finished video. 0 is no banding, around 5 it becomes slightly annoying.
+# No default: no limit.
+# max_cambi = 5
+
+# Limit only the banding the encode adds.
+# No default: no limit.
+# max_cambi_diff = 1

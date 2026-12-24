@@ -641,6 +641,7 @@ impl Orphans {
         let root = tempfile::TempDir::new().unwrap();
         let (input, output) = (root.path().join("input"), root.path().join("output"));
         std::fs::create_dir_all(input.join("movies/Film")).unwrap();
+        std::fs::write(input.join("movies/encode.toml"), b"encoder = \"svt-av1\"\n").unwrap();
         std::fs::create_dir_all(output.join("Film")).unwrap();
         Orphans {
             _root: root,
@@ -682,6 +683,34 @@ fn a_job_folder_stays_while_its_profile_folder_is_gone() {
     let o = Orphans::new();
     let job = o.job(&o.input.join("unmounted/Film.mkv"));
     remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn a_job_folder_stays_while_its_profile_folder_is_an_empty_mount_point() {
+    let o = Orphans::new();
+    std::fs::create_dir_all(o.input.join("share")).unwrap();
+    let job = o.job(&o.input.join("share/Film.mkv"));
+    remove_orphans(&o.input, &o.output);
+    assert!(job.exists());
+}
+
+#[test]
+fn a_job_folder_stays_while_its_source_cannot_be_looked_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let o = Orphans::new();
+    let source = o.input.join("movies/Film/Film.mkv");
+    std::fs::write(&source, b"video").unwrap();
+    let job = o.job(&source);
+    let folder = o.input.join("movies/Film");
+    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    if source.symlink_metadata().is_ok() {
+        return mode(0o755).unwrap(); // running as root, where every folder can be searched
+    }
+    remove_orphans(&o.input, &o.output);
+    mode(0o755).unwrap();
     assert!(job.exists());
 }
 

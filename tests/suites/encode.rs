@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use avet_tests::number;
-use avet_tests::{Job, T, copy};
+use avet_tests::{Job, T, copy, write};
 use rstest::rstest;
 
 use crate::t;
@@ -296,6 +296,210 @@ fn source_film_grain(t: T, #[case] encoder: &str) {
             "{encoder}: the film grain of frames {differ:?} differs from the source's, first {:?} against {:?}",
             output.get(differ[0]),
             source.get(differ[0])
+        ));
+    }
+}
+
+// film_grain gives a noisy video its grain back as synthesis, a black chunk gets none, and all chunks keep one sequence header
+#[rstest]
+#[case::svt_av1("svt-av1")]
+#[case::svt_av1_hdr("svt-av1-hdr")]
+#[case::svt_av1_essential("svt-av1-essential")]
+fn restored_film_grain(t: T, #[case] encoder: &str) {
+    let job = setup(
+        &t,
+        &format!(
+            "encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nfilm_grain = true\nprovenance = true\n[scene_detection]\nextra_split = 24\n"
+        ),
+    );
+    let noisy = t.dir.join("noisy.mkv");
+    t.ff()
+        .args("-f lavfi -i color=gray:size=320x180:rate=24,noise=alls=12:allf=t+u:enable='lt(n,24)',drawbox=c=black:t=fill:enable='gte(n,24)'")
+        .args("-frames:v 48 -c:v ffv1 -pix_fmt yuv420p10le")
+        .arg(&noisy)
+        .output();
+    copy(&noisy, &job.source("test.mkv"));
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_not_contains("gets no film grain");
+    t.assert_video_frames(&job.result(), 48);
+
+    let deviation = |file: &Path, options: &str| {
+        let listing = t
+            .ffmpeg()
+            .args("-hide_banner -nostdin")
+            .args(options)
+            .arg("-i")
+            .arg(file)
+            .args("-map 0:v:0 -vf format=yuv420p10le,split[a][b];[b]avgblur=40[c];[a][c]blend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=- -f null -")
+            .both();
+        let frames: Vec<f64> = listing
+            .lines()
+            .filter_map(|line| line.split_once("signalstats.YAVG="))
+            .map(|(_, value)| number(value))
+            .collect();
+        let mean = |part: &[f64]| part.iter().sum::<f64>() / part.len().max(1) as f64;
+        let (noisy, black) = frames.split_at(frames.len().min(24));
+        (mean(noisy), mean(black))
+    };
+    let source = deviation(&noisy, "");
+    let output = deviation(&job.result(), "");
+    let encoded = deviation(&job.result(), "-export_side_data film_grain");
+    if !(0.8..1.2).contains(&(output.0 / source.0)) || encoded.0 > 0.7 * source.0 {
+        t.fail(format!(
+            "{encoder}: the noise is {:.2} in the source, {:.2} in the output and {:.2} without its film grain",
+            source.0, output.0, encoded.0
+        ));
+    }
+    if output.1 != encoded.1 {
+        t.fail(format!("{encoder}: the black frames got film grain"));
+    }
+
+    let trace = t
+        .ffmpeg()
+        .args("-hide_banner -nostdin -i")
+        .arg(job.result())
+        .args("-map 0:v:0 -c copy -bsf:v trace_headers -f null -")
+        .both();
+    let mut present: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.contains("film_grain_params_present"))
+        .filter_map(|line| line.rsplit(' ').next())
+        .collect();
+    present.dedup();
+    if present != ["1"] {
+        t.fail(format!(
+            "{encoder}: film_grain_params_present is {present:?} across the chunks"
+        ));
+    }
+}
+
+fn psnr(t: &T, first: (&str, &Path), second: (&str, &Path), filter: &str) -> f64 {
+    let log = t
+        .ffmpeg()
+        .args("-hide_banner -nostdin")
+        .args(first.0)
+        .arg("-i")
+        .arg(first.1)
+        .args(second.0)
+        .arg("-i")
+        .arg(second.1)
+        .arg("-filter_complex")
+        .arg(format!("[1:v:0]{filter}[b];[0:v:0][b]psnr"))
+        .args("-f null -")
+        .both();
+    log.rsplit_once("average:")
+        .map_or(0.0, |(_, average)| number(average))
+}
+
+fn av1_source(
+    t: &T,
+    job: &Job,
+    lavfi: &str,
+    frames: u32,
+    encoder_args: &str,
+    table: &str,
+) -> PathBuf {
+    let tbl = t.dir.join("grain.tbl");
+    let ivf = t.dir.join("grain.ivf");
+    write(&tbl, table);
+    t.tool("sh")
+        .arg("-c")
+        .arg(format!(
+            "ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i {lavfi} -frames:v {frames} -pix_fmt yuv420p -f yuv4mpegpipe - | SvtAv1EncApp --input - --preset 8 --crf 10 {encoder_args} --fgs-table {} -b {}",
+            tbl.display(),
+            ivf.display()
+        ))
+        .output();
+    let source = t.dir.join("source.mkv");
+    t.ff()
+        .arg("-i")
+        .arg(&ivf)
+        .args("-c copy")
+        .arg(&source)
+        .output();
+    copy(&source, &job.source("test.mkv"));
+    source
+}
+
+// scale makes an AV1 source with film grain smaller: its grain is scaled as part of the picture, and the profile's film grain applies
+#[rstest]
+fn scaled_source_film_grain(t: T) {
+    let job = setup_with(
+        &t,
+        "av1_grain.mkv",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 10\nfilm-grain = 8\n[avet]\nscale = 90\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains("film grain: the source's own is scaled as part of the picture");
+    t.assert_log_not_contains("carried over");
+    t.assert_log_contains("film-grain=8");
+    let source = t.fixture("av1_grain.mkv");
+    let without = "-export_side_data film_grain";
+    let scaled = "scale=160:90:flags=lanczos";
+    let to_grain = psnr(&t, (without, &job.result()), ("", &source), scaled);
+    let to_clean = psnr(&t, (without, &job.result()), (without, &source), scaled);
+    if to_grain <= to_clean {
+        t.fail(format!(
+            "scaled film grain: the picture is {to_grain:.2} dB from the source with its grain and {to_clean:.2} dB from it without"
+        ));
+    }
+}
+
+// an AV1 source whose stream allows film grain but whose frames have none gets the profile's film grain
+#[rstest]
+fn source_film_grain_allowed_but_unused(t: T) {
+    let job = setup(
+        &t,
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 30\nfilm-grain = 8\n",
+    );
+    let source = av1_source(
+        &t,
+        &job,
+        "testsrc2=size=320x180:rate=24,noise=alls=20:allf=t",
+        48,
+        "",
+        "filmgrn1\nE 0 999999999999 0 0 0\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains("film grain: none in the sampled frames of the source");
+    t.assert_log_contains("film-grain=8");
+    let source = film_grain(&t, &source);
+    let output = film_grain(&t, &job.result());
+    let with_grain = |frames: &[String]| frames.iter().filter(|f| *f != "video").count();
+    if source.len() != 48 || with_grain(&source) != 0 || with_grain(&output) == 0 {
+        t.fail(format!(
+            "unused film grain: {} of {} source frames and {} of {} output frames have grain",
+            with_grain(&source),
+            source.len(),
+            with_grain(&output),
+            output.len()
+        ));
+    }
+}
+
+// AV1 film grain only past the 5 s every sample reads from the one key frame: it is decoded into the picture, not lost
+#[rstest]
+fn source_film_grain_the_samples_miss(t: T) {
+    let job = setup(
+        &t,
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 10\n",
+    );
+    let source = av1_source(
+        &t,
+        &job,
+        "testsrc2=size=320x180:rate=24",
+        240,
+        "--keyint 300",
+        "filmgrn1\nE 60000000 999999999999 1 1000 1\n\tp 0 6 0 8 0 1 128 192 256 128 192 256\n\tsY 2 0 255 255 255\n\tsCb 0\n\tsCr 0\n\tcY\n\tcCb 0\n\tcCr 0\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_log_contains("film grain: none in the sampled frames of the source");
+    let without = "-export_side_data film_grain";
+    let to_grain = psnr(&t, ("", &job.result()), ("", &source), "null");
+    let to_clean = psnr(&t, ("", &job.result()), (without, &source), "null");
+    if to_grain <= to_clean {
+        t.fail(format!(
+            "late film grain: the output is {to_grain:.2} dB from the source with its grain and {to_clean:.2} dB from it without"
         ));
     }
 }

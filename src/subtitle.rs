@@ -55,6 +55,7 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
     struct Tags {
         language: Option<String>,
         title: Option<String>,
+        name: Option<String>,
     }
     #[derive(Deserialize, Default)]
     struct Disposition {
@@ -75,7 +76,7 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
                 "-select_streams",
                 "s",
                 "-show_entries",
-                "stream=id,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired,comment:format=format_name",
+                "stream=id,codec_name:stream_tags=language,title,name:stream_disposition=forced,hearing_impaired,comment:format=format_name",
                 "-of",
                 "json",
             ],
@@ -110,6 +111,7 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
     for (index, stream) in probe.streams.into_iter().enumerate() {
         languages.push(stream.tags.language.clone().unwrap_or_else(|| "und".into()));
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
+        let title = stream.tags.title.as_deref().or(stream.tags.name.as_deref());
         if let Some(template) = &config.title {
             let written = match &route(&codec) {
                 Route::ExtractWithFfmpeg(Some(convert)) => convert,
@@ -121,17 +123,18 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
                 comment: stream.disposition.comment != 0,
                 visual_impaired: false,
             };
-            let source = stream.tags.title.as_deref();
-            let flags = crate::title::flags(crate::title::Kind::Subtitles, disposition, source);
+            let flags = crate::title::flags(crate::title::Kind::Subtitles, disposition, title);
             let name = crate::title::expand(
                 template,
                 &[
                     ("format", &crate::title::subtitle_format(written)),
                     ("flags", &flags),
-                    ("title", source.map(str::trim).unwrap_or_default()),
+                    ("title", title.map(str::trim).unwrap_or_default()),
                 ],
             );
             plan.titles.insert(index, name);
+        } else if let Some(title) = title {
+            plan.titles.insert(index, title.to_owned());
         }
         match route(&codec) {
             Route::ExtractWithFfmpeg(convert) => {

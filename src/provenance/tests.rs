@@ -75,6 +75,7 @@ fn the_settings_name_what_avet_decided_after_the_encoder_args() {
         input_depth: 10,
         crop: None,
         scale: None,
+        film_grain: false,
         deinterlace: None,
         crfs: Some(&crfs),
     };
@@ -87,13 +88,14 @@ fn the_settings_name_what_avet_decided_after_the_encoder_args() {
         input_depth: 8,
         crop: Some((1920, 800, 0, 140)),
         scale: Some((1280, 534)),
+        film_grain: true,
         deinterlace: Some("tff"),
         crfs: None,
         ..settings
     };
     assert_eq!(
         video_settings(&fixed),
-        "crf=30 / preset=3 / keyint=120 / tune=0 / input-depth=8 / crop=1920x800+0+140 / scale=1280x534 / deinterlace=tff"
+        "crf=30 / preset=3 / keyint=120 / tune=0 / input-depth=8 / crop=1920x800+0+140 / scale=1280x534 / film-grain=measured / deinterlace=tff"
     );
 }
 

@@ -328,25 +328,30 @@ impl Reference {
                 scene.padded_index()
             );
         }
-        Self::write_file(ctx, scene).map(Some)
-    }
-
-    fn write_file(ctx: &ProbeContext, scene: &SceneEntry) -> Result<Self> {
-        crate::status::phase("preparing", "reference".into());
-        let reference = Reference(ctx.temp_dir.join(format!(
-            "{}{}.mkv",
-            Self::PREFIX,
-            scene.padded_index()
-        )));
-        encode::write_reference(
+        Self::write_file(
             ctx.source,
             ctx.index,
-            scene,
-            &reference.0,
+            ctx.temp_dir,
             ctx.config,
             ctx.opts,
+            scene,
         )
-        .with_context(|| format!("write the reference of chunk {:05}", scene.index + 1))?;
+        .map(Some)
+    }
+
+    pub fn write_file(
+        source: &Path,
+        index: &Path,
+        temp_dir: &Path,
+        config: &Config,
+        opts: &EncodeOptions,
+        scene: &SceneEntry,
+    ) -> Result<Self> {
+        crate::status::phase("preparing", "reference".into());
+        let reference =
+            Reference(temp_dir.join(format!("{}{}.mkv", Self::PREFIX, scene.padded_index())));
+        encode::write_reference(source, index, scene, &reference.0, config, opts)
+            .with_context(|| format!("write the reference of chunk {:05}", scene.index + 1))?;
         Ok(reference)
     }
 
@@ -575,7 +580,7 @@ pub fn measurable(opts: &EncodeOptions) -> bool {
 }
 
 fn uses_reference(opts: &EncodeOptions) -> bool {
-    opts.scale.is_some() || opts.misread_by_ffvship
+    opts.scale.is_some() || opts.misread_by_ffvship || opts.apply_film_grain
 }
 
 fn seek_misreads(ctx: &ProbeContext, scene: &SceneEntry) -> Result<bool> {
@@ -962,7 +967,7 @@ struct MeasureOpts<'a> {
 }
 
 /// Removes its paths on drop so the json never lingers after a measurement.
-struct Cleanup(Vec<PathBuf>);
+pub struct Cleanup(pub Vec<PathBuf>);
 impl Drop for Cleanup {
     fn drop(&mut self) {
         for p in &self.0 {
@@ -1208,6 +1213,7 @@ fn measure_cambi(
             &index,
             OpenOpts {
                 target_bit_depth: opts.target_bit_depth,
+                apply_film_grain: opts.apply_film_grain,
             },
         )
         .context("open the source")?;

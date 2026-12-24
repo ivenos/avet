@@ -480,12 +480,17 @@ pub fn remove_orphans(input_dir: &Path, output_dir: &Path) {
             .strip_prefix(input_dir)
             .ok()
             .and_then(|rel| rel.components().next());
-        if !profile.is_some_and(|p| input_dir.join(p).is_dir()) {
+        // A share's mount point reads as an empty folder while the share isn't mounted.
+        if !profile.is_some_and(|p| input_dir.join(p).join("encode.toml").is_file()) {
             continue;
         }
         let stem = source.file_stem().unwrap_or_default().to_string_lossy();
         let output = dir.with_file_name(format!("{stem}.mkv"));
-        if source.symlink_metadata().is_ok() || output.symlink_metadata().is_ok() {
+        let gone = |path: &Path| {
+            path.symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if !gone(&source) || !gone(&output) {
             continue;
         }
         match std::fs::remove_dir_all(&dir) {

@@ -193,13 +193,15 @@ fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     [&((body.len() + 8) as u32).to_be_bytes()[..], kind, body].concat()
 }
 
-fn trak(handler: &[u8; 4], chunk: u32) -> Vec<u8> {
+fn trak(handler: &[u8; 4], chunks: &[u32]) -> Vec<u8> {
     let hdlr = bx(b"hdlr", &[&[0; 8][..], handler, &[0; 12]].concat());
+    let offsets: Vec<u8> = chunks.iter().flat_map(|c| c.to_be_bytes()).collect();
     let stco = bx(
         b"stco",
         &[
-            &[0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0][..],
-            &chunk.to_be_bytes(),
+            &[0, 0, 0, 0][..],
+            &(chunks.len() as u32).to_be_bytes(),
+            &offsets,
         ]
         .concat(),
     );
@@ -209,13 +211,17 @@ fn trak(handler: &[u8; 4], chunk: u32) -> Vec<u8> {
 
 fn faststart() -> (Vec<u8>, usize) {
     let ftyp = bx(b"ftyp", &[7; 16]);
-    let moov_len = bx(b"moov", &[trak(b"soun", 0), trak(b"vide", 0)].concat()).len();
+    let moov_len = bx(
+        b"moov",
+        &[trak(b"soun", &[0]), trak(b"vide", &[0])].concat(),
+    )
+    .len();
     let video = ftyp.len() + moov_len + 8 + 50_000;
     let moov = bx(
         b"moov",
         &[
-            trak(b"soun", video as u32 + 9_000),
-            trak(b"vide", video as u32),
+            trak(b"soun", &[video as u32 + 9_000]),
+            trak(b"vide", &[video as u32]),
         ]
         .concat(),
     );
@@ -234,7 +240,7 @@ fn a_zeroed_box_header_or_last_video_chunk_marks_a_cut_mp4() {
     let moov_last = [
         bx(b"ftyp", &[7; 16]),
         bx(b"mdat", &[7; 150_000]),
-        bx(b"moov", &trak(b"vide", 40)),
+        bx(b"moov", &trak(b"vide", &[40])),
     ]
     .concat();
     assert!(!zeros_in(&moov_last));
@@ -316,4 +322,77 @@ fn a_transport_stream_never_ends_in_zeros_and_an_unknown_format_is_taken() {
     let m2ts = [&[0, 0, 0, 0][..], &packet].concat().repeat(1_000);
     assert!(zeros_in(&zeroed_from(m2ts, 100_000)));
     assert!(!zeros_in(&zeroed_from(vec![7; 200_000], 100_000)));
+}
+
+fn sparse(bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::FileExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("video");
+    let f = File::create(&path).unwrap();
+    f.set_len(bytes.len() as u64).unwrap();
+    for (i, page) in bytes.chunks(4096).enumerate() {
+        if page.iter().any(|&b| b != 0) {
+            f.write_all_at(page, i as u64 * 4096).unwrap();
+        }
+    }
+    (dir, path)
+}
+
+fn gaps_in(bytes: &[u8]) -> bool {
+    let (_dir, path) = sparse(bytes);
+    assert_eq!(unfinished(&path).unwrap(), Some(Unfinished::Gaps));
+    zeros_in_data(&path).unwrap()
+}
+
+fn zeroed(mut bytes: Vec<u8>, range: std::ops::Range<usize>) -> Vec<u8> {
+    bytes[range].fill(0);
+    bytes
+}
+
+#[test]
+fn gaps_of_a_sparse_matroska_copy_count_like_zeros() {
+    let silence = element(
+        &[0xA3],
+        &[[0x81, 0, 0, 0x80].as_slice(), &[0; 100_000]].concat(),
+    );
+    let quiet = element(&[0x1F, 0x43, 0xB6, 0x75], &silence);
+    let whole = mkv(&[clusters(2), quiet, clusters(2)].concat(), 0);
+    assert!(!gaps_in(&whole));
+    assert!(gaps_in(&zeroed(whole, 16_384..49_152)));
+}
+
+#[test]
+fn a_sparse_copy_that_stops_before_its_segment_size_is_cut_short() {
+    let silence = element(
+        &[0xA3],
+        &[[0x81, 0, 0, 0x80].as_slice(), &[0; 100_000]].concat(),
+    );
+    let quiet = element(&[0x1F, 0x43, 0xB6, 0x75], &silence);
+    let whole = mkv(&[clusters(2), quiet, clusters(2)].concat(), 0);
+    let (_dir, cut) = sparse(&whole[..whole.len() - 50_000]);
+    assert_eq!(unfinished(&cut).unwrap(), CUT);
+}
+
+#[test]
+fn a_gap_where_an_mp4_video_chunk_starts_marks_a_cut_copy() {
+    let ftyp = bx(b"ftyp", &[7; 16]);
+    let mdat = bx(b"mdat", &[5; 120_000]);
+    let start = (ftyp.len() + 8) as u32;
+    let moov = bx(
+        b"moov",
+        &trak(b"vide", &[start, start + 40_000, start + 80_000]),
+    );
+    let whole = [ftyp, mdat, moov].concat();
+    assert!(!zeros_in(&whole));
+    assert!(gaps_in(&zeroed(whole, 36_864..45_056)));
+}
+
+#[test]
+fn a_gap_in_avi_junk_is_padding() {
+    let extended = [
+        avi(&chunk(b"JUNK", &[0; 100_000])),
+        chunk(b"RIFF", &[b"AVIX".as_slice(), &movi()].concat()),
+    ]
+    .concat();
+    assert!(!gaps_in(&extended));
 }

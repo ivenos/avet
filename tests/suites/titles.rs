@@ -125,6 +125,44 @@ title = "{flags}"
     t.assert_stream_value(&out, "a:0", "stream_tags=ENCODER", "-");
 }
 
+// the name of an MP4 track is its title, kept as it is or read by the templates
+#[rstest]
+#[case::copy("", "English Stereo", "English [CC]")]
+#[case::encode(
+    "[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"96k\"\n[subtitles]\ntitle = \"{format} ({flags})\"\n",
+    "English Stereo (Opus)",
+    "SRT (SDH)"
+)]
+fn mp4_track_names(t: T, #[case] profile: &str, #[case] audio: &str, #[case] subtitles: &str) {
+    let (i, o) = t.folders();
+    let out = o.join("test.mkv");
+    let cues = t.dir.join("cues.vtt");
+    write(&cues, "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nHello\n");
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -i")
+        .arg(t.fixture("pattern.mkv"))
+        .arg("-i")
+        .arg(&cues)
+        .args("-t 2 -map 0:v -map 0:a:0 -map 1:s -c:v copy -c:a aac -c:s mov_text")
+        .args("-metadata:s:a:0")
+        .arg("title=English Stereo")
+        .args("-metadata:s:s:0")
+        .arg("title=English [CC]")
+        .arg(i.join("p/test.mp4"))
+        .ok()
+    {
+        t.fail("could not build the MP4");
+    }
+    write(
+        &i.join("p/encode.toml"),
+        format!("[avet]\nvideo = \"copy\"\n{profile}"),
+    );
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_stream_value(&out, "a:0", "stream_tags=title", audio);
+    t.assert_stream_value(&out, "s:0", "stream_tags=title", subtitles);
+}
+
 // bitmap subtitles are named by the format written
 #[rstest]
 fn bitmap(t: T) {

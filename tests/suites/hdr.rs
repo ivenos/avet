@@ -93,7 +93,7 @@ fn dv81_hdr10plus(t: T, #[case] encoder: &str) {
     write(
         &i.join("p/encode.toml"),
         format!(
-            "encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv   = true\ncrop = true\n[scene_detection]\nextra_split = 24\n"
+            "encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ncrop = true\n[scene_detection]\nextra_split = 24\n"
         ),
     );
     t.avet(&i, &o).must_run(&out, 120);
@@ -124,7 +124,7 @@ fn dv81_hdr10plus(t: T, #[case] encoder: &str) {
     }
 }
 
-// Same source without dv, scaled: HDR10+ stays, the RPU does not
+// Same source with dv = false, scaled: HDR10+ stays, the RPU does not
 #[rstest]
 fn hdr10plus_only(t: T) {
     let (i, o) = t.folders();
@@ -132,7 +132,7 @@ fn hdr10plus_only(t: T) {
     copy(&t.fixture("dv81_hdr10plus.mkv"), &i.join("p/test.mkv"));
     write(
         &i.join("p/encode.toml"),
-        "encoder = \"svt-av1-hdr\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\nscale = 180\n",
+        "encoder = \"svt-av1-hdr\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv    = false\nscale = 180\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_log_contains("RPU dropped");
@@ -142,7 +142,7 @@ fn hdr10plus_only(t: T) {
     t.assert_hdr10plus_matches(&out, &t.fixture("dv81_hdr10plus.mkv"));
 }
 
-// Dolby Vision 5, by its record or by its RPU alone: refused, with dv too
+// Dolby Vision 5, by its record or by its RPU alone: refused, with dv = false too
 #[rstest]
 fn dv5(
     t: T,
@@ -174,7 +174,7 @@ fn dv84(t: T) {
     copy(&t.fixture("dv84.mkv"), &i.join("p/test.mkv"));
     write(
         &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv  = true\n",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_log_not_contains("HDR metadata incomplete");
@@ -191,7 +191,7 @@ fn dv7(t: T) {
     copy(&t.fixture("dv7_fel.mkv"), &i.join("p/test.mkv"));
     write(
         &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv  = true\n",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_log_contains("HDR: Dolby Vision profile 7 (carried as AV1 profile 10)");
@@ -201,7 +201,7 @@ fn dv7(t: T) {
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
 }
 
-// Dolby Vision 7 without dv: the HDR10 base layer alone
+// Dolby Vision 7 with dv = false: the HDR10 base layer alone
 #[rstest]
 fn dv7_without_dv(t: T) {
     let (i, o) = t.folders();
@@ -209,11 +209,28 @@ fn dv7_without_dv(t: T) {
     copy(&t.fixture("dv7_fel.mkv"), &i.join("p/test.mkv"));
     write(
         &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv  = false\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_log_contains("RPU dropped");
     t.assert_color_transfer(&out, "smpte2084");
+    t.assert_dovi_record(&out, "");
+    t.assert_frames_with_side_data(&out, "Dolby Vision", 0);
+}
+
+// Dolby Vision at 8 bits: the base layer alone, as AV1 has it in 10 bits only
+#[rstest]
+fn dv_at_8_bits(t: T) {
+    let (i, o) = t.folders();
+    let out = o.join("test.mkv");
+    copy(&t.fixture("dv81_hdr10plus.mkv"), &i.join("p/test.mkv"));
+    write(
+        &i.join("p/encode.toml"),
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\nbit_depth = 8\n",
+    );
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_log_contains("RPU dropped");
+    t.assert_video_pix_fmt(&out, "yuv420p");
     t.assert_dovi_record(&out, "");
     t.assert_frames_with_side_data(&out, "Dolby Vision", 0);
 }
@@ -229,7 +246,7 @@ fn dv_container(t: T, #[case] ext: &str) {
     copy(&source, &i.join(format!("p/test.{ext}")));
     write(
         &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n[avet]\ndv  = true\n",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
     t.assert_video_frames(&out, 48);
@@ -247,10 +264,9 @@ fn video_copy(t: T) {
     copy(&t.fixture("dv81_hdr10plus.mkv"), &i.join("p/test.mkv"));
     write(
         &i.join("p/encode.toml"),
-        "[avet]\nvideo = \"copy\"\ndv    = true\n",
+        "[avet]\nvideo = \"copy\"\ndv    = false\n",
     );
     t.avet(&i, &o).must_run(&out, 120);
-    t.assert_log_contains("ignoring dv");
     t.assert_video_codec(&out, "hevc");
     t.assert_dovi_record(&out, "8,1");
     t.assert_dovi_matches(&out, &t.fixture("dv81_hdr10plus.mkv"));
@@ -308,7 +324,7 @@ fn sparse_hdr10plus_cut(t: T) {
     t.assert_hdr10plus_matches(&out, &cut);
 }
 
-// No RPU on the very first picture: the output still carries a Dolby Vision record
+// No RPU on the very first picture: the output still carries a Dolby Vision record, and frame 0 the RPU of frame 1
 #[rstest]
 fn dv_late_rpu(t: T) {
     let (i, o) = t.folders();
@@ -323,6 +339,31 @@ fn dv_late_rpu(t: T) {
     t.assert_video_frames(&out, 49);
     t.assert_dovi_record(&out, "10,1");
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 49);
+    let rest = t.dir.join("rest.hevc");
+    let first = t.dir.join("first.hevc");
+    let expected = t.dir.join("expected.hevc");
+    let reference = t.dir.join("expected.mkv");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("dv81_late_rpu.mkv"))
+        .args("-map 0:v:0 -c copy -bsf:v")
+        .arg(r"noise=drop=eq(n\,0)")
+        .arg(&rest)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(&rest)
+        .args("-frames:v 1 -c copy")
+        .arg(&first)
+        .output();
+    concat(&[&first, &rest], &expected);
+    t.mkvmerge()
+        .args("-q -o")
+        .arg(&reference)
+        .args("--default-duration 0:24fps")
+        .arg(&expected)
+        .output();
+    t.assert_dovi_matches(&out, &reference);
 }
 
 // a damaged HDR10+ cache is read from the bitstream again, not swapped for the decoder's values
@@ -385,7 +426,7 @@ fn dv_rpu_stops(t: T) {
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
 }
 
-// HDR10 and HDR10+ in an M2TS cut mid-GOP with a stream copy, the first IRAP past the 48 packets detection reads
+// HDR10 and HDR10+ in an M2TS cut mid-GOP with a stream copy, whose first 48 packets decode nothing
 #[rstest]
 fn hdr10plus_cut(t: T) {
     let (i, o) = t.folders();
@@ -425,6 +466,55 @@ fn hdr10plus_cut(t: T) {
         t.packet_count(&out).parse().unwrap_or(usize::MAX),
     );
     t.assert_hdr10plus_matches(&out, &cut);
+}
+
+// HDR10+ from the fourth second on, past the first 48 packets: detected and carried
+#[rstest]
+fn hdr10plus_late(t: T) {
+    let (i, o) = t.folders();
+    let out = o.join("test.mkv");
+    let lead = t.dir.join("lead.hevc");
+    let plus = t.dir.join("plus.hevc");
+    let all = t.dir.join("all.hevc");
+    let source = t.dir.join("late.mkv");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=640x360:rate=24 -frames:v 72")
+        .args("-vf format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc")
+        .args("-c:v libx265 -preset ultrafast -x265-params")
+        .arg("log-level=error:bframes=4:keyint=24:scenecut=0:hdr10=1:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)")
+        .arg(&lead)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("hdr10plus_sparse.mkv"))
+        .args("-map 0:v:0 -c copy")
+        .arg(&plus)
+        .output();
+    concat(&[&lead, &plus], &all);
+    t.mkvmerge()
+        .args("-q -o")
+        .arg(&source)
+        .args("--default-duration 0:24fps")
+        .arg(&all)
+        .output();
+    copy(&source, &i.join("p/test.mkv"));
+    let early = t
+        .ffprobe()
+        .args("-v error -select_streams v:0 -read_intervals %+#48 -show_frames -show_entries frame_side_data=side_data_type -of csv=p=0")
+        .arg(&source)
+        .stdout();
+    if early.contains("SMPTE2094-40") {
+        t.fail("HDR10+ late: the first 48 packets carry HDR10+");
+    }
+    write(
+        &i.join("p/encode.toml"),
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
+    );
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_log_contains("HDR: HDR10+");
+    t.assert_video_frames(&out, 168);
+    t.assert_frames_with_side_data(&out, "SMPTE2094-40", 96);
+    t.assert_hdr10plus_matches(&out, &source);
 }
 
 // HDR10 whose Matroska Colour element holds only the matrix: the primaries come from the VUI
@@ -517,7 +607,7 @@ fn refused_for(t: &T, message: &str) {
     t.assert_file_exists(&o.join(".avet_test/.failed"));
 }
 
-// a matrix outside BT.601, BT.709 and BT.2020 fails, as ADR-0001 leaves it out; gbr on 4:2:0 is one SVT-AV1 refuses
+// a matrix outside BT.601, BT.709 and BT.2020 fails, as the supported sources leave it out; gbr on 4:2:0 is one SVT-AV1 refuses
 #[rstest]
 #[case::gbr("0", "gbr")]
 #[case::ycgco("8", "ycgco")]

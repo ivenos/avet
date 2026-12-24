@@ -69,6 +69,10 @@ fn fingerprint_changes_with_profile() {
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 
     let mut o = opts();
+    o.apply_film_grain = true;
+    assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+
+    let mut o = opts();
     o.crop = Some(Crop {
         w: 1920,
         h: 800,
@@ -83,6 +87,10 @@ fn fingerprint_changes_with_profile() {
 
     let mut o = opts();
     o.deinterlace = Some(crate::interlace::FieldOrder::Tff);
+    assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
+
+    let mut o = opts();
+    o.restore_film_grain = true;
     assert_ne!(base, profile_fingerprint(enc, &args, &o, &sc, None));
 }
 
@@ -140,6 +148,7 @@ fn a_restart_sweeps_what_a_killed_measurement_left_behind() {
         "cvvdp_00001_30.json",
         "cambi_00001_30.json",
         "reference_00001.mkv",
+        "grain_00001.ivf",
     ];
     for name in leftovers {
         std::fs::write(dir.path().join(name), "x").unwrap();

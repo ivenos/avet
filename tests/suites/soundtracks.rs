@@ -118,6 +118,33 @@ fn m2ts(t: T) {
     }
 }
 
+// M2TS: a track that starts after the 5 MB and 7 s ffprobe reads by default is kept in place
+#[rstest]
+fn m2ts_late_track(t: T) {
+    let source = t.dir.join("late.m2ts");
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-itsoffset 8 -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-map 0:v -map 0:a:0 -map 1:a:0 -t 10 -c:v copy -c:a:0 ac3 -c:a:1 eac3")
+        .args("-mpegts_m2ts_mode 1")
+        .arg(&source)
+        .ok()
+    {
+        t.fail("could not build the M2TS");
+    }
+    let (i, o) = t.folders();
+    avet_tests::copy(&source, &i.join("p/test.m2ts"));
+    write(&i.join("p/encode.toml"), VIDEO);
+    let out = o.join("test.mkv");
+    t.avet(&i, &o).must_run(&out, 300);
+    t.assert_audio_track_count(&out, 2);
+    t.assert_audio_codec(&out, 1, "eac3");
+    t.assert_stream_times_match(&out, "a:1", &source, "a:1");
+}
+
 // MP4: AAC and MP3 lose their priming, which Matroska cannot mark, and stay in sync
 #[rstest]
 fn mp4(t: T) {

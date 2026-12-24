@@ -16,11 +16,12 @@ FROM ubuntu:24.04 AS base
 
 ARG TARGETARCH
 
-# nasm is x86-only, arm64 uses NEON.
+# nasm is x86-only, arm64 uses NEON. CMake needs llvm-ar to turn on LTO with Clang.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         build-essential \
         clang \
+        llvm \
         cmake \
         git \
         curl \
@@ -57,6 +58,8 @@ RUN git clone --depth 1 --branch ${SVT_AV1_VERSION} \
         https://github.com/AOMediaCodec/SVT-AV1.git /svt-av1 && \
     cmake -B /svt-av1/build /svt-av1 \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_INSTALL_PREFIX=/usr/local \
         -DBUILD_SHARED_LIBS=OFF \
         -DENABLE_AVX512=$([ "$TARGETARCH" = "amd64" ] && echo ON || echo OFF) \
@@ -78,6 +81,8 @@ RUN git clone --filter=blob:none --no-checkout \
     git -C /svt-av1-hdr checkout ${SVT_AV1_HDR_REF} && \
     cmake -B /svt-av1-hdr/build /svt-av1-hdr \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_INSTALL_PREFIX=/usr/local/hdr \
         -DBUILD_SHARED_LIBS=OFF \
         -DENABLE_AVX512=$([ "$TARGETARCH" = "amd64" ] && echo ON || echo OFF) \
@@ -98,6 +103,8 @@ RUN git clone --depth 1 --branch ${SVT_AV1_ESSENTIAL_VERSION} \
         https://github.com/nekotrix/SVT-AV1-Essential.git /svt-av1-essential && \
     cmake -B /svt-av1-essential/build /svt-av1-essential \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=clang \
+        -DCMAKE_CXX_COMPILER=clang++ \
         -DCMAKE_INSTALL_PREFIX=/usr/local/essential \
         -DBUILD_SHARED_LIBS=OFF \
         -DBUILD_TOOLS=OFF \
@@ -201,14 +208,17 @@ RUN git clone --depth 1 --branch ${VMAF_VERSION} \
     install -Dm644 -t /licenses/libvmaf /vmaf/LICENSE && \
     rm -rf /vmaf
 
-FROM ffmpeg AS builder
+FROM ffmpeg AS rust
 
 ARG RUST_VERSION
-ARG TARGETARCH
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     sh -s -- -y --default-toolchain ${RUST_VERSION} --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
+
+FROM rust AS builder
+
+ARG TARGETARCH
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./

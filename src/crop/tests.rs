@@ -118,3 +118,33 @@ fn bars_a_few_lines_apart_like_pattern_bars_mkv_and_a_centered_windowbox_are_bar
         (crop(1440, 800, 240, 140), true)
     );
 }
+
+const HD: f64 = 1920.0 * 1080.0 / 1e6;
+const UHD: f64 = 3840.0 * 2160.0 / 1e6;
+
+#[test]
+fn cropdetect_samples_run_as_many_at_once_as_the_free_memory_holds() {
+    assert_eq!(samples_at_once(4.9, UHD, 7), 7);
+    assert_eq!(samples_at_once(2.0, UHD, 7), 3);
+    assert_eq!(samples_at_once(1.0, HD, 7), 4);
+    assert_eq!(samples_at_once(64.0, HD, 7), 7);
+    assert_eq!(samples_at_once(0.2, UHD, 7), 1);
+    for ram in [0.7, 1.3, 2.5, 3.1, 4.4] {
+        let n = samples_at_once(ram, UHD, 7);
+        assert!(
+            n as f64 * ram_per_sample(UHD) <= ram,
+            "{n} UHD samples in {ram} GiB"
+        );
+    }
+}
+
+#[test]
+fn the_ram_per_sample_covers_the_peaks_measured_at_two_threads() {
+    // GiB of one ffmpeg cropdetect, the larger of a window and the keyframe pass, with 18 CPUs visible.
+    let measured = [((3840, 2160), 0.41), ((1920, 1080), 0.13)];
+    let mp = |(w, h): (u32, u32)| f64::from(w) * f64::from(h) / 1e6;
+    for (source, peak) in measured {
+        let estimate = ram_per_sample(mp(source));
+        assert!(estimate > peak, "{source:?}: {estimate:.2} GiB");
+    }
+}

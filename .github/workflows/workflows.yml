@@ -20,7 +20,4 @@ jobs:
           persist-credentials: false
 
       - name: Lint the workflows
-        uses: docker://rhysd/actionlint:1.7.12
-        with:
-          # actionlint 1.7.12 doesn't know the ubuntu-26.04-arm runner.
-          args: -ignore ubuntu-26.04-arm
+        uses: docker://kjanat/actionlint:1.17.1

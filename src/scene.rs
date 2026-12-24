@@ -12,6 +12,8 @@ use crate::source::Crop;
 
 // FFmpeg n9.1 decodes H.264 through Vulkan with errors that carry over into the following frames.
 const VULKAN_VIDEO_CODECS: [&str; 3] = ["hevc", "av1", "vp9"];
+// Mesa's Intel driver returns broken AV1 frames without an error (25.2.8, UHD Graphics 770).
+const INTEL_VIDEO_CODECS: [&str; 2] = ["hevc", "vp9"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpuFrames {
@@ -24,6 +26,12 @@ pub struct GpuFrames {
 struct VulkanDevice {
     index: usize,
     name: String,
+}
+
+impl VulkanDevice {
+    fn decodes(&self, codec: &str) -> bool {
+        !self.name.starts_with("Intel") || INTEL_VIDEO_CODECS.contains(&codec)
+    }
 }
 
 pub fn detect(
@@ -42,6 +50,7 @@ pub fn detect(
     let (results, decoder_errors) = match gpu
         .filter(|_| gpu_decodes(&hdr))
         .and_then(|g| Some((g, vulkan_device()?)))
+        .filter(|(_, device)| device.decodes(&hdr.codec_name))
     {
         Some((frames, device)) => {
             tracing::info!("[{stem}] scene detection decodes on {}", device.name);
@@ -150,7 +159,9 @@ fn gpu_command(
     downscale_height: Option<u32>,
 ) -> Command {
     let mut cmd = Command::new(external_bin("ffmpeg"));
-    cmd.args(["-hide_banner", "-loglevel", "error"])
+    // Mesa's Intel driver offers video decoding only with this flag.
+    cmd.env("ANV_DEBUG", "video-decode")
+        .args(["-hide_banner", "-loglevel", "error"])
         .args(["-init_hw_device", &format!("vulkan=vk:{}", device.index)])
         .args(["-hwaccel", "vulkan", "-hwaccel_device", "vk"])
         .args(["-hwaccel_output_format", "vulkan"])

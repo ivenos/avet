@@ -127,6 +127,7 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
         return Ok(());
     }
     tracing::info!("[{stem}] starting {}", job.source_file.display());
+    crate::status::source_size(&job.source_file);
 
     let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), stem);
     temp.claim_source(&job.source_file, stem)?;
@@ -179,7 +180,7 @@ fn run_encode(
     if video_source.info.rotated_or_mirrored {
         bail!(crate::hdr::ROTATED);
     }
-    let source_video = probe_source_video(&job.source_file)?;
+    let mut source_video = probe_source_video(&job.source_file)?;
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
     let mut source_timestamps = video_source.timestamps_ms();
     let transport_packets = if source_video.container == "mpegts" {
@@ -206,6 +207,18 @@ fn run_encode(
             "the video has {shown_fps:.2} frames per second on average, and avet takes up to 60 only: convert the source to 60 fps or less first"
         );
     }
+    // ffmpeg's AVI muxer gives a stream copy of variable frame rate video a 1 ms frame duration, which ffprobe reports as avg_frame_rate.
+    if fps_num as f64 > 60.5 * fps_den as f64
+        && let Some(rate) = shown_rate(&source_timestamps)
+    {
+        tracing::info!(
+            "[{stem}] the file states {:.3} fps, more than the video shows: encoding at {:.3} fps",
+            fps_num as f64 / fps_den as f64,
+            rate.0 as f64 / rate.1 as f64
+        );
+        (source_video.fps_num, source_video.fps_den) = rate;
+    }
+    let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
     let misread_by_ffvship = video_source.info.misread_by_ffvship;
     if misread_by_ffvship && config.target_quality.is_some() {
         tracing::info!(
@@ -237,13 +250,6 @@ fn run_encode(
     let source_depth = video_source.decoded.bit_depth;
     let video_info = video_source.info.clone();
     drop(video_source);
-    let film_grain = carries_film_grain(&video_file, &hdr.codec_name, config, stem)?.then(|| {
-        encode::GrainTables {
-            source: video_file.clone(),
-            index: temp.index_path.clone(),
-            dir: temp.chunks_dir.clone(),
-        }
-    });
 
     let threads_per_worker = config
         .encoder_params
@@ -260,8 +266,11 @@ fn run_encode(
 
     let chroma_center = hdr.chroma_center;
     let hevc_source = hdr.codec_name == "hevc";
-    // `ffms2` hands out the RPU of HEVC only, and AV1 has a form for profiles 7 and 8 only.
-    let dv = config.avet.dv && hevc_source && hdr.dv_profile.is_none_or(|p| matches!(p, 7 | 8));
+    // `ffms2` hands out the RPU of HEVC only, and AV1 has a 10-bit form for profiles 7 and 8 only.
+    let dv = config.avet.dv
+        && hevc_source
+        && input_depth == 10
+        && hdr.dv_profile.is_none_or(|p| matches!(p, 7 | 8));
     if config.avet.dv && !hevc_source && hdr.hdr_type == "Dolby Vision" {
         tracing::warn!(
             "[{stem}] HDR: Dolby Vision is only carried from HEVC, not from {}",
@@ -379,6 +388,14 @@ fn run_encode(
         deinterlace,
         stem,
     );
+    let source_grain = source_film_grain(
+        &video_file,
+        &hdr.codec_name,
+        config,
+        scale_target.is_some(),
+        &source_timestamps,
+        stem,
+    )?;
 
     let output_height = scale_target
         .map(|(_, h)| h)
@@ -448,7 +465,13 @@ fn run_encode(
         dynamic_hdr,
         hdr10plus_frames,
         misread_by_ffvship,
-        film_grain,
+        film_grain: (source_grain == SourceGrain::Carried).then(|| encode::GrainTables {
+            source: video_file.clone(),
+            index: temp.index_path.clone(),
+            dir: temp.chunks_dir.clone(),
+        }),
+        apply_film_grain: source_grain == SourceGrain::Applied,
+        restore_film_grain: config.avet.film_grain && source_grain != SourceGrain::Carried,
     };
 
     let merged_args = encode::merged_encoder_args(config, &encode_opts);
@@ -620,6 +643,7 @@ fn run_encode(
         }
         _ => config,
     };
+    sweep_probe_leftovers(&temp.path, stem);
     let (tq_display_model, tq_gpu_id, crf_cache): (
         Option<Mutex<target_quality::DisplayModel>>,
         Option<u32>,
@@ -655,7 +679,6 @@ fn run_encode(
                 "[{stem}] target quality: crf in encoder_params used only as a probe seed"
             );
         }
-        sweep_probe_leftovers(&temp.path, stem);
         (
             Some(Mutex::new(display_model)),
             Some(gpu.id),
@@ -843,6 +866,7 @@ fn run_encode(
                 input_depth,
                 crop: encode_opts.crop.map(|c| (c.w, c.h, c.x, c.y)),
                 scale: scale_target,
+                film_grain: encode_opts.restore_film_grain,
                 deinterlace: deinterlace.as_deref(),
                 crfs: crfs.as_deref(),
             }),
@@ -1927,6 +1951,11 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
     };
 
     let enc_fps = scene_frames as f64 / t0.elapsed().as_secs_f64();
+    let size_bytes = if w.opts.restore_film_grain {
+        restore_film_grain(w, scene, &chunk, reference.as_ref())?
+    } else {
+        size_bytes
+    };
     w.done.mark_done(&chunk_key, scene_frames, size_bytes)?;
 
     if let Some(ctx) = probe_context(w) {
@@ -1967,6 +1996,39 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         size_bytes as f64 / 1e6
     );
     Ok(())
+}
+
+fn restore_film_grain(
+    w: &WorkerCtx,
+    scene: &SceneEntry,
+    chunk: &Path,
+    reference: Option<&target_quality::Reference>,
+) -> Result<u64> {
+    let written;
+    let reference = match reference {
+        Some(reference) => reference,
+        None => {
+            written = target_quality::Reference::write_file(
+                w.source,
+                &w.temp.index_path,
+                &w.temp.path,
+                w.config,
+                w.opts,
+                scene,
+            )?;
+            &written
+        }
+    };
+    crate::status::phase("measuring", "film grain".into());
+    crate::grain::restore(&crate::grain::Chunk {
+        path: chunk,
+        key: &scene.padded_index(),
+        reference: reference.path(),
+        first_frame: scene.start_frame,
+        work_dir: &w.temp.path,
+        threads: w.threads_per_worker,
+        stem: w.stem,
+    })
 }
 
 fn measure_finished(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
@@ -2393,9 +2455,6 @@ fn run_copy(
 
 fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
     let mut v = Vec::new();
-    if a.dv {
-        v.push("dv");
-    }
     if a.crop {
         v.push("crop");
     }
@@ -2541,24 +2600,55 @@ fn round_down_even(v: u32) -> u32 {
     v & !1
 }
 
-/// AV1 film grain in the source, which is left out of the pictures and the encoder gets from a table.
-fn carries_film_grain(video_file: &Path, codec: &str, config: &Config, stem: &str) -> Result<bool> {
+/// How an AV1 source's film grain, which is left out of the pictures, reaches the encoder.
+#[derive(Debug, PartialEq)]
+enum SourceGrain {
+    Absent,
+    /// From a table per chunk, in place of the profile's film grain.
+    Carried,
+    /// In the picture, where the encoder takes it like the grain of any other source.
+    Applied,
+}
+
+fn source_film_grain(
+    video_file: &Path,
+    codec: &str,
+    config: &Config,
+    scaled: bool,
+    timestamps_ms: &[f64],
+    stem: &str,
+) -> Result<SourceGrain> {
     if codec != "av1" {
-        return Ok(false);
+        return Ok(SourceGrain::Absent);
     }
     let Some(header) = crate::av1::source_sequence_header(video_file)? else {
         tracing::warn!(
             "[{stem}] no AV1 sequence header in the first packet, so the encoder takes any film grain of the source for noise"
         );
-        return Ok(false);
+        return Ok(SourceGrain::Absent);
     };
     if !header.film_grain {
-        return Ok(false);
+        return Ok(SourceGrain::Absent);
+    }
+    // AV1 synthesizes film grain at the size of the frame it lands on.
+    if scaled {
+        tracing::info!("[{stem}] film grain: the source's own is scaled as part of the picture");
+        return Ok(SourceGrain::Applied);
+    }
+    if !crate::av1::frames_apply_film_grain(video_file, timestamps_ms)? {
+        tracing::info!("[{stem}] film grain: none in the sampled frames of the source");
+        return Ok(SourceGrain::Applied);
     }
     let replaced: Vec<String> = encode::SOURCE_GRAIN_REPLACES
         .iter()
         .filter(|key| config.encoder_params.contains_key(**key))
         .map(|key| format!("encoder_params.{key}"))
+        .chain(
+            config
+                .avet
+                .film_grain
+                .then(|| "avet.film_grain".to_string()),
+        )
         .collect();
     tracing::info!(
         "[{stem}] film grain: the source's own is carried over{}",
@@ -2568,7 +2658,7 @@ fn carries_film_grain(video_file: &Path, codec: &str, config: &Config, stem: &st
             format!(" in place of {}", replaced.join(" and "))
         }
     );
-    Ok(true)
+    Ok(SourceGrain::Carried)
 }
 
 /// The crf under target_quality only seeds the probe search, and avet adds `--lp` on a single CPU.
@@ -2624,6 +2714,8 @@ fn profile_fingerprint(
         hdr10plus_frames,
         misread_by_ffvship,
         film_grain,
+        apply_film_grain,
+        restore_film_grain,
     } = opts;
     let mut parts = vec![
         format!("{encoder:?}"),
@@ -2649,6 +2741,12 @@ fn profile_fingerprint(
     }
     if film_grain.is_some() {
         parts.push("source_film_grain".to_string());
+    }
+    if *apply_film_grain {
+        parts.push("apply_film_grain".to_string());
+    }
+    if *restore_film_grain {
+        parts.push("restore_film_grain".to_string());
     }
     if dynamic_hdr.any() {
         parts.push(format!("{dynamic_hdr:?}"));
@@ -2679,11 +2777,12 @@ fn changed_fields<T: serde::Serialize + Default>(value: &T) -> String {
 /// A probe killed mid-run leaves its encode behind, and nothing else in the temp dir's
 /// housekeeping knows those names.
 fn sweep_probe_leftovers(dir: &Path, stem: &str) {
-    const PREFIXES: [&str; 4] = [
+    const PREFIXES: [&str; 5] = [
         "probe_",
         "cvvdp_",
         "cambi_",
         target_quality::Reference::PREFIX,
+        crate::grain::PREFIX,
     ];
 
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -2829,17 +2928,25 @@ fn copied(path: &Path, state: FileState, stem: &str) -> Result<bool> {
     let stalled = since.elapsed().as_millis() >= u128::from(limit_ms);
     let unchanged_for = format_duration(limit_ms / 1000);
     match why {
-        crate::container::Unfinished::Zeros
+        crate::container::Unfinished::Zeros | crate::container::Unfinished::Gaps
             if stalled && crate::container::zeros_in_data(path).unwrap_or(false) =>
         {
             bail!(
-                "{} ends in zeros where its data should be and hasn't changed for {unchanged_for}: finish the copy, or copy it again",
-                path.display()
+                "{} {} where its data should be and hasn't changed for {unchanged_for}: finish the copy, or copy it again",
+                path.display(),
+                why.reason()
             )
         }
         crate::container::Unfinished::Zeros if stalled => {
             tracing::info!(
                 "[{stem}] {} has ended in zeros for {unchanged_for} without changing - taken as finished",
+                path.display()
+            );
+            Ok(true)
+        }
+        crate::container::Unfinished::Gaps if stalled => {
+            tracing::info!(
+                "[{stem}] {} has had gaps for {unchanged_for} without changing, all where its container allows zeros, as after a copy with --sparse - taken as finished",
                 path.display()
             );
             Ok(true)
@@ -2965,11 +3072,20 @@ fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
     Some(cum)
 }
 
-/// Frames per second over the time they play, when above ADR-0001's 60.
+/// Frames per second over the time they play, when above the 60 that the supported sources allow.
 fn above_60_fps(ts: &[f64]) -> Option<f64> {
     let playing_ms: f64 = ts.windows(2).map(|w| w[1] - w[0]).sum();
     let fps = ts.len().saturating_sub(1) as f64 * 1000.0 / playing_ms;
     (playing_ms > 0.0 && fps > 60.5).then_some(fps)
+}
+
+/// Frames per second over the time they play, to a thousandth.
+fn shown_rate(ts: &[f64]) -> Option<(u32, u32)> {
+    let playing_ms = ts.last()? - ts.first()?;
+    (playing_ms > 0.0).then(|| {
+        let fps = ts.len().saturating_sub(1) as f64 * 1000.0 / playing_ms;
+        ((fps * 1000.0).round() as u32, 1000)
+    })
 }
 
 /// Rebased to 0, or None while every frame is within half a frame of the encoder's rate.

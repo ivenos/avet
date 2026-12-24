@@ -398,7 +398,7 @@ pub(crate) fn known_channels(text: &str) -> Option<String> {
     })
 }
 
-/// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode, unless the rest names the track's own format and layout.
+/// For `avet retitle`: "Opus" in the last parentheses of an Opus track's title marks an earlier encode, unless the rest names the track's own format and layout in other words than avet's.
 pub fn retitle(template: &str, track: &Track) -> String {
     let title = track.title.map(str::trim).unwrap_or_default();
     let flags = flags(track.kind, track.disposition, track.title);
@@ -421,8 +421,11 @@ pub fn retitle(template: &str, track: &Track) -> String {
         known_format(&before)
     };
     let own_format = audio_format(track.codec, track.profile);
+    let own_title = format!("{own_format} {written}");
     let source = source.filter(|&format| {
-        format != own_format || known_channels(&before).is_some_and(|c| c != written)
+        (format != own_format && own_format.strip_suffix(" Atmos") != Some(format))
+            || known_channels(&before).is_some_and(|c| c != written)
+            || before.split(" (").next() == Some(own_title.as_str())
     });
     let (format, channels, codec_channels, codec, title) = match source {
         Some(format) => {

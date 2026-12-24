@@ -35,9 +35,6 @@ impl Unfinished {
 pub fn unfinished(path: &Path) -> std::io::Result<Option<Unfinished>> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
-    if has_gaps(&f, len) {
-        return Ok(Some(Unfinished::Gaps));
-    }
     if ends_in_zeros(&mut f, len)? {
         return Ok(Some(Unfinished::Zeros));
     }
@@ -48,16 +45,21 @@ pub fn unfinished(path: &Path) -> std::io::Result<Option<Unfinished>> {
             None => riff_end(&mut f, len)?,
         },
     };
-    Ok(declared
-        .is_some_and(|end| end > len)
-        .then_some(Unfinished::Short))
+    if declared.is_some_and(|end| end > len) {
+        return Ok(Some(Unfinished::Short));
+    }
+    Ok(first_gap(&f, len).map(|_| Unfinished::Gaps))
 }
 
-/// Whether the zeros a file ends in stand where its container keeps data, rather than in padding or past its end.
+/// Whether the gaps of a file or the zeros it ends in stand where its container keeps data, rather than in padding or past its end.
 pub fn zeros_in_data(path: &Path) -> std::io::Result<bool> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
-    let Some(at) = len.checked_sub(ZEROS as u64) else {
+    let Some(at) = [first_gap(&f, len), len.checked_sub(ZEROS as u64)]
+        .into_iter()
+        .flatten()
+        .min()
+    else {
         return Ok(false);
     };
     if let Some(cut) = crate::mkv::zero_header(&mut f, at, len)? {
@@ -72,10 +74,10 @@ pub fn zeros_in_data(path: &Path) -> std::io::Result<bool> {
     transport_stream(&mut f)
 }
 
-/// A sparse file a writer fills out of order, as a torrent client does.
-fn has_gaps(f: &File, len: u64) -> bool {
+/// Where the first gap of a sparse file starts, as a torrent client leaves them or a copy with `--sparse` makes of zeros.
+fn first_gap(f: &File, len: u64) -> Option<u64> {
     let hole = unsafe { libc::lseek(f.as_raw_fd(), 0, libc::SEEK_HOLE) };
-    u64::try_from(hole).is_ok_and(|hole| hole < len)
+    u64::try_from(hole).ok().filter(|&hole| hole < len)
 }
 
 fn ends_in_zeros(f: &mut File, len: u64) -> std::io::Result<bool> {
@@ -146,7 +148,7 @@ fn riff_end(f: &mut File, len: u64) -> std::io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// For MP4 and QuickTime: a box header of zeros, or a last video chunk that starts with zeros in an mdat that runs into the tail.
+/// For MP4 and QuickTime: a box header of zeros, or a video chunk that starts with zeros, from `at` on or from the last one if that is earlier, in an mdat that runs past `at`.
 fn box_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
     let mut pos = 0u64;
     let mut moov = None;
@@ -198,16 +200,20 @@ fn box_zeros(f: &mut File, at: u64, len: u64) -> std::io::Result<Option<bool>> {
     let mut body = vec![0u8; usize::try_from(end - start).unwrap_or_default()];
     f.seek(SeekFrom::Start(start))?;
     f.read_exact(&mut body)?;
-    let Some(chunk) = last_video_chunk(&body) else {
-        return Ok(Some(false));
-    };
-    if chunk.saturating_add(16) > len {
-        return Ok(Some(true));
+    let chunks = video_chunks(&body).unwrap_or_default();
+    let from = chunks.last().map_or(at, |&last| last.min(at));
+    for chunk in chunks.into_iter().filter(|&chunk| chunk >= from) {
+        if chunk.saturating_add(16) > len {
+            return Ok(Some(true));
+        }
+        let mut first = [0u8; 16];
+        f.seek(SeekFrom::Start(chunk))?;
+        f.read_exact(&mut first)?;
+        if first.iter().all(|&b| b == 0) {
+            return Ok(Some(true));
+        }
     }
-    let mut first = [0u8; 16];
-    f.seek(SeekFrom::Start(chunk))?;
-    f.read_exact(&mut first)?;
-    Ok(Some(first.iter().all(|&b| b == 0)))
+    Ok(Some(false))
 }
 
 fn child_boxes(buf: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -228,8 +234,8 @@ fn child<'a>(buf: &'a [u8], kind: &[u8; 4]) -> Option<&'a [u8]> {
         .map(|(_, body)| body)
 }
 
-/// The file offset of the last chunk in the first video track's chunk offset table.
-fn last_video_chunk(moov: &[u8]) -> Option<u64> {
+/// The file offsets in the first video track's chunk offset table.
+fn video_chunks(moov: &[u8]) -> Option<Vec<u64>> {
     child_boxes(moov)
         .filter(|(kind, _)| kind == b"trak")
         .filter_map(|(_, trak)| child(trak, b"mdia"))
@@ -241,10 +247,13 @@ fn last_video_chunk(moov: &[u8]) -> Option<u64> {
                 None => (8, child(stbl, b"co64")?),
             };
             let count = u32::from_be_bytes(table.get(4..8)?.try_into().ok()?) as usize;
-            let last = table
-                .get(8 + count.checked_sub(1)? * width..)?
-                .get(..width)?;
-            Some(last.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)))
+            let entries = table.get(8..8 + count.checked_mul(width)?)?;
+            Some(
+                entries
+                    .chunks(width)
+                    .map(|entry| entry.iter().fold(0u64, |v, &b| v << 8 | u64::from(b)))
+                    .collect(),
+            )
         })
 }
 

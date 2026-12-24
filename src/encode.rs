@@ -38,6 +38,10 @@ pub struct EncodeOptions {
     pub misread_by_ffvship: bool,
     /// The source's AV1 film grain, handed to the encoder in place of the grain the pictures lack.
     pub film_grain: Option<GrainTables>,
+    /// The source's AV1 film grain decoded into the picture, as from any other source.
+    pub apply_film_grain: bool,
+    /// Each finished chunk gets the grain it lost back as synthesis.
+    pub restore_film_grain: bool,
 }
 
 /// Where each chunk's `--fgs-table` goes, and the source it is read from.
@@ -167,6 +171,7 @@ fn grain_table(tables: &GrainTables, scene: &SceneEntry, opts: &EncodeOptions) -
 fn open_source(source_file: &Path, index_file: &Path, opts: &EncodeOptions) -> Result<VideoSource> {
     let open_opts = OpenOpts {
         target_bit_depth: opts.target_bit_depth,
+        apply_film_grain: opts.apply_film_grain,
     };
     let mut vs =
         VideoSource::open(source_file, index_file, open_opts).context("open the source")?;

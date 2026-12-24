@@ -250,13 +250,18 @@ pub struct VideoSource {
 #[derive(Default, Clone, Copy)]
 pub struct OpenOpts {
     pub target_bit_depth: Option<u8>,
+    pub apply_film_grain: bool,
 }
 
 impl VideoSource {
     pub fn open(source_file: &Path, index_file: &Path, opts: OpenOpts) -> Result<Self> {
         let index = Index::load(index_file)?;
         let options = Options {
-            grain: GrainMode::Export,
+            grain: if opts.apply_film_grain {
+                GrainMode::Apply
+            } else {
+                GrainMode::Export
+            },
             ..Options::default()
         };
         let mut video = ffms2::VideoSource::open(source_file, &index, options)?;

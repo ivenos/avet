@@ -73,6 +73,7 @@ fn tracks_mkvmerge_takes_from_the_source_keep_their_place() {
         tracks_options: vec![],
         source_options: vec![],
         captions: None,
+        probe: &[],
         stem: String::new(),
     };
     assert_eq!(
@@ -88,6 +89,7 @@ fn tracks_mkvmerge_takes_from_the_source_keep_their_place() {
         tracks_options: vec![],
         source_options: vec![],
         captions: None,
+        probe: &[],
         stem: String::new(),
     };
     assert_eq!(
@@ -544,6 +546,7 @@ fn the_plan_names_each_track_by_its_source_index_its_layout_and_a_differing_layo
                 },
             ),
         ],
+        probe: &[],
         stem: "test".into(),
     };
     assert_eq!(
@@ -774,6 +777,7 @@ fn only_the_tracks_avet_encodes_get_provenance_tags() {
             planned(1, Action::Pcm { codec: "pcm_s16le" }),
             planned(2, opus_to("5.1")),
         ],
+        probe: &[],
         stem: "test".into(),
     };
     let tags = plan.provenance("Film & Co.mkv");
@@ -812,6 +816,7 @@ fn the_settings_tag_names_the_layout_written_and_the_source_tag_the_source_one()
             lossless: true,
             action: eac3_to("5.1(side)", 6),
         }],
+        probe: &[],
         stem: "test".into(),
     };
     let tags = plan.provenance("film.mkv");
@@ -841,6 +846,7 @@ fn template_titles_reach_the_track_ids_mkvmerge_reads() {
             planned(0, opus_to("5.1"), "Dolby Digital Plus 5.1 (Opus)"),
             planned(1, Action::Copy { preroll: 0 }, ""),
         ],
+        probe: &[],
         stem: "test".into(),
     };
     let subtitles = crate::subtitle::SubtitlePlan {

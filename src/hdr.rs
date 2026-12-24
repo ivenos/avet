@@ -65,7 +65,7 @@ impl HdrInfo {
         args
     }
 
-    /// Refused under ADR-0001.
+    /// Refused as outside the supported sources.
     pub fn unsupported(&self) -> Option<String> {
         let to_yuv = "avet takes YUV video only: convert the source to YUV first";
         Some(if self.rgb {
@@ -376,7 +376,7 @@ fn same_transfer(a: &str, b: &str) -> bool {
 
 fn detect_with(mut probe: impl FnMut(&str) -> Result<ProbeOutput>) -> Result<HdrInfo> {
     // A source whose first HDR10+ message sits on a later frame would read as HDR10.
-    let mut output = probe("%+#48")?;
+    let mut output = probe(crate::interlace::SAMPLE_WINDOW)?;
     // A source cut mid-GOP decodes nothing before its first IRAP, which can be seconds in.
     if output.frames.is_empty() {
         output = probe("%+10")?;
@@ -843,9 +843,7 @@ fn turns_the_picture(matrix: &str) -> bool {
         .map(|v| v.parse().unwrap_or(i64::MIN))
         .collect();
     match values[..] {
-        [a, b, u, c, d, v, _, _, w] => {
-            [a, b, u, c, d, v, w] != [1 << 16, 0, 0, 0, 1 << 16, 0, 1 << 30]
-        }
+        [a, b, u, c, d, v, _, _, w] => a <= 0 || d <= 0 || [b, u, c, v, w] != [0, 0, 0, 0, 1 << 30],
         _ => true,
     }
 }

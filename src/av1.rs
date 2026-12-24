@@ -213,6 +213,78 @@ pub fn source_sequence_header(path: &Path) -> Result<Option<SequenceHeader>> {
     Ok(first_sequence_header(&out.stdout))
 }
 
+#[derive(serde::Deserialize)]
+struct GrainProbe {
+    #[serde(default)]
+    frames: Vec<GrainFrame>,
+}
+
+#[derive(serde::Deserialize)]
+struct GrainFrame {
+    #[serde(default)]
+    side_data_list: Vec<SideData>,
+}
+
+#[derive(serde::Deserialize)]
+struct SideData {
+    #[serde(default)]
+    side_data_type: String,
+}
+
+impl GrainProbe {
+    fn applies_film_grain(&self) -> bool {
+        self.frames.iter().any(|f| {
+            f.side_data_list
+                .iter()
+                .any(|d| d.side_data_type == "Film grain parameters")
+        })
+    }
+}
+
+/// Whether a frame applies film grain, in 5 seconds from each of ten points spread over the frames.
+pub fn frames_apply_film_grain(path: &Path, timestamps_ms: &[f64]) -> Result<bool> {
+    for secs in grain_sample_secs(timestamps_ms) {
+        let interval = format!("{secs:.3}{}", crate::interlace::SAMPLE_WINDOW);
+        let probe = crate::ext::ffprobe_json::<GrainProbe>(
+            &[
+                "-v",
+                "error",
+                "-export_side_data",
+                "film_grain",
+                "-select_streams",
+                "v:0",
+                "-read_intervals",
+                &interval,
+                "-show_entries",
+                "frame_side_data=side_data_type",
+                "-of",
+                "json",
+            ],
+            path,
+        );
+        match probe {
+            Ok(p) if p.applies_film_grain() => return Ok(true),
+            Ok(_) => {}
+            Err(e) if crate::job::is_transient(&e) => {
+                return Err(e).context("read the film grain of the source");
+            }
+            // ffprobe ends with an error on a demuxer that cannot seek.
+            Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+fn grain_sample_secs(timestamps_ms: &[f64]) -> Vec<f64> {
+    const POINTS: usize = 10;
+    let mut secs: Vec<f64> = (0..POINTS)
+        .filter_map(|k| timestamps_ms.get(k * timestamps_ms.len() / POINTS))
+        .map(|ms| ms / 1000.0)
+        .collect();
+    secs.dedup();
+    secs
+}
+
 /// Up to the first sequence header only: a packet's last OBU may leave out its size.
 fn first_sequence_header(data: &[u8]) -> Option<SequenceHeader> {
     // av1C sets the bit an OBU header leaves clear, and has four bytes before its OBUs (AV1-ISOBMFF 2.3).

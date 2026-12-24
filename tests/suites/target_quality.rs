@@ -318,7 +318,9 @@ fn small_cambi(t: T) {
 
 // synthesized film grain stays out of the score: with it, crf 10 scores about JOD 9.1, without it 9.9
 #[rstest]
-fn film_grain(t: T) {
+#[case::of_the_encoder("film-grain = 50\n", "")]
+#[case::restored("", "film_grain = true\n")]
+fn film_grain(t: T, #[case] encoder_line: &str, #[case] avet_line: &str) {
     let source = t.dir.join("grainy.mkv");
     lavfi(
         &t,
@@ -330,7 +332,9 @@ fn film_grain(t: T) {
     copy(&source, &job.input.join("p/test.mkv"));
     write(
         &job.input.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\nfilm-grain = 50\n[avet]\nkeep_temp = true\n[target_quality]\njod = 9.5\nmin_crf = 10\nmax_probes = 3\n",
+        format!(
+            "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\n{encoder_line}[avet]\nkeep_temp = true\n{avet_line}[target_quality]\njod = 9.5\nmin_crf = 10\nmax_probes = 3\n"
+        ),
     );
     t.avet(&job.input, &job.output)
         .software_gpu()
@@ -377,6 +381,28 @@ fn source_film_grain(t: T) {
             "source_film_grain: the output has {} bytes, the source {}",
             size(&job.result()),
             size(&source)
+        ));
+    }
+}
+
+// a scaled AV1 source with film grain is held against the picture with its grain, which takes more bytes than the source's synthesized grain
+#[rstest]
+fn scaled_source_film_grain(t: T) {
+    let source = t.fixture("av1_grain.mkv");
+    search(
+        &t,
+        "scaled_source_film_grain",
+        &source,
+        "max_encoded_percent = 1000\n",
+        "scale = 90\n",
+    );
+    t.assert_log_contains("film grain: the source's own is scaled as part of the picture");
+    t.assert_log_contains("chunk 00001 target crf");
+    t.assert_log_not_contains("floor unreachable");
+    let jod = lowest_jod(&t);
+    if number(&jod) < 9.0 {
+        t.fail(format!(
+            "scaled_source_film_grain: the finished chunk scored JOD '{jod}'"
         ));
     }
 }

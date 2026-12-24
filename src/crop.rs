@@ -1,8 +1,11 @@
 use anyhow::{Result, bail};
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::ext::external_bin;
 use crate::source::Crop;
+
+const SAMPLE_THREADS: &str = "2";
 
 /// "crop=W:H:X:Y", or None if the frame has nothing to cut. Cached in the job's temp dir.
 pub fn detect(
@@ -43,14 +46,26 @@ pub fn detect(
     // The keyframes of the whole file catch what the windows miss, such as a film's IMAX scenes.
     let windows =
         [5u64, 20, 40, 60, 80, 95].map(|pct| Some((duration_secs * pct as f64 / 100.0) as u64));
-    let results: Vec<_> = std::thread::scope(|s| {
-        let handles: Vec<_> = windows
-            .into_iter()
-            .chain([None])
-            .map(|seek| s.spawn(move || run_cropdetect(source_file, seek)))
-            .collect();
-        handles.into_iter().map(|h| h.join()).collect()
+    let seeks: Vec<_> = std::iter::once(None).chain(windows).collect();
+    let megapixels = f64::from(orig_w) * f64::from(orig_h) / 1_000_000.0;
+    let at_once = samples_at_once(crate::workers::available_ram_gib(), megapixels, seeks.len());
+    tracing::debug!("[{stem}] auto-crop: {at_once} cropdetect samples at once");
+    let queue = Mutex::new(seeks.into_iter());
+    let finished = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..at_once {
+            s.spawn(|| {
+                loop {
+                    let Some(seek) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    let result = std::panic::catch_unwind(|| run_cropdetect(source_file, seek));
+                    finished.lock().unwrap().push(result);
+                }
+            });
+        }
     });
+    let results = finished.into_inner().unwrap();
 
     let mut samples: Vec<Crop> = Vec::new();
     let mut failed = 0usize;
@@ -125,6 +140,16 @@ pub fn detect(
     Ok(result)
 }
 
+/// GiB at the peak of one cropdetect sample at SAMPLE_THREADS, plus a margin.
+fn ram_per_sample(megapixels: f64) -> f64 {
+    0.1 + megapixels * 0.06
+}
+
+/// As many of `samples` as fit the free memory, and one always runs.
+fn samples_at_once(ram_gib: f64, megapixels: f64, samples: usize) -> usize {
+    ((ram_gib / ram_per_sample(megapixels)).floor() as usize).clamp(1, samples)
+}
+
 /// `(crop, cacheable)`. cropdetect boxes what is not black, so an all-dark scene boxes
 /// the only lit part; caching that would keep it for the whole film.
 fn classify(union: Option<Crop>, src_w: u32, src_h: u32) -> (Option<Crop>, bool) {
@@ -163,6 +188,8 @@ fn run_cropdetect(source_file: &Path, seek_secs: Option<u64>) -> Result<Option<C
         }
     };
     cmd.args(crate::ext::WITHOUT_FILM_GRAIN)
+        // ffmpeg's own count follows the visible CPUs, not the container's quota, and each thread holds a frame.
+        .args(["-threads", SAMPLE_THREADS])
         .arg("-i")
         .arg(source_file)
         // The track avet encodes; ffmpeg's own pick is by resolution.

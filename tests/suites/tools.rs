@@ -393,6 +393,75 @@ fn ffprobe_edit_list_flag(t: T) {
     }
 }
 
+// ffprobe: an MP4 track name comes as the tag name, not title
+#[rstest]
+fn ffprobe_mp4_track_name(t: T) {
+    let mp4 = t.dir.join("named.mp4");
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-t 1 -map 0:a:0 -c:a aac -metadata:s:a:0")
+        .arg("title=English Stereo")
+        .arg(&mp4)
+        .ok()
+    {
+        t.fail("could not build the MP4");
+    }
+    let tags = t
+        .ffprobe()
+        .args("-v error -select_streams a:0 -show_entries stream_tags=name,title -of default=nw=1")
+        .arg(&mp4)
+        .stdout();
+    if tags.trim() != "TAG:name=English Stereo" {
+        t.fail(format!(
+            "ffprobe: the MP4 track name reads '{}', expected 'TAG:name=English Stereo'",
+            tags.trim()
+        ));
+    }
+}
+
+// ffprobe: an M2TS track that starts after what ffprobe reads by default has no channels until a deeper probe
+#[rstest]
+fn ffprobe_late_m2ts_track(t: T) {
+    let source = t.dir.join("late.m2ts");
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-itsoffset 8 -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-map 0:v -map 0:a:0 -map 1:a:0 -t 10 -c:v copy -c:a:0 ac3 -c:a:1 eac3")
+        .args("-mpegts_m2ts_mode 1")
+        .arg(&source)
+        .ok()
+    {
+        t.fail("could not build the M2TS");
+    }
+    let channels = |options: &str| {
+        t.ffprobe()
+            .args("-v error")
+            .args(options)
+            .args("-select_streams a:1 -show_entries stream=channels -of csv=p=0")
+            .arg(&source)
+            .stdout()
+            .trim()
+            .to_string()
+    };
+    let got = channels("");
+    if got != "0" {
+        t.fail(format!(
+            "ffprobe: the late track has '{got}' channels by default, expected '0'"
+        ));
+    }
+    let got = channels("-analyzeduration 300M -probesize 1G");
+    if got != "2" {
+        t.fail(format!(
+            "ffprobe: the deeper probe gives the late track '{got}' channels, expected '2'"
+        ));
+    }
+}
+
 // ffmpeg: an AV1 track's first packet with dump_extra, an av1C or an OBU first, where avet finds the sequence header
 #[rstest]
 fn ffmpeg_av1_first_packet(t: T) {
@@ -411,6 +480,54 @@ fn ffmpeg_av1_first_packet(t: T) {
         t.fail(format!(
             "ffmpeg: the first packet of av1_grain.mkv starts {:02x?}, expected a sequence header OBU first or after an av1C",
             &data[..data.len().min(8)]
+        ));
+    }
+}
+
+// ffmpeg: AV1 film grain lands in the picture, and with -export_side_data film_grain stays out of it as frame side data of the type avet looks for
+#[rstest]
+fn ffmpeg_av1_film_grain(t: T) {
+    let source = t.fixture("av1_grain.mkv");
+    let frames = t
+        .ffprobe()
+        .args("-v error -export_side_data film_grain -select_streams v:0 -show_entries frame=media_type:frame_side_data=side_data_type -of compact=p=0:nk=1")
+        .arg(&source)
+        .stdout();
+    let exported: String = frames
+        .lines()
+        .map(|frame| match frame {
+            "video" => '-',
+            "video|Film grain parameters" => 'g',
+            _ => '?',
+        })
+        .collect();
+    let md5 = |input: &str| -> Vec<String> {
+        t.ffmpeg()
+            .args("-nostdin -hide_banner -loglevel error")
+            .args(input)
+            .arg("-i")
+            .arg(&source)
+            .args("-map 0:v:0 -f framemd5 -")
+            .stdout()
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_string)
+            .collect()
+    };
+    let (applied, left_out) = (md5(""), md5("-export_side_data film_grain"));
+    let changed: String = (0..applied.len().max(left_out.len()))
+        .map(|n| {
+            if applied.get(n) == left_out.get(n) {
+                '-'
+            } else {
+                'g'
+            }
+        })
+        .collect();
+    let expected = format!("{}{}", "g".repeat(36), "-".repeat(12));
+    if exported != expected || changed != expected {
+        t.fail(format!(
+            "ffmpeg: frames of av1_grain.mkv with exported film grain '{exported}', changed by it '{changed}', expected '{expected}'"
         ));
     }
 }

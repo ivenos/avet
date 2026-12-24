@@ -221,6 +221,45 @@ fn h264_stays_on_the_cpu_because_ffmpeg_decodes_it_with_errors_through_vulkan() 
     assert!(!gpu_decodes(&codec("h264")));
 }
 
+fn device(name: &str) -> VulkanDevice {
+    VulkanDevice {
+        index: 0,
+        name: name.into(),
+    }
+}
+
+#[test]
+fn av1_stays_on_the_cpu_on_intel_because_the_gpu_returns_broken_frames() {
+    for name in [
+        "Intel(R) Graphics (RPL-S)",
+        "Intel(R) Arc(tm) A380 Graphics",
+    ] {
+        assert!(!device(name).decodes("av1"), "{name}");
+        assert!(device(name).decodes("hevc"), "{name}");
+        assert!(device(name).decodes("vp9"), "{name}");
+    }
+    for name in [
+        "NVIDIA GeForce RTX 5060 Ti",
+        "AMD Radeon RX 7800 XT (RADV NAVI32)",
+    ] {
+        assert!(device(name).decodes("av1"), "{name}");
+    }
+}
+
+#[test]
+fn the_gpu_command_turns_on_video_decoding_in_the_intel_driver() {
+    let cmd = gpu_command(
+        Path::new("/input/a.mkv"),
+        &main10(),
+        &device("Intel(R) Graphics (RPL-S)"),
+        None,
+    );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == "ANV_DEBUG" && v == Some("video-decode".as_ref()))
+    );
+}
+
 #[test]
 fn other_sources_stay_on_the_cpu() {
     for name in ["mpeg2video", "vc1", "ffv1", "prores"] {

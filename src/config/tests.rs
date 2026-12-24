@@ -605,17 +605,6 @@ fn every_table_refuses_a_key_it_does_not_have() {
 }
 
 #[test]
-fn dv_needs_a_10_bit_encode() {
-    Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 10\n")
-        .unwrap();
-    let err =
-        Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\nbit_depth = 8\n")
-            .unwrap_err()
-            .to_string();
-    assert!(err.contains("bit_depth"), "got: {err}");
-}
-
-#[test]
 fn target_quality_refuses_a_bitrate_target() {
     let tq = |params: &str| {
         format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n")
@@ -626,6 +615,32 @@ fn target_quality_refuses_a_bitrate_target() {
         assert!(err.contains("rc, tbr or cqp"), "{bad}: {err}");
     }
     Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\ncqp = 50\n").unwrap();
+}
+
+#[test]
+fn restored_film_grain_refuses_the_encoders_own() {
+    let restored = |params: &str| {
+        format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[avet]\nfilm_grain = true\n")
+    };
+    assert!(
+        Config::from_str_for_test(&restored("film-grain = 0\nnoise = 0"))
+            .unwrap()
+            .avet
+            .film_grain
+    );
+    for (key, value) in [
+        ("film-grain", "8"),
+        ("film-grain", "-1"),
+        ("fgs-table", "\"grain.tbl\""),
+        ("noise", "20"),
+        ("photon-noise", "400"),
+    ] {
+        let err = Config::from_str_for_test(&restored(&format!("{key} = {value}")))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("encoder_params.{key}")), "{err}");
+    }
+    Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\nfilm-grain = 8\n").unwrap();
 }
 
 #[test]
@@ -801,9 +816,11 @@ fn switches_and_tables_take_only_their_own_type() {
 }
 
 #[test]
-fn dv_stands_alone() {
-    let c = Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\ndv = true\n").unwrap();
-    assert!(c.avet.dv);
+fn dv_is_on_unless_turned_off() {
+    let dv = |profile: &str| Config::from_str_for_test(profile).unwrap().avet.dv;
+    assert!(dv("encoder = \"svt-av1\"\n"));
+    assert!(dv("encoder = \"svt-av1\"\n[avet]\ncrop = true\n"));
+    assert!(!dv("encoder = \"svt-av1\"\n[avet]\ndv = false\n"));
     assert!(Config::from_str_for_test("encoder = \"svt-av1\"\n[avet]\nhdr = true\n").is_err());
 }
 

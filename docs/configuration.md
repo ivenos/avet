@@ -30,8 +30,9 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `crop` | `false` | `true`, `false` | Remove black bars |
 | `scale` | - | `64` and up | Maximum output size as a 16:9 frame of this height, such as `1080` for 1920x1080 |
 | `bit_depth` | - | `8`, `10` | Encoder input bit depth. Unset keeps the source depth, at most 10 |
+| `film_grain` | `false` | `true`, `false` | Give the video back the film grain it loses in the encode |
 | `keyint` | `false` | `true`, `false` | Keyframe about every 5 s |
-| `dv` | `false` | `true`, `false` | Carry Dolby Vision as AV1 profile 10 |
+| `dv` | `true` | `true`, `false` | Keep Dolby Vision, as AV1 profile 10 |
 | `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
 | `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
 | `strip` | `[]` | `"title"`, `"tags"`, `"attachments"` | Leave out the source's title, global tags or attachments |
@@ -39,12 +40,15 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
 - For anamorphic video, `scale` counts the width a player shows.
 - Larger sources are scaled down with Lanczos.
+- `film_grain` compares each encoded chunk with the source and stores the lost grain as AV1 film grain synthesis, which the player adds. It takes about 13 MB per hour of video.
+- `film_grain` works with all three encoders, but not with `film-grain`, `fgs-table`, `noise` or `photon-noise` in `[encoder_params]`.
+- An AV1 source with film grain synthesis keeps its own unless `scale` makes it smaller.
 - `keyint` in `[encoder_params]` wins over `keyint`.
-- `dv` needs an HEVC source and does not work with `bit_depth = 8`. It converts profile 7 to 8.1.
+- Dolby Vision is kept from HEVC sources only, and not with `bit_depth = 8`. Profile 7 is converted to 8.1.
 - `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
-- Without `dv`, only the Dolby Vision base layer is kept.
+- Without Dolby Vision, its base layer is kept, usually HDR10.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
-- Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and with `dv` the log warns.
+- Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and the log warns unless `dv = false`.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
 - `provenance` writes the Matroska tags `ENCODER`, `ENCODER_SETTINGS` and `SOURCE`, and `QUALITY` with `[target_quality]`. Copied tracks get none.
 - `ENCODER` names avet's version and the encoder with its version, such as `SVT-AV1 v4.3.1` or `libopus 1.4`. `SOURCE` holds the source's format and file name.
@@ -83,6 +87,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Copied Blu-ray LPCM is stored as PCM.
 - Copied audio that Matroska has no codec ID for is stored as PCM.
 - A track ffmpeg can neither copy into Matroska nor decode, such as AC-4, is left out with a warning.
+- A track without a sample rate or channel count in the first 1 GB or 5 minutes of the file, such as one an M2TS announces but never sends, is left out with a warning.
 - A track that changes its channel layout midway is encoded in the widest layout found at 40 points spread over it. A short stretch in a wider layout that falls between them, such as a trailer, is mixed down.
 - Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) are mixed down to the Opus layout with as many channels, here 7.1.
 - Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
@@ -136,7 +141,7 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 
 - avet splits the video into chunks at the scene cuts that [av-scenechange](https://github.com/rust-av/av-scenechange) finds.
 - Scene detection decodes the video on a GPU through Vulkan if there is one.
-- The GPU decodes HEVC, AV1 and VP9 in 8 or 10-bit 4:2:0.
+- The GPU decodes HEVC, AV1 and VP9 in 8 or 10-bit 4:2:0, an Intel GPU only HEVC and VP9.
 - Interlaced video, other video and video the GPU fails on are decoded on the CPU.
 - `extra_split_sec` counts as at least 24 frames, and is off when it comes to less than half a frame.
 - `extra_split` overrides `extra_split_sec`.
@@ -171,6 +176,6 @@ jod = 9.5
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
 - `max_cambi` and `max_cambi_diff` are left out when both sides of the encoded picture are below 216 pixels. libvmaf has no CAMBI for that size.
 - A finished chunk is scored again, unless it is deinterlaced and not scaled. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
-- Encoders spread their bits differently from one preset to the next, so a chunk encoded with `preset` can score a few hundredths of a JOD above or below its probe at `probe_preset` and the same CRF.
+- SVT-AV1 runs presets 12 and 13 as 11, so at the default `probe_preset` a chunk encoded with a lower `preset` can score several tenths of a JOD above its probe at the same CRF and come out larger than the probe. A `probe_preset` close to `preset` keeps them together.
 - A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

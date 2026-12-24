@@ -6,6 +6,7 @@ mod crop;
 mod encode;
 mod ext;
 mod ffms2;
+mod grain;
 mod hdr;
 mod hevc;
 mod interlace;
@@ -50,16 +51,23 @@ const VERSION: &str = match option_env!("AVET_VERSION") {
 
 const ORPHAN_SWEEP: Duration = Duration::from_secs(3600);
 
-const USAGE: &str = "usage: avet [--version | --help]
-       avet status
+const USAGE: &str = "usage: avet [--input FOLDER] [--output FOLDER]
+       avet status [--output FOLDER]
        avet retitle [--profile PROFILE] [--apply] PATH...
-avet watches INPUT_DIR (./input) and writes to OUTPUT_DIR (./output).
-avet status shows what the avet running on OUTPUT_DIR is doing, until q or Ctrl+C.
+       avet --version | --help
+avet watches the input folder and writes to the output folder. Without the options these are INPUT_DIR and OUTPUT_DIR, or ./input and ./output.
+avet status shows what the avet running on the output folder is doing, until q or Ctrl+C.
 avet retitle names the audio and subtitle tracks of the .mkv files in PATH by the title templates of PROFILE, a profile folder or its encode.toml, or by the default ones. It prints each new title and writes it with --apply.";
 
+#[derive(Debug, Default, PartialEq)]
+struct Folders {
+    input: Option<PathBuf>,
+    output: Option<PathBuf>,
+}
+
 enum Invocation {
-    Watch,
-    Status,
+    Watch(Folders),
+    Status(Folders),
     Reply(String),
     Retitle(retitle::Options),
 }
@@ -67,9 +75,9 @@ enum Invocation {
 fn main() -> Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
-    match invocation(&with_program_name(&program, args.collect()))? {
-        Invocation::Watch => {}
-        Invocation::Status => return status::show(&env_path("OUTPUT_DIR", "./output")),
+    let folders = match invocation(&with_program_name(&program, args.collect()))? {
+        Invocation::Watch(folders) => folders,
+        Invocation::Status(folders) => return status::show(&folders.output()),
         Invocation::Reply(reply) => {
             println!("{reply}");
             return Ok(());
@@ -80,7 +88,7 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
-    }
+    };
     init_logging();
     ffms2::silence_ffmpeg();
     let default_hook = std::panic::take_hook();
@@ -90,8 +98,8 @@ fn main() -> Result<()> {
         }
     }));
 
-    let input_dir = env_path("INPUT_DIR", "./input");
-    let output_dir = env_path("OUTPUT_DIR", "./output");
+    let input_dir = folders.input();
+    let output_dir = folders.output();
     let poll_interval = env_u64("POLL_INTERVAL", 60).clamp(1, u32::MAX.into());
     notify::init(std::env::var("NOTIFY_URL").ok().as_deref());
 
@@ -112,11 +120,21 @@ fn main() -> Result<()> {
     };
 
     let shutdown = shutdown_signal();
-    let Some(_output_lock) = lock_folder(&output_dir, &shutdown)? else {
+    let Some(_output_lock) = lock_folder(&output_dir, &shutdown).with_context(|| {
+        format!(
+            "the output folder {} has to be writable",
+            output_dir.display()
+        )
+    })?
+    else {
         return Ok(());
     };
-    let Some(_input_lock) = lock_folder(&input_dir, &shutdown)
-        .with_context(|| format!("INPUT_DIR {} has to be writable", input_dir.display()))?
+    let Some(_input_lock) = lock_folder(&input_dir, &shutdown).with_context(|| {
+        format!(
+            "the input folder {} has to be writable",
+            input_dir.display()
+        )
+    })?
     else {
         return Ok(());
     };
@@ -214,22 +232,54 @@ fn color_terminal() -> bool {
     std::env::var("TERM").is_ok_and(|term| term != "dumb") && std::io::stdout().is_terminal()
 }
 
+impl Folders {
+    fn parse(args: &[std::ffi::OsString], known: &[&str]) -> Result<Self> {
+        let mut folders = Folders::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let option = known
+                .iter()
+                .find(|option| arg == **option)
+                .with_context(|| format!("unknown argument {}", arg.to_string_lossy()))?;
+            let folder = args
+                .next()
+                .filter(|folder| !folder.is_empty())
+                .with_context(|| format!("{option} needs a folder"))?;
+            match *option {
+                "--input" => folders.input = Some(folder.into()),
+                _ => folders.output = Some(folder.into()),
+            }
+        }
+        Ok(folders)
+    }
+
+    fn input(&self) -> PathBuf {
+        self.input
+            .clone()
+            .unwrap_or_else(|| env_path("INPUT_DIR", "./input"))
+    }
+
+    fn output(&self) -> PathBuf {
+        self.output
+            .clone()
+            .unwrap_or_else(|| env_path("OUTPUT_DIR", "./output"))
+    }
+}
+
 fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
+    let usage = |e: anyhow::Error| anyhow::anyhow!("{e}\n{USAGE}");
     match args {
-        [] => Ok(Invocation::Watch),
-        [a] if a == "status" => Ok(Invocation::Status),
+        [a, rest @ ..] if a == "status" => Folders::parse(rest, &["--output"])
+            .map(Invocation::Status)
+            .map_err(usage),
         [a] if a == "--version" || a == "-V" => Ok(Invocation::Reply(format!("avet {VERSION}"))),
         [a] if a == "--help" || a == "-h" => Ok(Invocation::Reply(USAGE.into())),
         [a, rest @ ..] if a == "retitle" => retitle::Options::parse(rest)
             .map(Invocation::Retitle)
-            .map_err(|e| anyhow::anyhow!("{e}\n{USAGE}")),
-        _ => {
-            let args: Vec<_> = args.iter().map(|a| a.to_string_lossy()).collect();
-            anyhow::bail!(
-                "avet takes no argument other than --version, --help, status or retitle, got: {}\n{USAGE}",
-                args.join(" ")
-            );
-        }
+            .map_err(usage),
+        _ => Folders::parse(args, &["--input", "--output"])
+            .map(Invocation::Watch)
+            .map_err(usage),
     }
 }
 
@@ -482,7 +532,7 @@ fn ensure_dirs(input_dir: &std::path::Path, output_dir: &std::path::Path) -> Res
     };
     let inside = || {
         anyhow::anyhow!(
-            "OUTPUT_DIR {} is inside INPUT_DIR {}",
+            "the output folder {} is inside the input folder {}",
             output_dir.display(),
             input_dir.display()
         )

@@ -16,11 +16,13 @@ services:
 ```
 
 - The image needs Docker 23 or newer.
+- `dev` is rebuilt with every commit to `main`, so expect bugs and breaking changes. Until the first release it's the only tag.
 - Create `input/` and `output/` before the first start, owned by `user`. Docker creates missing ones owned by root.
 - On a host with SELinux, such as Fedora or openSUSE, add `security_opt: [label=disable]`.
 - `[target_quality]` needs a GPU, and scene detection is faster with one. For Intel or AMD, add `devices: ["/dev/dri:/dev/dri"]` and `group_add` with the ID of the host's `render` group (`getent group render`).
 - For an NVIDIA GPU, install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) and add `gpus: all`.
 - For notifications, run [Apprise API](https://github.com/caronc/apprise-api) as `caronc/apprise` beside avet, store the services under the key `avet` and set `NOTIFY_URL: http://apprise:8000/notify/avet`.
+- [Environment variables](environment-variables.md#docker) go under `environment`.
 - `docker compose pull` gets the newest build.
 - `docker compose stop` ends avet after 10 s, or after `stop_grace_period`.
 
@@ -35,12 +37,6 @@ docker compose run --rm avet retitle --profile /input/movies --apply "/output/Th
 
 - `status` works with `docker compose exec`, not with `docker compose run`.
 
-## Defaults in the image
+## Licenses
 
-| Variable | Value |
-|---|---|
-| `INPUT_DIR` | `/input` |
-| `OUTPUT_DIR` | `/output` |
-| `STATUS_VIEW` | `0` |
-
-The other variables in the [README](../README.md#environment-variables) keep their defaults.
+The image ships the same software as the AppImage, each under its own license. The license texts are in `/usr/share/licenses/` and `/usr/share/doc/`.

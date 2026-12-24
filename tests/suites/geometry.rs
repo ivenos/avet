@@ -178,7 +178,7 @@ fn anamorphic_wide_scaled(t: T) {
     );
 }
 
-// a rotated or mirrored picture fails, as ADR-0001 leaves it out
+// a rotated or mirrored picture fails, as the supported sources leave it out
 #[rstest]
 #[case::rot90("rot90")]
 #[case::hflip("hflip")]

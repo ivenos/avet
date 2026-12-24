@@ -565,7 +565,7 @@ options = { compression_level = 13 }
     t.assert_file_exists(&job.output.join(".avet_test/.failed"));
 }
 
-// encoding a track with more than 8 channels fails, as ADR-0001 leaves it out
+// encoding a track with more than 8 channels fails, as the supported sources leave it out
 #[rstest]
 #[case::flac("flac")]
 #[case::libopus("libopus")]

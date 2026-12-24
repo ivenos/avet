@@ -79,7 +79,7 @@ fn scaled_chroma(t: T) {
     t.assert_stream_value(&out, "v:0", "stream=chroma_location", "left");
 }
 
-// what ADR-0001 leaves out fails before the source is indexed, a frame rate avet counts from the index before the scenes are detected
+// what the supported sources leave out fails before the source is indexed, a frame rate avet counts from the index before the scenes are detected
 #[rstest]
 #[case::pattern_rgb("pattern_rgb.mkv", "the video is RGB", "indexing")]
 #[case::pattern_gray("pattern_gray.mkv", "the video is grayscale", "indexing")]

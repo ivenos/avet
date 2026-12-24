@@ -151,8 +151,10 @@ fn a_multi_line_error_behind_the_name_keeps_its_lines() {
 fn reply(args: &[std::ffi::OsString]) -> Result<Option<String>> {
     Ok(match invocation(args)? {
         Invocation::Reply(reply) => Some(reply),
-        Invocation::Watch => None,
-        Invocation::Status => Some("status".into()),
+        Invocation::Watch(folders) if folders == Folders::default() => None,
+        Invocation::Watch(folders) => Some(format!("watch {folders:?}")),
+        Invocation::Status(folders) if folders == Folders::default() => Some("status".into()),
+        Invocation::Status(folders) => Some(format!("status {folders:?}")),
         Invocation::Retitle(options) => Some(format!("retitle {options:?}")),
     })
 }
@@ -206,6 +208,33 @@ fn status_is_a_subcommand_and_the_name_avet_can_be_started_under() {
     assert!(run("status", &["--version"]).is_err());
     assert!(run("avet", &["status", "now"]).is_err());
     assert!(USAGE.contains("avet status"));
+}
+
+#[test]
+fn the_options_set_the_folders() {
+    let run = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(std::ffi::OsString::from).collect();
+        invocation(&args)
+    };
+    let error = |args: &[&str]| run(args).err().unwrap().to_string();
+    match run(&["--output", "/mnt/av1", "--input", "/mnt/My Videos"]).unwrap() {
+        Invocation::Watch(folders) => {
+            assert_eq!(folders.input(), std::path::Path::new("/mnt/My Videos"));
+            assert_eq!(folders.output(), std::path::Path::new("/mnt/av1"));
+        }
+        _ => panic!("the folders did not start avet"),
+    }
+    match run(&["status", "--output", "/mnt/av1"]).unwrap() {
+        Invocation::Status(folders) => {
+            assert_eq!(folders.output(), std::path::Path::new("/mnt/av1"));
+        }
+        _ => panic!("status was not recognized"),
+    }
+    assert!(error(&["--input"]).starts_with("--input needs a folder"));
+    assert!(error(&["--output", ""]).starts_with("--output needs a folder"));
+    assert!(error(&["--input", "a", "b"]).starts_with("unknown argument b"));
+    assert!(error(&["status", "--input", "a"]).starts_with("unknown argument --input"));
+    assert!(error(&["status", "--input", "a"]).contains("usage:"));
 }
 
 #[test]

@@ -345,6 +345,39 @@ fn dropped_frame_rate(t: T, #[case] container: &str) {
     t.assert_stream_value(&job.result(), "v:0", "stream=r_frame_rate", "24000/1001");
 }
 
+// dropped frames copied into AVI: the file states 1000 fps, its frames play at 25
+#[rstest]
+fn avi_dropped_frames(t: T) {
+    let job = t.job();
+    let base = t.dir.join("base.mkv");
+    let dropped = t.dir.join("dropped.mkv");
+    let source = t.dir.join("source.avi");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=25 -frames:v 240 -pix_fmt yuv420p")
+        .args("-c:v mpeg4 -q:v 3 -g 12 -bf 0")
+        .arg(&base)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(&base)
+        .args("-c copy -bsf:v")
+        .arg(r"noise=drop=between(n\,105\,107)")
+        .arg(&dropped)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(&dropped)
+        .args("-c copy")
+        .arg(job.source("test.avi"))
+        .output();
+    copy(&job.source("test.avi"), &source);
+    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 40\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_log_contains("variable frame rate");
+    t.assert_frame_times_match(&job.result(), &source);
+    t.assert_stream_value(&job.result(), "v:0", "stream=r_frame_rate", "25/1");
+}
+
 // AVI with B-frames: the size limit reads the Matroska copy, whose packets all have times
 #[rstest]
 fn avi_size_limit(t: T) {

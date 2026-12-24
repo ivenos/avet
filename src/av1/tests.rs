@@ -493,6 +493,34 @@ fn the_sequence_header_is_found_in_a_first_packet_with_or_without_its_av1c() {
     assert_eq!(first_sequence_header(&[]), None);
 }
 
+#[test]
+fn the_grain_check_reads_from_ten_frames_spread_over_the_video_and_each_point_once() {
+    let at_24_fps: Vec<f64> = (0..240).map(|n| f64::from(n) * 1000.0 / 24.0).collect();
+    assert_eq!(
+        grain_sample_secs(&at_24_fps),
+        [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    );
+    assert_eq!(grain_sample_secs(&[40.0, 80.0, 120.0]), [0.04, 0.08, 0.12]);
+    assert!(grain_sample_secs(&[]).is_empty());
+}
+
+#[test]
+fn only_film_grain_side_data_counts_as_grain() {
+    let probe = |json: &str| {
+        serde_json::from_str::<GrainProbe>(json)
+            .unwrap()
+            .applies_film_grain()
+    };
+    assert!(probe(
+        r#"{"frames": [{}, {"side_data_list": [{"side_data_type": "Film grain parameters", "components": [{}, {}, {}]}]}]}"#
+    ));
+    assert!(!probe(
+        r#"{"frames": [{}, {"side_data_list": [{"side_data_type": "Mastering display metadata"}]}]}"#
+    ));
+    assert!(!probe(r#"{"frames": [{}, {}]}"#));
+    assert!(!probe("{}"));
+}
+
 fn model(lag: u8, y_scaling: u8) -> GrainModel {
     let n = 2 * usize::from(lag) * (usize::from(lag) + 1);
     GrainModel {

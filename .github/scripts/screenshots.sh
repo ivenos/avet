@@ -41,6 +41,7 @@ lp = 3
 [target_quality]
 jod = 9.5
 max_cambi = 5
+probe_preset = 6
 
 [scene_detection]
 extra_split = 96
@@ -78,21 +79,23 @@ echo "== avet =="
 docker run -d --name "$NAME" --security-opt label=disable --user "$(id -u):$(id -g)" --cpus 12 \
     ${GPUS:+--gpus "$GPUS"} -v "$WORK/input:/input" -v "$WORK/output:/output" -e POLL_INTERVAL=5 "$NAME" >/dev/null
 
-printf 'waiting for the second film'
+printf 'waiting until a third of the second film is done'
 i=0
-until docker logs "$NAME" 2>&1 | grep -q '\[Coastline (2023)\] encoding:'; do
+until docker exec "$NAME" status 2>/dev/null | awk '
+    /Coastline/ { film = 1 }
+    film && match($0, /chunk +[0-9]+\/[0-9]+/) { split(substr($0, RSTART + 5, RLENGTH - 5), chunks, "/"); exit }
+    END { exit !(chunks[2] && chunks[1] * 3 >= chunks[2]) }'; do
     i=$((i + 1))
-    if [ "$i" -gt 300 ] || [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != true ]; then
+    if [ "$i" -gt 600 ] || [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" != true ]; then
         echo
         docker logs --tail 20 "$NAME" >&2
-        echo "avet did not start encoding the second film" >&2
+        echo "avet did not encode a third of the second film" >&2
         exit 1
     fi
     printf '.'
     sleep 2
 done
 echo
-sleep 8
 
 echo "== recording =="
 script -q -c "stty rows 40 cols $COLS; timeout 45 docker exec -it $NAME status" "$WORK/status.raw" >/dev/null

@@ -4,24 +4,79 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The new version, such as 1.5.0 or 2.0.0-rc.1. Empty takes the version that the Unreleased heading names
+        description: The new version, such as 1.5.0 or 2.0.0-rc.1, or the version of a tag without a published release. If empty, the version in the Unreleased heading
         required: false
         type: string
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
 
 concurrency:
   group: release
+  queue: max
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      name: ${{ steps.check.outputs.name }}
+      sha: ${{ steps.check.outputs.sha }}
+      new: ${{ steps.check.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        # If this run waited for another release, github.sha doesn't include the commit of that release.
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: main
+
+      - name: Check the version
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Start the release from main"
+            exit 1
+          fi
+          [ -n "$VERSION" ] || VERSION=$(sed -n 's/^## \[Unreleased\] (\(.*\))$/\1/p' CHANGELOG.md)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Enter the version, or add it to the Unreleased heading"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            published=$(gh release list --limit 1000 --exclude-drafts --json tagName --jq '.[].tagName')
+            if grep -qxF -- "v$VERSION" <<< "$published"; then
+              echo "::error::v$VERSION is published already"
+              exit 1
+            fi
+            git checkout -q "v$VERSION"
+            sh .github/scripts/changelog.sh notes "$VERSION" > /dev/null
+            echo "v$VERSION has no published release yet, so this run builds it again."
+          else
+            sh .github/scripts/crate-changelog.sh
+            sh .github/scripts/changelog.sh check
+            sh .github/scripts/changelog.sh release "$VERSION"
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+          newest=$({ git tag -l 'v*'; echo "v$VERSION"; } | grep -v -- - | sort -V | tail -n 1)
+          if [[ $VERSION != *-* && $newest != "v$VERSION" ]]; then
+            echo "::error::$newest is newer than $VERSION"
+            exit 1
+          fi
+          echo "name=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: version
     uses: ./.github/workflows/test.yml
+    with:
+      revision: ${{ needs.version.outputs.sha }}
 
   tag:
-    needs: test
+    needs: [version, test]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -32,35 +87,31 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          ref: ${{ needs.version.outputs.sha }}
 
-      - name: Stamp the changelog and tag the commit
+      - name: Write the version to the changelog and tag the commit
         id: stamp
         env:
-          VERSION: ${{ inputs.version }}
+          NAME: ${{ needs.version.outputs.name }}
+          NEW: ${{ needs.version.outputs.new }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            sh .github/scripts/changelog.sh notes "${GITHUB_REF_NAME#v}" > /dev/null
-            echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::A release is started from main"
-            exit 1
-          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          [ "$NEW" = true ] || exit 0
           sh .github/scripts/crate-changelog.sh
-          [ -n "$VERSION" ] || VERSION=$(sed -n 's/^## \[Unreleased\] (\(.*\))$/\1/p' CHANGELOG.md)
-          if [ -z "$VERSION" ]; then
-            echo "::error::Enter the version, or name it in the Unreleased heading"
-            exit 1
-          fi
-          sh .github/scripts/changelog.sh release "$VERSION"
-          sh .github/scripts/changelog.sh notes "$VERSION" > /dev/null
+          sh .github/scripts/changelog.sh release "${NAME#v}"
+          sh .github/scripts/changelog.sh notes "${NAME#v}" > /dev/null
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff --quiet CHANGELOG.md || git commit -m "chore: release $VERSION" CHANGELOG.md
-          git tag -a "v$VERSION" -m "v$VERSION"
-          git push --atomic origin HEAD:main "v$VERSION"
-          echo "name=v$VERSION" >> "$GITHUB_OUTPUT"
+          refs=("$NAME")
+          if ! git diff --quiet CHANGELOG.md; then
+            git commit -m "chore: release ${NAME#v}" CHANGELOG.md
+            refs=(HEAD:main "$NAME")
+          fi
+          git tag -a "$NAME" -m "$NAME"
+          if ! git push --atomic origin "${refs[@]}"; then
+            echo "::error::main or the tags changed during this run, start the Release workflow again"
+            exit 1
+          fi
 
   image:
     needs: tag

@@ -402,6 +402,13 @@ pub fn end() {
     state().job = None;
 }
 
+pub fn source_size(source: &Path) {
+    let bytes = file_size(source);
+    if let Some(job) = &mut state().job {
+        job.view.source_bytes = bytes;
+    }
+}
+
 pub fn describe(source: String, output: String) {
     if let Some(job) = &mut state().job {
         job.view.source = source;

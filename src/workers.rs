@@ -69,7 +69,7 @@ fn split(
     }
 }
 
-fn available_ram_gib() -> f64 {
+pub fn available_ram_gib() -> f64 {
     let host = meminfo_available_gib().unwrap_or(1.0);
     match cgroup_available_gib(Path::new("/sys/fs/cgroup"), &own_cgroup_paths()) {
         Some(limit) => host.min(limit),

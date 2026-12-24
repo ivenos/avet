@@ -189,6 +189,7 @@ pub struct VideoSettings<'a> {
     pub input_depth: u8,
     pub crop: Option<(u32, u32, u32, u32)>,
     pub scale: Option<(u32, u32)>,
+    pub film_grain: bool,
     pub deinterlace: Option<&'a str>,
     pub crfs: Option<&'a [f64]>,
 }
@@ -219,6 +220,9 @@ pub fn video_settings(s: &VideoSettings) -> String {
         s.scale
             .map_or_else(|| "scale=none".into(), |(w, h)| format!("scale={w}x{h}")),
     );
+    if s.film_grain {
+        items.push("film-grain=measured".into());
+    }
     if let Some(order) = s.deinterlace {
         items.push(format!("deinterlace={order}"));
     }

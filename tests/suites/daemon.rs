@@ -70,6 +70,20 @@ fn write_at(file: &Path, offset: u64, data: &[u8]) {
         .unwrap_or_else(|error| panic!("write into {}: {error}", file.display()));
 }
 
+fn write_sparse(file: &Path, data: &[u8]) {
+    use std::os::unix::fs::FileExt;
+    let out = std::fs::File::create(file)
+        .unwrap_or_else(|error| panic!("create {}: {error}", file.display()));
+    out.set_len(data.len() as u64)
+        .unwrap_or_else(|error| panic!("size {}: {error}", file.display()));
+    for (i, page) in data.chunks(4096).enumerate() {
+        if page.iter().any(|&b| b != 0) {
+            out.write_all_at(page, i as u64 * 4096)
+                .unwrap_or_else(|error| panic!("write into {}: {error}", file.display()));
+        }
+    }
+}
+
 fn chmod(file: &Path, mode: u32) {
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode))
         .unwrap_or_else(|error| panic!("chmod {}: {error}", file.display()));
@@ -317,8 +331,8 @@ fn stalled(t: T) {
 }
 
 // files that hold still while they look unfinished: an AVI ffmpeg wrote to a pipe is whole, a MOV that ends in PCM silence
-// is taken after the wait, an MKV cut short fails until it grows and again when a new copy stalls, an MKV whose second half
-// is zeros fails, and a sparse file with a gap keeps waiting
+// and a sparse copy whose gaps are PCM silence are taken after the wait, an MKV cut short fails until it grows and again
+// when a new copy stalls, and an MKV whose second half is zeros or that has a gap where its clusters should be fails
 #[rstest]
 fn stalled_verdicts(t: T) {
     let job = setup(
@@ -341,6 +355,15 @@ fn stalled_verdicts(t: T) {
         .args("-movflags +faststart")
         .arg(job.input.join("p/silence.mov"))
         .output();
+    let quiet = t.dir.join("quiet.mkv");
+    t.ffmpeg()
+        .args("-nostdin -hide_banner -loglevel error")
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24:duration=4")
+        .args("-f lavfi -i anullsrc=r=48000:cl=stereo:nb_samples=4800 -t 4")
+        .args("-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a pcm_s16le")
+        .arg(&quiet)
+        .output();
+    write_sparse(&job.input.join("p/sparse.mkv"), &bytes(&quiet));
     let mkv = bytes(&t.fixture("pattern.mkv"));
     let cut = job.input.join("p/cut.mkv");
     let gap = job.input.join("p/gap.mkv");
@@ -363,6 +386,15 @@ fn stalled_verdicts(t: T) {
     if !avet.wait_for_log("[silence] done", 120) {
         t.fail("verdicts: the MOV that ends in silence was not encoded");
     }
+    if !avet.wait_for_log(
+        "[sparse] /input/p/sparse.mkv has had gaps for 5s without changing, all where its container allows zeros",
+        120,
+    ) {
+        t.fail("verdicts: the sparse copy whose gaps are silence was not taken");
+    }
+    if !avet.wait_for_log("[sparse] done", 120) {
+        t.fail("verdicts: the sparse copy whose gaps are silence was not encoded");
+    }
     if !avet.wait_for_log("[cut] job failed - the source stays", 120) {
         t.fail("verdicts: the MKV cut short did not fail");
     }
@@ -383,6 +415,18 @@ fn stalled_verdicts(t: T) {
             marker.trim_end_matches('\n')
         ));
     }
+    if !avet.wait_for_log("[gap] job failed - the source stays", 120) {
+        t.fail("verdicts: the MKV with a gap where its clusters should be did not fail");
+    }
+    let marker = read(&job.output.join(".avet_gap/.failed"));
+    if !marker.contains(
+        "has gaps no data was written to where its data should be and hasn't changed for 5s",
+    ) {
+        t.fail(format!(
+            "verdicts: the marker of the MKV with a gap holds '{}'",
+            marker.trim_end_matches('\n')
+        ));
+    }
     write(&cut, &mkv[..mkv.len() * 3 / 5]);
     if !avet.wait_for_log_count("[cut] job failed - the source stays", 2, 120) {
         t.fail("verdicts: the MKV copied again and cut short again did not fail");
@@ -395,9 +439,9 @@ fn stalled_verdicts(t: T) {
     t.assert_log_contains(
         "[gap] /input/p/gap.mkv has gaps no data was written to - waiting for the copy to finish",
     );
-    t.assert_dir_not_exists(&job.output.join(".avet_gap"));
     t.assert_video_frames(&job.output.join("piped.mkv"), 48);
     t.assert_video_frames(&job.output.join("silence.mkv"), 48);
+    t.assert_video_frames(&job.output.join("sparse.mkv"), 96);
     t.assert_video_frames(&job.output.join("cut.mkv"), 240);
 }
 
@@ -858,7 +902,7 @@ fn refused(t: T) {
     if rc == 0 || rc == 124 {
         t.fail(format!("nested: avet started anyway (rc {rc})"));
     }
-    t.assert_log_contains("is inside INPUT_DIR");
+    t.assert_log_contains("is inside the input folder");
     if job.input.join("p/out").exists() {
         t.fail("nested: the refused output folder was created");
     }
@@ -866,9 +910,7 @@ fn refused(t: T) {
     if rc == 0 || rc == 124 {
         t.fail(format!("argument: avet started anyway (rc {rc})"));
     }
-    t.assert_log_contains(
-        "takes no argument other than --version, --help, status or retitle, got: --help-me",
-    );
+    t.assert_log_contains("unknown argument --help-me");
     let rc = start_once(avet_for(&t, &job).args("--version --version"));
     if rc == 0 || rc == 124 {
         t.fail(format!("two arguments: avet took them (rc {rc})"));
@@ -877,7 +919,7 @@ fn refused(t: T) {
     if rc != 0 {
         t.fail(format!("--help: exited with {rc}"));
     }
-    t.assert_log_contains("usage: avet [--version | --help]");
+    t.assert_log_contains("usage: avet [--input FOLDER] [--output FOLDER]");
     let job = setup(&t, "readonly", PROFILE);
     chmod(&job.input, 0o555);
     let rc = start_once(avet_for(&t, &job));
@@ -885,7 +927,15 @@ fn refused(t: T) {
     if rc == 0 || rc == 124 {
         t.fail(format!("read-only input: avet started anyway (rc {rc})"));
     }
-    t.assert_log_contains("INPUT_DIR /input has to be writable");
+    t.assert_log_contains("the input folder /input has to be writable");
+    let job = setup(&t, "readonly-output", PROFILE);
+    chmod(&job.output, 0o555);
+    let rc = start_once(avet_for(&t, &job));
+    chmod(&job.output, 0o755);
+    if rc == 0 || rc == 124 {
+        t.fail(format!("read-only output: avet started anyway (rc {rc})"));
+    }
+    t.assert_log_contains("the output folder /output has to be writable");
 }
 
 // SIGTERM while idle: the poll sleep ends with it, it is not slept out

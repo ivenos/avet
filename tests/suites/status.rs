@@ -1,6 +1,8 @@
 //! What a user sees of a running avet: the log at its default level and `status`.
 
-use avet_tests::{Job, LABEL, T, copy, docker, image, sleep};
+use std::io::Write;
+
+use avet_tests::{Job, LABEL, T, copy, docker, image, sleep, write};
 use rstest::rstest;
 
 use crate::t;
@@ -199,6 +201,48 @@ fn status(t: T) {
             alone.text()
         ));
     }
+}
+
+// a file still being copied in when its job begins shows the size it has once the copy is done, not the one it began with
+#[rstest]
+fn grown_size(t: T) {
+    let job = setup(
+        &t,
+        "grown",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    let source = std::fs::read(t.fixture("pattern.mkv")).expect("read pattern.mkv");
+    let file = job.input.join("p/grown.mkv");
+    let append = |data: &[u8]| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .and_then(|mut f| f.write_all(data))
+            .expect("append to grown.mkv");
+    };
+    let mut written = source.len() / 10;
+    write(&file, &source[..written]);
+    let avet = t
+        .avet(&job.input, &job.output)
+        .stable_interval_ms("1000")
+        .cpus("0.5")
+        .start(2);
+    while written < source.len() && !avet.logs().contains("[grown] file is still being written") {
+        let next = (written + 100_000).min(source.len());
+        append(&source[written..next]);
+        written = next;
+        sleep(0.3);
+    }
+    append(&source[written..]);
+    if !avet.wait_for_log("[grown] encoding:", 240) {
+        t.fail("grown: the job did not get to the encode");
+    }
+    let frame = avet.exec().arg("status").both();
+    let size = format!("· {:.1} MB", source.len() as f64 / 1e6);
+    if !frame.contains(&size) {
+        t.fail(format!("grown: the frame does not show {size}: {frame}"));
+    }
+    avet.kill();
 }
 
 // target quality probes leave the job's progress alone: while its only chunk is probed, the job stays at 0 %

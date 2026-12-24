@@ -265,8 +265,13 @@
           "type": "boolean"
         },
         "dv": {
+          "default": true,
+          "description": "Keep Dolby Vision, as AV1 profile 10. Values: `true`, `false`",
+          "type": "boolean"
+        },
+        "film_grain": {
           "default": false,
-          "description": "Carry Dolby Vision as AV1 profile 10. Values: `true`, `false`",
+          "description": "Give the video back the film grain it loses in the encode. Values: `true`, `false`",
           "type": "boolean"
         },
         "keep_temp": {

@@ -464,6 +464,64 @@ fn readme_values_name_the_schema_bounds() {
     assert!(checked > 20, "only {checked} values compared");
 }
 
+fn example(skip: &[&str]) -> toml::Table {
+    let text: String = include_str!("../docs/encode.example.toml")
+        .lines()
+        .map(|line| {
+            let setting = line.strip_prefix("# ").filter(|l| {
+                l.starts_with('[')
+                    || l.split_once(" = ")
+                        .is_some_and(|(key, _)| key.starts_with('"') || !key.contains(' '))
+            });
+            setting.unwrap_or(line)
+        })
+        .filter(|line| !skip.iter().any(|key| line.starts_with(key)))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    toml::from_str(&text).unwrap()
+}
+
+#[test]
+fn the_example_loads_as_it_is_and_with_every_setting_on() {
+    Config::from_str_for_test(include_str!("../docs/encode.example.toml")).unwrap();
+    let every = example(&crate::config::COLOR_KEYS);
+    Config::from_str_for_test(&toml::to_string(&every).unwrap()).unwrap();
+}
+
+#[test]
+fn the_example_shows_every_key_with_its_default() {
+    fn compare(table: &Value, example: &toml::Table, path: &str, checked: &mut usize) {
+        for (key, prop) in table["properties"].as_object().into_iter().flatten() {
+            let path = format!("{path}{key}");
+            // It takes the keys of [audio].
+            if path == "audio.lossless" {
+                assert!(example.contains_key(key));
+                continue;
+            }
+            let shown = example
+                .get(key)
+                .unwrap_or_else(|| panic!("docs/encode.example.toml has no `{path}`"));
+            if let Some(default) = prop.get("default") {
+                let shown = serde_json::to_value(shown).unwrap();
+                assert!(
+                    shown == *default
+                        || shown.as_f64().is_some_and(|v| default.as_f64() == Some(v)),
+                    "`{path}`: docs/encode.example.toml shows {shown}, the code has {default}"
+                );
+                *checked += 1;
+            }
+            if let toml::Value::Table(inner) = shown
+                && key != "bitrate"
+            {
+                compare(prop, inner, &format!("{path}."), checked);
+            }
+        }
+    }
+    let mut checked = 0;
+    compare(&generate(), &example(&[]), "", &mut checked);
+    assert!(checked > 20, "only {checked} defaults compared");
+}
+
 const BASE: &str = "encoder = \"svt-av1\"\n[audio]\ncodec = \"libopus\"\nbitrate = \"192k\"\n";
 
 fn validate_accepts(path: &[&str], value: &Value) -> bool {

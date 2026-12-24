@@ -320,6 +320,43 @@ fn cut_mid_gop(t: T) {
     }
 }
 
+// AV1 film grain strong enough to hide the cut between two flat grays: the scene detection decodes without it
+#[rstest]
+fn cut_under_film_grain(t: T) {
+    let job = t.job();
+    let table = t.dir.join("grain.tbl");
+    let ivf = t.dir.join("grain.ivf");
+    write(
+        &table,
+        "filmgrn1\nE 0 999999999999 1 1000 1\n\tp 0 6 0 8 0 1 128 192 256 128 192 256\n\tsY 2 0 255 255 255\n\tsCb 0\n\tsCr 0\n\tcY\n\tcCb 0\n\tcCr 0\n",
+    );
+    t.tool("sh")
+        .arg("-c")
+        .arg(format!(
+            "ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i color=c=0x646464:size=320x180:rate=24:d=2 -f lavfi -i color=c=0x747474:size=320x180:rate=24:d=2 -filter_complex [0][1]concat=n=2,format=yuv420p -f yuv4mpegpipe - | SvtAv1EncApp --input - --preset 8 --crf 10 --fgs-table {} -b {}",
+            table.display(),
+            ivf.display()
+        ))
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(&ivf)
+        .args("-c copy")
+        .arg(job.source("test.mkv"))
+        .output();
+    job.write_profile(
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\nkeep_temp = true\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains("film grain: the source's own is carried over");
+    let starts = spaced(&start_frames(&job.state("scenes.json")));
+    if starts != "0 48 " {
+        t.fail(format!(
+            "film grain: chunks start at '{starts}', the cut is at frame 48"
+        ));
+    }
+}
+
 // extra_split_sec = 0 disables the extra splitting
 #[rstest]
 fn no_extra_split(t: T) {

@@ -219,6 +219,11 @@ fn a_frame_turned_or_mirrored_by_its_display_matrix_is_refused() {
             "0       65536           0",
             "1048576           0  1073741824",
         ],
+        [
+            "98304           0           0",
+            "0       65536           0",
+            last,
+        ],
     ] {
         assert_eq!(refusal(upright), None, "{upright:?}");
     }
@@ -483,12 +488,14 @@ fn probe_json(json: &str) -> Result<ProbeOutput> {
 }
 
 #[test]
-fn a_cut_that_decodes_nothing_in_its_first_packets_is_probed_again_by_time() {
+fn a_cut_that_decodes_nothing_in_the_sample_window_is_probed_again_for_longer() {
     let mut asked = Vec::new();
     let info = detect_with(|interval| {
         asked.push(interval.to_string());
         probe_json(match interval {
-            "%+#48" => r#"{"streams": [{"codec_name": "hevc", "color_transfer": "smpte2084"}]}"#,
+            crate::interlace::SAMPLE_WINDOW => {
+                r#"{"streams": [{"codec_name": "hevc", "color_transfer": "smpte2084"}]}"#
+            }
             _ => r#"{
                     "streams": [{"codec_name": "hevc", "color_transfer": "smpte2084"}],
                     "frames": [{"side_data_list": [
@@ -503,7 +510,7 @@ fn a_cut_that_decodes_nothing_in_its_first_packets_is_probed_again_by_time() {
         })
     })
     .unwrap();
-    assert_eq!(asked, ["%+#48", "%+10"]);
+    assert_eq!(asked, [crate::interlace::SAMPLE_WINDOW, "%+10"]);
     assert_eq!(info.hdr_type, "HDR10+");
     assert_eq!(info.content_light_level.as_deref(), Some("1000,400"));
     assert!(info.missing_static_metadata().is_empty());

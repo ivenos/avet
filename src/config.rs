@@ -40,30 +40,42 @@ pub enum VideoMode {
     Copy,
 }
 
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Deserialize, Clone)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default)]
 #[serde(deny_unknown_fields)]
 pub struct AvetConfig {
-    #[serde(default)]
     pub video: VideoMode,
-    #[serde(default)]
     pub dv: bool,
-    #[serde(default)]
     pub crop: bool,
-    #[serde(default)]
     pub keyint: bool,
-    #[serde(default, deserialize_with = "some_whole")]
+    #[serde(deserialize_with = "some_whole")]
     #[cfg_attr(test, schemars(range(min = 64)))]
     pub scale: Option<u32>,
-    #[serde(default, deserialize_with = "some_whole")]
+    #[serde(deserialize_with = "some_whole")]
     #[cfg_attr(test, schemars(extend("enum" = [8, 10])))]
     pub bit_depth: Option<u8>,
-    #[serde(default)]
+    pub film_grain: bool,
     pub keep_temp: bool,
-    #[serde(default)]
     pub provenance: bool,
-    #[serde(default)]
     pub strip: Vec<Strip>,
+}
+
+impl Default for AvetConfig {
+    fn default() -> Self {
+        Self {
+            video: VideoMode::default(),
+            dv: true,
+            crop: false,
+            keyint: false,
+            scale: None,
+            bit_depth: None,
+            film_grain: false,
+            keep_temp: false,
+            provenance: false,
+            strip: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
@@ -188,6 +200,9 @@ fn encoder_params_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema 
     }
     schemars::json_schema!({ "type": "object", "properties": properties, "additionalProperties": true })
 }
+
+/// The film grain settings of the three encoders that add grain, all off at 0.
+const GRAIN_KEYS: [&str; 4] = ["film-grain", "fgs-table", "noise", "photon-noise"];
 
 pub(crate) const COLOR_KEYS: [&str; 5] = [
     "color-primaries",
@@ -601,11 +616,6 @@ impl Config {
         {
             bail!("avet.bit_depth must be 8 or 10 (got {d})");
         }
-        if self.avet.dv && self.avet.bit_depth == Some(8) {
-            bail!(
-                "avet.dv cannot be combined with avet.bit_depth = 8: AV1 Dolby Vision is 10-bit only"
-            );
-        }
         if self.encoder == Some(Encoder::SvtAv1Essential) && self.avet.bit_depth == Some(8) {
             bail!(
                 "encoder = \"svt-av1-essential\" cannot be combined with avet.bit_depth = 8: it encodes 10-bit only"
@@ -640,6 +650,17 @@ impl Config {
                     color_key_example(key)
                 );
             }
+        }
+        if self.avet.film_grain
+            && let Some(key) = GRAIN_KEYS.into_iter().find(|k| {
+                self.encoder_params
+                    .get(*k)
+                    .is_some_and(|v| toml_value_to_arg(v) != "0")
+            })
+        {
+            bail!(
+                "avet.film_grain cannot be combined with encoder_params.{key}: a video has only one film grain"
+            );
         }
         if let Some(tq) = &self.target_quality {
             if self.avet.video == VideoMode::Copy {

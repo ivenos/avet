@@ -108,6 +108,8 @@ struct FfprobeStream {
 struct FfprobeTags {
     language: Option<String>,
     title: Option<String>,
+    /// ffmpeg's MP4 demuxer reports a track name as `name`.
+    name: Option<String>,
     #[serde(rename = "BPS")]
     bps: Option<String>,
     #[serde(rename = "BPS-eng")]
@@ -340,14 +342,17 @@ fn probe_dispositions(
     )
 }
 
+/// By default ffmpeg reads 5 MB and 5 s of a file, 7 s of an MPEG-TS, to find each stream's parameters.
+const LATE_TRACKS: &[&str] = &["-analyzeduration", "300M", "-probesize", "1G"];
+
 /// ffprobe otherwise keeps every packet it reads while it looks for the streams.
 pub const STREAMS_ONLY: &[&str] = &["-fflags", "+nobuffer"];
 
-fn probe_audio_tracks(source_file: &Path) -> Result<Vec<AudioTrack>> {
+fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioTrack>> {
     let parsed: FfprobeOutput = crate::ext::ffprobe_json(
-        &[STREAMS_ONLY, &["-v", "error",
+        &[options, STREAMS_ONLY, &["-v", "error",
           "-show_entries",
-          "stream=codec_type,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,BPS,BPS-eng:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
+          "stream=codec_type,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,name,BPS,BPS-eng:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
           "-of", "json"]].concat(),
         source_file,
     )?;
@@ -369,7 +374,7 @@ fn probe_audio_tracks(source_file: &Path) -> Result<Vec<AudioTrack>> {
             sample_fmt: s.sample_fmt.unwrap_or_default(),
             initial_padding: s.initial_padding.unwrap_or(0),
             language: s.tags.language,
-            title: s.tags.title,
+            title: s.tags.title.or(s.tags.name),
             bit_rate: [s.bit_rate, s.tags.bps, s.tags.bps_eng]
                 .into_iter()
                 .flatten()
@@ -427,6 +432,7 @@ fn switched_layout(
     source_file: &Path,
     audio_index: usize,
     span: Option<(f64, f64)>,
+    options: &[&str],
 ) -> Result<Option<(String, u32)>> {
     #[derive(Deserialize)]
     struct Probe {
@@ -447,17 +453,21 @@ fn switched_layout(
     }
     let probe: Probe = crate::ext::ffprobe_json(
         &[
-            "-v",
-            "error",
-            "-select_streams",
-            &format!("a:{audio_index}"),
-            "-read_intervals",
-            &intervals.join(","),
-            "-show_entries",
-            "frame=channels,channel_layout",
-            "-of",
-            "json",
-        ],
+            options,
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                &format!("a:{audio_index}"),
+                "-read_intervals",
+                &intervals.join(","),
+                "-show_entries",
+                "frame=channels,channel_layout",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
         source_file,
     )
     .with_context(|| format!("probe the channel layouts of audio track {audio_index}"))?;
@@ -476,11 +486,12 @@ fn switched_layout(
 }
 
 /// Into a seekable sink: into a pipe the muxer cannot finish ADTS AAC's header and refuses it.
-fn copies_into_matroska(source_file: &Path, audio_index: usize) -> Result<bool> {
+fn copies_into_matroska(source_file: &Path, audio_index: usize, options: &[&str]) -> Result<bool> {
     use std::os::unix::process::ExitStatusExt;
 
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(options)
         .arg("-i")
         .arg(source_file)
         .args([
@@ -516,7 +527,7 @@ fn pcm_codec(track: &AudioTrack) -> &'static str {
 }
 
 /// Encoder priming or audio before an MP4 edit; a codec delay reaches Matroska by itself.
-fn preroll_packets(source_file: &Path, track: &AudioTrack) -> Result<usize> {
+fn preroll_packets(source_file: &Path, track: &AudioTrack, options: &[&str]) -> Result<usize> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
@@ -535,17 +546,21 @@ fn preroll_packets(source_file: &Path, track: &AudioTrack) -> Result<usize> {
 
     let probe: Probe = crate::ext::ffprobe_json(
         &[
-            "-v",
-            "error",
-            "-select_streams",
-            &format!("a:{}", track.audio_index),
-            "-read_intervals",
-            "%+30",
-            "-show_entries",
-            "packet=duration_time:packet_side_data=skip_samples",
-            "-of",
-            "json",
-        ],
+            options,
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                &format!("a:{}", track.audio_index),
+                "-read_intervals",
+                "%+30",
+                "-show_entries",
+                "packet=duration_time:packet_side_data=skip_samples",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
         source_file,
     )?;
     let Some(skip) = probe
@@ -827,6 +842,7 @@ fn encoded_layout(
     source_file: &Path,
     audio_index: usize,
     encoder: &Encoder,
+    options: &[&str],
     scratch: &Path,
 ) -> Result<Option<Written>> {
     #[derive(Deserialize)]
@@ -851,6 +867,7 @@ fn encoded_layout(
         "-t",
         "1",
     ])
+    .args(options)
     .arg("-i")
     .arg(source_file)
     .args(["-map", &format!("0:a:{audio_index}")]);
@@ -906,6 +923,7 @@ struct PlannedTrack {
 
 pub struct AudioPlan {
     tracks: Vec<PlannedTrack>,
+    probe: &'static [&'static str],
     stem: String,
 }
 
@@ -942,16 +960,27 @@ pub fn plan(
 ) -> Result<AudioPlan> {
     let none = || AudioPlan {
         tracks: vec![],
+        probe: &[],
         stem: stem.to_owned(),
     };
-    let tracks = probe_audio_tracks(source_file).context("probe audio tracks")?;
+    let mut tracks = probe_audio_tracks(source_file, &[]).context("probe audio tracks")?;
     if tracks.is_empty() {
         return Ok(none());
     }
-    // An MPEG-TS can announce a stream it never carries.
-    let (tracks, empty): (Vec<AudioTrack>, Vec<AudioTrack>) = tracks
-        .into_iter()
-        .partition(|t| t.sample_rate > 0 && t.channels.unwrap_or(0) > 0);
+    // An MPEG-TS can announce a stream it never carries, or start one late.
+    let described = |t: &&AudioTrack| t.sample_rate > 0 && t.channels.unwrap_or(0) > 0;
+    let mut probe: &'static [&'static str] = &[];
+    if !tracks.iter().all(|t| described(&t)) {
+        let deeper = probe_audio_tracks(source_file, LATE_TRACKS)
+            .context("probe audio tracks that start late")?;
+        if deeper.len() == tracks.len()
+            && deeper.iter().filter(described).count() > tracks.iter().filter(described).count()
+        {
+            (tracks, probe) = (deeper, LATE_TRACKS);
+        }
+    }
+    let (tracks, empty): (Vec<AudioTrack>, Vec<AudioTrack>) =
+        tracks.into_iter().partition(|t| described(&t));
     for t in empty {
         tracing::warn!(
             "[{stem}] audio track {} ({}) has no sample rate or channel count - skipped",
@@ -1016,7 +1045,7 @@ pub fn plan(
         let format = crate::title::audio_format(&track.codec_name, track.profile.as_deref());
         let r = config.resolve(&track.codec_name, &format, lossless);
         let action = if r.mode == AudioMode::Copy || !decodable {
-            if copies_into_matroska(source_file, track.audio_index)? {
+            if copies_into_matroska(source_file, track.audio_index, probe)? {
                 if r.mode == AudioMode::Encode {
                     tracing::warn!(
                         "[{stem}] audio track {} ({}): ffmpeg cannot decode it - copied instead",
@@ -1024,7 +1053,7 @@ pub fn plan(
                         track.codec_name
                     );
                 }
-                let preroll = preroll_packets(source_file, &track).with_context(|| {
+                let preroll = preroll_packets(source_file, &track, probe).with_context(|| {
                     format!("probe the priming of audio track {}", track.audio_index)
                 })?;
                 Action::Copy { preroll }
@@ -1061,7 +1090,7 @@ pub fn plan(
                 span = Some(lenient(source_span(source_file), stem, &what)?.flatten());
             }
             let switched = lenient(
-                switched_layout(source_file, track.audio_index, span.flatten()),
+                switched_layout(source_file, track.audio_index, span.flatten(), probe),
                 stem,
                 &what,
             )?
@@ -1113,7 +1142,7 @@ pub fn plan(
                         filter: layout.as_ref().map(|(_, f)| f.as_str()),
                         bits: track.bits_per_raw_sample,
                     };
-                    match encoded_layout(source_file, track.audio_index, &encoder, scratch) {
+                    match encoded_layout(source_file, track.audio_index, &encoder, probe, scratch) {
                         Ok(written) => written,
                         Err(e) if crate::job::is_transient(&e) => return Err(e),
                         Err(e) => {
@@ -1183,6 +1212,7 @@ pub fn plan(
 
     Ok(AudioPlan {
         tracks: planned,
+        probe,
         stem: stem.to_owned(),
     })
 }
@@ -1308,6 +1338,7 @@ pub fn extract(
 
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(plan.probe)
         .arg("-i")
         .arg(source_file);
 
@@ -1343,6 +1374,10 @@ pub fn extract(
                 cmd.args([format!("-c:a:{out_idx}"), (*codec).to_string()]);
             }
             Action::Encode { .. } => encode_args(&mut cmd, out_idx, t),
+        }
+        // ffmpeg's Matroska muxer writes the `name` of an MP4 track as a tag, not as the track name.
+        if let (Action::Copy { .. } | Action::Pcm { .. }, Some(title)) = (&t.action, &t.title) {
+            cmd.args([format!("-metadata:s:a:{out_idx}"), format!("title={title}")]);
         }
     }
 
@@ -1691,6 +1726,7 @@ pub fn check_encoders(source_file: &Path, plan: &AudioPlan) -> Result<()> {
     }
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-t", "1"])
+        .args(plan.probe)
         .arg("-i")
         .arg(source_file);
     for t in &tracks {
@@ -2180,6 +2216,7 @@ pub struct Sources {
     pub tracks_options: Vec<OsString>,
     pub source_options: Vec<OsString>,
     pub captions: Option<crate::subtitle::Captions>,
+    probe: &'static [&'static str],
     stem: String,
 }
 
@@ -2215,6 +2252,7 @@ impl Sources {
             tracks_options,
             source_options,
             captions: None,
+            probe: plan.probe,
             stem: plan.stem.clone(),
         }
     }
@@ -2413,28 +2451,32 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
         (None, Some(i)) => format!("s:{i}"),
         (None, None) => return Ok(0),
     };
-    let probe = |path: &Path, spec: &str| -> Result<Probe> {
+    let probe = |path: &Path, spec: &str, options: &[&str]| -> Result<Probe> {
         crate::ext::ffprobe_json(
             &[
-                "-v",
-                "error",
-                "-select_streams",
-                spec,
-                "-show_entries",
-                "stream=start_time:format=format_name,start_time",
-                "-of",
-                "json",
-            ],
+                options,
+                &[
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    spec,
+                    "-show_entries",
+                    "stream=start_time:format=format_name,start_time",
+                    "-of",
+                    "json",
+                ],
+            ]
+            .concat(),
             path,
         )
         .context("probe the start of the extracted tracks")
     };
-    let source_probe = probe(source, &spec)?;
+    let source_probe = probe(source, &spec, sources.probe)?;
     let secs = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok());
     if source_probe.format.format_name != "mpegts" {
         return Ok(0);
     }
-    let extracted = probe(tracks_path, "0")?;
+    let extracted = probe(tracks_path, "0", &[])?;
     let (Some(first), Some(container), Some(kept)) = (
         secs(
             source_probe
