@@ -373,6 +373,52 @@ fn a_pq_or_hlg_transfer_from_the_first_frame_brings_its_primaries_and_matrix() {
     );
 }
 
+#[test]
+fn light_levels_the_bitstream_leaves_unknown_come_from_the_container() {
+    let levels = |stream: &str, frame: (u32, u32)| {
+        HdrInfo::from_probe(
+            serde_json::from_str(&format!(
+                r#"{{"streams": [{{"color_transfer": "smpte2084", "side_data_list": [{stream}]}}],
+                "frames": [{{"side_data_list": [{{"max_content": {}, "max_average": {}}}]}}]}}"#,
+                frame.0, frame.1
+            ))
+            .unwrap(),
+        )
+        .content_light_level
+        .unwrap()
+    };
+    let container = r#"{"max_content": 1000, "max_average": 400}"#;
+    assert_eq!(levels(container, (0, 0)), "1000,400");
+    assert_eq!(levels(container, (900, 300)), "900,300");
+    assert_eq!(levels(container, (900, 0)), "900,0");
+    assert_eq!(levels("", (0, 0)), "0,0");
+}
+
+#[test]
+fn an_mp4_gives_its_static_metadata_and_with_vp9_its_colors() {
+    let args = |codec: &str, range: &str, boxes: &str| {
+        let probe = serde_json::from_str(&format!(
+            r#"{{"streams": [{{"codec_name": "{codec}", "color_range": "{range}", "color_space": "bt2020nc",
+            "color_transfer": "smpte2084", "color_primaries": "bt2020", "side_data_list": [{boxes}]}}]}}"#
+        ))
+        .unwrap();
+        mkvmerge_color_args(&mp4_color_flags(probe), 1).join(" ")
+    };
+    let light = r#"{"max_content": 1000, "max_average": 400}"#;
+    assert_eq!(
+        args("hevc", "tv", light),
+        "--max-content-light 1:1000 --max-frame-light 1:400"
+    );
+    assert_eq!(args("hevc", "pc", ""), "");
+    assert_eq!(
+        args("hevc", "tv", r#"{"max_content": 0, "max_average": 0}"#),
+        ""
+    );
+    let vp9 = "--color-matrix-coefficients 1:9 --color-transfer-characteristics 1:16 --color-primaries 1:9 --color-range 1:";
+    assert_eq!(args("vp9", "tv", ""), format!("{vp9}1"));
+    assert_eq!(args("vp9", "pc", ""), format!("{vp9}2"));
+}
+
 fn change_in(frames: &str) -> Option<(&'static str, String, String)> {
     let probe: ProbeOutput = serde_json::from_str(&format!(r#"{{"frames": [{frames}]}}"#)).unwrap();
     color_change(&probe.frames)
@@ -708,7 +754,48 @@ fn t35_messages_wrap_both_kinds_and_skip_what_is_not_carried() {
 }
 
 #[test]
-fn an_rpu_the_parser_rejects_or_panics_on_is_marked_unreadable() {
+fn an_rpu_of_any_length_is_wrapped_whole() {
+    use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlockLevel8;
+    use dolby_vision::rpu::generate::GenerateConfig;
+    let carry = DynamicHdr {
+        hdr10plus: false,
+        dolby_vision: true,
+    };
+    let mut lengths = Vec::new();
+    for trims in [
+        [25, 25, 19, 12, 19],
+        [25, 25, 19, 13, 19],
+        [25, 25, 25, 25, 25],
+    ] {
+        let trim = |(i, length): (usize, u64)| {
+            ExtMetadataBlock::Level8(ExtMetadataBlockLevel8 {
+                length,
+                target_display_index: i as u8 + 1,
+                ..Default::default()
+            })
+        };
+        let rpu = DoviRpu::profile81_config(&GenerateConfig {
+            length: 1,
+            default_metadata_blocks: trims.into_iter().enumerate().map(trim).collect(),
+            ..Default::default()
+        })
+        .unwrap();
+        let whole = rpu.write_rpu().unwrap();
+        lengths.push(whole.len());
+        let frame = FrameHdrMetadata {
+            dovi_rpu: Some(rpu.write_hevc_unspec62_nalu().unwrap()[2..].to_vec()),
+            hdr10plus: None,
+        };
+        let t35 = t35_messages(&frame, carry, geometry(None, None)).unwrap();
+        let wrapped = DoviRpu::parse_itu_t35_dovi_metadata_obu(&t35[0]).unwrap();
+        assert_eq!(wrapped.write_rpu().unwrap(), whole);
+    }
+    // With its prefix, so 256 bytes go into the EMDF container, whose size field takes a second group there.
+    assert!(lengths.contains(&257), "{lengths:?}");
+}
+
+#[test]
+fn an_rpu_the_parser_rejects_is_marked_unreadable() {
     let dv = DynamicHdr {
         hdr10plus: false,
         dolby_vision: true,

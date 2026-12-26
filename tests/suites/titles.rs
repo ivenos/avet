@@ -233,6 +233,112 @@ title   = "{format} {channels} ({codec} {codec_channels}, {flags})"
     }
 }
 
+// a track that starts after the 5 s ffprobe reads by default is named and retitled by its layout
+#[rstest]
+fn late_track(t: T) {
+    let (i, o) = t.folders();
+    let (source, out) = (i.join("p/test.mkv"), o.join("test.mkv"));
+    mkdirs(&i.join("p"));
+    if !t
+        .ff()
+        .arg("-i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-itsoffset 6 -i")
+        .arg(t.fixture("sdr_named_audio.mkv"))
+        .args("-map 0:v -map 0:a:0 -map 1:a:0 -c copy")
+        .arg(&source)
+        .ok()
+    {
+        t.fail("late track titles: could not build the source");
+    }
+    write(
+        &i.join("p/encode.toml"),
+        "[avet]\nvideo = \"copy\"\n[audio]\ntitle = \"{format} {channels}\"\n",
+    );
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_stream_value(&out, "a:1", "stream_tags=title", "Dolby Digital 5.1");
+    let again = t
+        .docker_run()
+        .args("--rm -v")
+        .arg(format!("{}:/data:z", o.display()))
+        .arg(image())
+        .args("retitle /data")
+        .output();
+    if !again.ok || !again.text().is_empty() {
+        t.fail(format!(
+            "late track titles: retitle lists changes: {}",
+            again.text()
+        ));
+    }
+}
+
+// ffprobe has no name for the WebVTT of an MKV: the encode and retitle name it alike
+#[rstest]
+fn webvtt(t: T) {
+    let (i, o) = t.folders();
+    let (cues, source) = (t.dir.join("cues.vtt"), i.join("p/test.mkv"));
+    write(&cues, "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nHello\n");
+    mkdirs(&i.join("p"));
+    t.mkvmerge()
+        .arg("-o")
+        .arg(&source)
+        .arg("--no-subtitles")
+        .arg(t.fixture("pattern.mkv"))
+        .args("--hearing-impaired-flag 0:yes")
+        .arg(&cues)
+        .stdout();
+    write(
+        &i.join("p/encode.toml"),
+        "[avet]\nvideo = \"copy\"\n[subtitles]\ntitle = \"{format} ({flags})\"\n",
+    );
+    let out = o.join("test.mkv");
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_stream_value(&out, "s:0", "stream_tags=title", "WebVTT (SDH)");
+    let again = t
+        .docker_run()
+        .args("--rm -v")
+        .arg(format!("{}:/data:z", o.display()))
+        .arg("-v")
+        .arg(format!("{}:/in:z", i.display()))
+        .arg(image())
+        .args("retitle --profile /in/p /data")
+        .output();
+    if !again.ok || !again.text().is_empty() {
+        t.fail(format!(
+            "webvtt: retitle lists {}{}",
+            again.text(),
+            again.stderr
+        ));
+    }
+}
+
+// a Matroska file without a title keeps none, although a tag names its series
+#[rstest]
+fn series_tag_without_title(t: T) {
+    let tags = t.dir.join("tags.xml");
+    write(
+        &tags,
+        "<Tags><Tag><Targets><TargetTypeValue>70</TargetTypeValue></Targets><Simple><Name>TITLE</Name><String>Series</String></Simple></Tag></Tags>",
+    );
+    let source = t.dir.join("source.mkv");
+    t.mkvmerge()
+        .arg("-o")
+        .arg(&source)
+        .args("--no-global-tags --no-attachments --no-chapters --title")
+        .arg("")
+        .arg("--global-tags")
+        .arg(&tags)
+        .arg(t.fixture("extras.mkv"))
+        .stdout();
+    let out = strip_run(&t, "series", &source, "[avet]\nvideo = \"copy\"\n");
+    let left = extras(&t, &out);
+    if left != "global tags" {
+        t.fail(format!(
+            "series tag without a title: the output has [{left}]"
+        ));
+    }
+}
+
 // retitle lists what it would change, writes it with --apply, and goes on past a broken file
 #[rstest]
 fn retitle(t: T) {
@@ -527,5 +633,40 @@ fn strip_mp4(t: T) {
     let left = extras(&t, &out);
     if !left.is_empty() {
         t.fail(format!("strip MP4: the output has [{left}]"));
+    }
+}
+
+// a global TITLE tag names the series here, and the file keeps its own title
+#[rstest]
+#[case::title("@Episode", "global tags title @Episode")]
+#[case::none("", "global tags")]
+fn title_and_series_tag(t: T, #[case] title: &str, #[case] expected: &str) {
+    let tags = t.dir.join("tags.xml");
+    write(
+        &tags,
+        "<Tags><Tag><Targets><TargetTypeValue>70</TargetTypeValue></Targets><Simple><Name>TITLE</Name><String>Series</String></Simple></Tag></Tags>",
+    );
+    let source = t.dir.join("source.mkv");
+    t.mkvmerge()
+        .arg("-o")
+        .arg(&source)
+        .args("--title Episode --no-global-tags --no-attachments --global-tags")
+        .arg(&tags)
+        .arg(t.fixture("extras.mkv"))
+        .stdout();
+    t.tool("mkvpropedit")
+        .arg(&source)
+        .args("--edit info --set")
+        .arg(format!("title={title}"))
+        .stdout();
+    let out = strip_run(
+        &t,
+        "series",
+        &source,
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
+    );
+    let left = extras(&t, &out);
+    if left != expected {
+        t.fail(format!("series tag: the output has [{left}]"));
     }
 }

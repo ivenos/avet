@@ -103,6 +103,28 @@ fn an_empty_source_record_keeps_the_chunks() {
 }
 
 #[test]
+fn a_cut_off_discard_keeps_the_record_of_the_old_source() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let source = dir.path().join("Film.mkv");
+    std::fs::write(&source, b"video").unwrap();
+    let temp = TempDir::for_video(dir.path(), "Film");
+    temp.claim_source(&source, "Film").unwrap();
+    let recorded = temp.recorded_id();
+    let stuck = temp.path.join("stuck");
+    std::fs::create_dir(&stuck).unwrap();
+    std::fs::write(stuck.join("file"), b"").unwrap();
+    let mode = |m| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+
+    std::fs::write(&source, b"a different video").unwrap();
+    assert!(temp.claim_source(&source, "Film").is_err());
+    mode(0o755);
+    assert_eq!(temp.recorded_id(), recorded);
+}
+
+#[test]
 fn a_delivered_job_leaves_only_what_finishes_the_archiving() {
     let dir = tempfile::TempDir::new().unwrap();
     let source = dir.path().join("Film.mkv");

@@ -343,10 +343,10 @@ fn probe_dispositions(
 }
 
 /// By default ffmpeg reads 5 MB and 5 s of a file, 7 s of an MPEG-TS, to find each stream's parameters.
-const LATE_TRACKS: &[&str] = &["-analyzeduration", "300M", "-probesize", "1G"];
+pub(crate) const LATE_TRACKS: &[&str] = &["-analyzeduration", "300M", "-probesize", "1G"];
 
 /// The gigabyte [`LATE_TRACKS`] reads takes minutes on a slow share.
-fn probe_secs(options: &[&str], secs: u64) -> u64 {
+pub(crate) fn probe_secs(options: &[&str], secs: u64) -> u64 {
     if options.is_empty() {
         secs
     } else {
@@ -394,7 +394,13 @@ fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioT
         .collect())
 }
 
-fn source_span(source_file: &Path) -> Result<Option<(f64, f64)>> {
+struct Span {
+    start: f64,
+    duration: f64,
+    matroska: bool,
+}
+
+fn source_span(source_file: &Path) -> Result<Option<Span>> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
@@ -402,6 +408,8 @@ fn source_span(source_file: &Path) -> Result<Option<(f64, f64)>> {
     }
     #[derive(Deserialize, Default)]
     struct Format {
+        #[serde(default)]
+        format_name: String,
         start_time: Option<String>,
         duration: Option<String>,
     }
@@ -411,7 +419,7 @@ fn source_span(source_file: &Path) -> Result<Option<(f64, f64)>> {
             "-v",
             "error",
             "-show_entries",
-            "format=start_time,duration",
+            "format=format_name,start_time,duration",
             "-of",
             "json",
         ],
@@ -422,8 +430,11 @@ fn source_span(source_file: &Path) -> Result<Option<(f64, f64)>> {
         s.and_then(|s| s.parse::<f64>().ok())
             .filter(|s| s.is_finite())
     };
-    Ok(secs(probe.format.duration)
-        .map(|duration| (secs(probe.format.start_time).unwrap_or(0.0), duration)))
+    Ok(secs(probe.format.duration).map(|duration| Span {
+        start: secs(probe.format.start_time).unwrap_or(0.0),
+        duration,
+        matroska: probe.format.format_name.contains("matroska"),
+    }))
 }
 
 fn lenient<T>(probe: Result<T>, stem: &str, what: &str) -> Result<Option<T>> {
@@ -441,38 +452,57 @@ fn lenient<T>(probe: Result<T>, stem: &str, what: &str) -> Result<Option<T>> {
 fn switched_layout(
     source_file: &Path,
     audio_index: usize,
-    span: Option<(f64, f64)>,
+    span: Option<&Span>,
     options: &[&str],
 ) -> Result<Option<(String, u32)>> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
+        streams: Vec<Stream>,
+        #[serde(default)]
         frames: Vec<Frame>,
     }
     #[derive(Deserialize)]
+    struct Stream {
+        index: usize,
+        codec_type: Option<String>,
+    }
+    #[derive(Deserialize)]
     struct Frame {
+        stream_index: Option<usize>,
         channels: Option<u32>,
         channel_layout: Option<String>,
     }
 
     const SAMPLES: u32 = 40;
-    let mut intervals = vec!["%+#2".to_string()];
-    if let Some((start, duration)) = span {
-        let step = duration / f64::from(SAMPLES);
-        intervals.extend((1..SAMPLES).map(|k| format!("{:.3}%+#2", start + f64::from(k) * step)));
+    let mut intervals = vec!["%+1".to_string()];
+    if let Some(span) = span {
+        let step = span.duration / f64::from(SAMPLES);
+        intervals
+            .extend((1..SAMPLES).map(|k| format!("{:.3}%+1", span.start + f64::from(k) * step)));
     }
+    // With only the audio selected, a seek in Matroska reads everything up to its target.
+    // In MP4 a cover or a running subtitle comes first after a seek and ends the interval early.
+    let all_streams = span.is_some_and(|s| s.matroska);
+    let audio = format!("a:{audio_index}");
+    let select: &[&str] = if all_streams {
+        &[]
+    } else {
+        &["-select_streams", &audio]
+    };
     let probe: Probe = crate::ext::ffprobe_json(
         &[
             options,
+            select,
             &[
                 "-v",
                 "error",
-                "-select_streams",
-                &format!("a:{audio_index}"),
+                "-skip_frame:v",
+                "all",
                 "-read_intervals",
                 &intervals.join(","),
                 "-show_entries",
-                "frame=channels,channel_layout",
+                "stream=index,codec_type:frame=stream_index,channels,channel_layout",
                 "-of",
                 "json",
             ],
@@ -481,9 +511,16 @@ fn switched_layout(
         source_file,
     )
     .with_context(|| format!("probe the channel layouts of audio track {audio_index}"))?;
+    let stream = probe
+        .streams
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        .nth(if all_streams { audio_index } else { 0 })
+        .map(|s| s.index);
     let layouts: Vec<(u32, String)> = probe
         .frames
         .into_iter()
+        .filter(|f| f.stream_index == stream)
         .filter_map(|f| Some((f.channels?, f.channel_layout?)))
         .collect();
     let Some(widest) = layouts.iter().max_by_key(|(channels, _)| *channels) else {
@@ -516,11 +553,12 @@ fn copies_into_matroska(source_file: &Path, audio_index: usize, options: &[&str]
             "/dev/null",
         ]);
     let out = crate::ext::output_with_timeout(&mut cmd, 300, "ffmpeg copy check")?;
-    if out.status.signal().is_some() {
+    let message = String::from_utf8_lossy(&out.stderr);
+    if out.status.signal().is_some() || message.contains("Error opening input") {
         return Err(crate::ext::tool_error(
             "ffmpeg copy check",
             out.status,
-            &String::from_utf8_lossy(&out.stderr),
+            &message,
         ));
     }
     Ok(out.status.success())
@@ -597,6 +635,8 @@ fn preroll_packets(source_file: &Path, track: &AudioTrack, options: &[&str]) -> 
     struct Packet {
         duration_time: Option<String>,
         #[serde(default)]
+        flags: String,
+        #[serde(default)]
         side_data_list: Vec<SideData>,
     }
     #[derive(Deserialize)]
@@ -615,7 +655,7 @@ fn preroll_packets(source_file: &Path, track: &AudioTrack, options: &[&str]) -> 
                 "-read_intervals",
                 "%+30",
                 "-show_entries",
-                "packet=duration_time:packet_side_data=skip_samples",
+                "packet=duration_time,flags:packet_side_data=skip_samples",
                 "-of",
                 "json",
             ],
@@ -628,7 +668,12 @@ fn preroll_packets(source_file: &Path, track: &AudioTrack, options: &[&str]) -> 
         .first()
         .and_then(|p| p.side_data_list.iter().find_map(|s| s.skip_samples))
     else {
-        return Ok(0);
+        // ffmpeg marks the Vorbis packets an MP4 edit hides, but gives them no samples to skip.
+        return Ok(probe
+            .packets
+            .iter()
+            .take_while(|p| p.flags.contains('D'))
+            .count());
     };
     if track.initial_padding > 0 {
         return Ok(0);
@@ -747,7 +792,15 @@ fn opus_bitrate(bitrate: String, layout: &str, audio_index: usize, stem: &str) -
     }
 }
 
-/// In float, so the sums cannot clip before aformat's normalized downmix.
+/// Lowers only the peaks. alimiter delays the sound by its attack where Matroska has rounded the timestamps.
+const LIMITER: &str = "alimiter=limit=0.89:attack=1:level=false:latency=true";
+
+/// ffmpeg lowers a whole downmix by up to 8 dB for some sample formats and lets the others clip.
+fn downmix(layout: &str) -> String {
+    format!("aresample=ochl={layout}:osf=fltp:rematrix_maxval=1000,{LIMITER}")
+}
+
+/// In float, so the sums cannot clip before the limiter.
 fn fold_unplaced(source: &[&str]) -> Option<String> {
     let folds = |c: &str| {
         FOLDS
@@ -795,7 +848,9 @@ fn fold_unplaced(source: &[&str]) -> Option<String> {
         })
         .collect::<Vec<_>>()
         .join("|");
-    Some(format!("aformat=sample_fmts=fltp,pan={layout}|{gains}"))
+    Some(format!(
+        "aformat=sample_fmts=fltp,pan={layout}|{gains},{LIMITER}"
+    ))
 }
 
 pub(crate) fn strip_codec_marker(title: &str, marker: &str) -> String {
@@ -1013,6 +1068,37 @@ fn unknown_codec_rules<'a>(
         .collect()
 }
 
+/// An MPEG-TS can announce a stream it never carries, or start one late.
+fn described(track: &AudioTrack) -> bool {
+    track.sample_rate > 0 && track.channels.unwrap_or(0) > 0
+}
+
+/// Matroska and MP4 describe a track that starts late, but ffprobe leaves out its profile and depth.
+fn examined(track: &AudioTrack) -> bool {
+    described(track)
+        && decoded(
+            &track.codec_name,
+            &track.sample_fmt,
+            track.channels,
+            track.channel_layout.as_deref(),
+        )
+}
+
+pub(crate) fn decoded(
+    codec: &str,
+    sample_fmt: &str,
+    channels: Option<u32>,
+    layout: Option<&str>,
+) -> bool {
+    // PCM never has a layout in Matroska, and ffprobe assumes one for mono and stereo.
+    !sample_fmt.is_empty()
+        && (layout.is_some() || channels.is_some_and(|c| c <= 2) || codec.starts_with("pcm_"))
+}
+
+fn starts_late(track: &AudioTrack, decodable: &HashSet<String>) -> bool {
+    !described(track) || (!examined(track) && decodable.contains(&track.codec_name))
+}
+
 pub fn plan(
     source_file: &Path,
     config: &AudioConfig,
@@ -1028,20 +1114,27 @@ pub fn plan(
     if tracks.is_empty() {
         return Ok(none());
     }
-    // An MPEG-TS can announce a stream it never carries, or start one late.
-    let described = |t: &&AudioTrack| t.sample_rate > 0 && t.channels.unwrap_or(0) > 0;
+    let codecs = audio_codecs().context("list the audio codecs of ffmpeg")?;
     let mut probe: &'static [&'static str] = &[];
-    if !tracks.iter().all(|t| described(&t)) {
+    if tracks.iter().any(|t| starts_late(t, &codecs.decodable)) {
         let deeper = probe_audio_tracks(source_file, LATE_TRACKS)
             .context("probe audio tracks that start late")?;
-        if deeper.len() == tracks.len()
-            && deeper.iter().filter(described).count() > tracks.iter().filter(described).count()
-        {
-            (tracks, probe) = (deeper, LATE_TRACKS);
+        let count = |of: fn(&AudioTrack) -> bool| {
+            [&tracks, &deeper].map(|tracks| tracks.iter().filter(|t| of(t)).count())
+        };
+        let [described_before, described_now] = count(described);
+        let [examined_before, examined_now] = count(examined);
+        if deeper.len() == tracks.len() && described_now >= described_before {
+            if described_now > described_before {
+                probe = LATE_TRACKS;
+            }
+            if described_now > described_before || examined_now > examined_before {
+                tracks = deeper;
+            }
         }
     }
     let (tracks, empty): (Vec<AudioTrack>, Vec<AudioTrack>) =
-        tracks.into_iter().partition(|t| described(&t));
+        tracks.into_iter().partition(described);
     for t in empty {
         tracing::warn!(
             "[{stem}] audio track {} ({}) has no sample rate or channel count - skipped",
@@ -1092,7 +1185,6 @@ pub fn plan(
         return Ok(none());
     }
 
-    let codecs = audio_codecs().context("list the audio codecs of ffmpeg")?;
     warn_about_unknown_codec_rules(config, &codecs.decodable);
     let mut planned = Vec::with_capacity(kept.len());
     let mut span = None;
@@ -1154,7 +1246,12 @@ pub fn plan(
                 span = Some(lenient(source_span(source_file), stem, &what)?.flatten());
             }
             let switched = lenient(
-                switched_layout(source_file, track.audio_index, span.flatten(), probe),
+                switched_layout(
+                    source_file,
+                    track.audio_index,
+                    span.as_ref().and_then(Option::as_ref),
+                    probe,
+                ),
                 stem,
                 &what,
             )?
@@ -1217,6 +1314,20 @@ pub fn plan(
                     .map(|w| w.or_source(&track))
                     .unwrap_or_else(|| Written::source(&track))
                 }
+            };
+            let mixed_to = written
+                .channels
+                .filter(|&to| !codec.contains("opus") && track.channels.is_some_and(|c| to < c));
+            let layout = match mixed_to {
+                Some(channels) => {
+                    let name = layout_name(channels);
+                    let mix = downmix(written.layout.as_deref().unwrap_or(name));
+                    Some((
+                        name,
+                        layout.map_or_else(|| mix.clone(), |(_, widen)| format!("{widen},{mix}")),
+                    ))
+                }
+                None => layout,
             };
             let bitrate = if output_is_lossless(codec) {
                 None
@@ -1405,6 +1516,8 @@ pub fn extract(
     let mut cmd = Command::new(external_bin("ffmpeg"));
     cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
         .args(plan.probe)
+        // ffmpeg's AC-3 decoder otherwise applies the dynamic range compression meant for the player.
+        .args(["-drc_scale", "0"])
         .arg("-i")
         .arg(source_file);
 
@@ -1456,6 +1569,18 @@ pub fn extract(
     ]);
     cmd.arg(tracks_path);
 
+    // Written once the tracks are complete, so a second call or a resumed job with the same settings keeps them.
+    let command = tracks_path.with_extension("command");
+    let wanted = format!("{:?}", cmd.get_args().collect::<Vec<_>>());
+    let noted = |tracks: std::fs::Metadata| format!("{} bytes by {wanted}", tracks.len());
+    if std::fs::metadata(tracks_path)
+        .is_ok_and(|m| std::fs::read_to_string(&command).is_ok_and(|had| had == noted(m)))
+    {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&command);
+    let _ = std::fs::remove_file(tracks_path);
+
     let out = crate::ext::output_with_timeout(
         &mut cmd,
         crate::ext::whole_file_timeout(source_file, 7200),
@@ -1469,7 +1594,15 @@ pub fn extract(
         ));
     }
 
-    Ok(())
+    // ffmpeg exits with 0 when SIGTERM reaches it while it opens the source.
+    if !tracks_path.exists() {
+        return Err(anyhow::Error::new(crate::job::Transient)
+            .context("ffmpeg track extraction was stopped before it wrote anything"));
+    }
+    let tracks = std::fs::File::open(tracks_path)
+        .and_then(|f| f.sync_all().and_then(|()| f.metadata()))
+        .with_context(|| format!("flush {}", tracks_path.display()))?;
+    crate::resume::write_atomic(&command, noted(tracks).as_bytes())
 }
 
 /// mkvmerge drops a cue with a negative start.
@@ -1553,9 +1686,10 @@ fn early_cue_filters(
         };
         let codec = stream.codec_name.as_deref().unwrap_or_default();
         let text = crate::subtitle::is_text(codec);
-        if (text && transport_stream)
-            || !secs(stream.start_time.as_ref()).is_some_and(|start| start < picture)
-        {
+        // ffprobe starts an MP4 track at 0 even where the edit list hides the start of its first cue.
+        let starts_early = codec == "mov_text"
+            || secs(stream.start_time.as_ref()).is_some_and(|start| start < picture);
+        if (text && transport_stream) || !starts_early {
             continue;
         }
         if !text {
@@ -1697,15 +1831,19 @@ fn encode_args(cmd: &mut Command, out_idx: usize, t: &PlannedTrack) {
             bits: t.bits_per_raw_sample,
         },
     );
-    let name = encoded_title(t.title.as_deref(), codec_display(codec));
+    let name = encoded_title(
+        t.title.as_deref(),
+        codec_display(&t.codec_name),
+        codec_display(codec),
+    );
     cmd.args([format!("-metadata:s:a:{out_idx}"), format!("title={name}")]);
 }
 
-fn encoded_title(title: Option<&str>, marker: &str) -> String {
+fn encoded_title(title: Option<&str>, source: &str, marker: &str) -> String {
     match title.map(str::trim) {
         // Or re-encoding stacks markers: "Deutsch (Opus) (Opus)".
         Some(title) if !title.is_empty() => {
-            let base = strip_codec_marker(title, marker);
+            let base = without_encodes(title, source, marker);
             if base.is_empty() || base.eq_ignore_ascii_case(marker) {
                 marker.to_string()
             } else {
@@ -1714,6 +1852,11 @@ fn encoded_title(title: Option<&str>, marker: &str) -> String {
         }
         _ => marker.to_string(),
     }
+}
+
+/// The title without the marker of this encode or of the one that made the source, such as "(FLAC)".
+fn without_encodes(title: &str, source: &str, marker: &str) -> String {
+    strip_codec_marker(&strip_codec_marker(title, marker), source)
 }
 
 fn codec_channels(channels: &str, action: &Action) -> String {
@@ -1743,7 +1886,8 @@ fn track_title(template: &str, track: &AudioTrack, action: &Action) -> String {
     let (codec, title) = match action {
         Action::Encode { codec, .. } => {
             let marker = codec_display(codec);
-            (marker, strip_codec_marker(source, marker))
+            let source_codec = codec_display(&track.codec_name);
+            (marker, without_encodes(source, source_codec, marker))
         }
         _ => ("", source.to_string()),
     };
@@ -1827,6 +1971,7 @@ pub struct Languages {
     subtitles: Vec<Option<String>>,
     legacy_audio: Vec<Option<String>>,
     legacy_subtitles: Vec<Option<String>>,
+    title: Option<String>,
 }
 
 impl Languages {
@@ -1848,7 +1993,20 @@ impl Languages {
         #[derive(Deserialize)]
         struct Identify {
             #[serde(default)]
+            container: Container,
+            #[serde(default)]
             tracks: Vec<Track>,
+        }
+        #[derive(Deserialize, Default)]
+        struct Container {
+            #[serde(default, rename = "type")]
+            kind: String,
+            #[serde(default)]
+            properties: ContainerProps,
+        }
+        #[derive(Deserialize, Default)]
+        struct ContainerProps {
+            title: Option<String>,
         }
         #[derive(Deserialize)]
         struct Track {
@@ -1941,6 +2099,11 @@ impl Languages {
             subtitles,
             legacy_audio,
             legacy_subtitles,
+            title: identify
+                .container
+                .properties
+                .title
+                .or((identify.container.kind == "Matroska").then(String::new)),
         })
     }
 
@@ -1962,6 +2125,11 @@ impl Languages {
 
     pub fn video(&self) -> Option<&str> {
         self.video.as_deref()
+    }
+
+    /// The file's title, empty in a Matroska file without one: ffmpeg takes a global TITLE tag for it.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// One per track of tracks.mkv, in the order `extract` writes them.
@@ -2079,6 +2247,7 @@ pub fn mux_final(
     tracks_languages: &[Option<String>],
     source_file: &Path,
     video_language: Option<&str>,
+    tracks_shift_ms: i64,
     source_shift_ms: i64,
     chapter_shift_ms: i64,
     sources: &Sources,
@@ -2094,7 +2263,7 @@ pub fn mux_final(
     } else {
         Vec::new()
     };
-    let first_audio = without_default_flags(source_file)
+    let first_audio = without_default_flags(source_file)?
         .then(|| {
             for video in &mut source_video {
                 video.disposition.default = 1;
@@ -2163,7 +2332,7 @@ pub fn mux_final(
             "--no-global-tags",
             "--no-track-tags",
         ]);
-        let shift = extraction_shift_ms(source_file, tracks_path, sources)?;
+        let shift = extraction_shift_ms(source_file, tracks_path, sources)? + tracks_shift_ms;
         if let Some(tid) = sources
             .extracted_audio
             .iter()
@@ -2476,7 +2645,7 @@ fn track_order(videos: &[u64], sources: &Sources, source_file: u32) -> Vec<(u32,
 }
 
 /// These containers have no default flag, where mkvmerge and ffmpeg's `infer` mode mark the first track of a kind.
-fn without_default_flags(source: &Path) -> bool {
+fn without_default_flags(source: &Path) -> Result<bool> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
@@ -2487,7 +2656,7 @@ fn without_default_flags(source: &Path) -> bool {
         #[serde(default)]
         format_name: String,
     }
-    crate::ext::ffprobe_json::<Probe>(
+    let probe: Probe = crate::ext::ffprobe_json(
         &[
             "-v",
             "error",
@@ -2498,7 +2667,63 @@ fn without_default_flags(source: &Path) -> bool {
         ],
         source,
     )
-    .is_ok_and(|p| matches!(p.format.format_name.as_str(), "mpegts" | "avi" | "flv"))
+    .context("probe the source's container")?;
+    Ok(matches!(
+        probe.format.format_name.as_str(),
+        "mpegts" | "avi" | "flv"
+    ))
+}
+
+/// ffprobe gives a track that starts after the 5 to 7 s it reads the start of the container.
+fn first_packet(path: &Path, spec: &str, options: &[&str]) -> Result<Option<f64>> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default)]
+        streams: Vec<Stream>,
+        #[serde(default)]
+        packets: Vec<Packet>,
+    }
+    #[derive(Deserialize)]
+    struct Stream {
+        sample_rate: Option<String>,
+        initial_padding: Option<u32>,
+    }
+    #[derive(Deserialize)]
+    struct Packet {
+        pts_time: Option<String>,
+    }
+
+    let probe: Probe = crate::ext::ffprobe_json_with_timeout(
+        &[
+            options,
+            &[
+                "-v",
+                "error",
+                "-select_streams",
+                spec,
+                "-read_intervals",
+                "%+#1",
+                "-show_entries",
+                "stream=sample_rate,initial_padding:packet=pts_time",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
+        path,
+        crate::ext::whole_file_timeout(path, probe_secs(options, 120)),
+    )
+    .context("probe the first packet of a track")?;
+    let pts = probe
+        .packets
+        .first()
+        .and_then(|p| p.pts_time.as_ref()?.parse::<f64>().ok());
+    // ffmpeg takes the codec delay off the times of a Matroska track, mkvmerge leaves it in.
+    let delay = probe.streams.first().and_then(|s| {
+        let rate: f64 = s.sample_rate.as_ref()?.parse().ok()?;
+        Some(f64::from(s.initial_padding?) / rate)
+    });
+    Ok(pts.map(|pts| pts + delay.unwrap_or(0.0)))
 }
 
 /// ffmpeg starts an MPEG-TS extraction at the first packet it keeps, the video at the container start.
@@ -2506,13 +2731,7 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default)]
-        streams: Vec<Stream>,
-        #[serde(default)]
         format: Format,
-    }
-    #[derive(Deserialize)]
-    struct Stream {
-        start_time: Option<String>,
     }
     #[derive(Deserialize, Default)]
     struct Format {
@@ -2529,47 +2748,30 @@ fn extraction_shift_ms(source: &Path, tracks_path: &Path, sources: &Sources) -> 
         (None, Some(i)) => format!("s:{i}"),
         (None, None) => return Ok(0),
     };
-    let probe = |path: &Path, spec: &str, options: &[&str]| -> Result<Probe> {
-        crate::ext::ffprobe_json_with_timeout(
+    let probe: Probe = crate::ext::ffprobe_json_with_timeout(
+        &[
+            sources.probe,
             &[
-                options,
-                &[
-                    "-v",
-                    "error",
-                    "-select_streams",
-                    spec,
-                    "-show_entries",
-                    "stream=start_time:format=format_name,start_time",
-                    "-of",
-                    "json",
-                ],
-            ]
-            .concat(),
-            path,
-            probe_secs(options, 120),
-        )
-        .context("probe the start of the extracted tracks")
-    };
-    let source_probe = probe(source, &spec, sources.probe)?;
-    let secs = |s: Option<&String>| s.and_then(|v| v.parse::<f64>().ok());
-    if source_probe.format.format_name != "mpegts" {
+                "-v",
+                "error",
+                "-show_entries",
+                "format=format_name,start_time",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
+        source,
+        probe_secs(sources.probe, 120),
+    )
+    .context("probe the start of the container")?;
+    if probe.format.format_name != "mpegts" {
         return Ok(0);
     }
-    let extracted = probe(tracks_path, "0", &[])?;
     let (Some(first), Some(container), Some(kept)) = (
-        secs(
-            source_probe
-                .streams
-                .first()
-                .and_then(|s| s.start_time.as_ref()),
-        ),
-        secs(source_probe.format.start_time.as_ref()),
-        secs(
-            extracted
-                .streams
-                .first()
-                .and_then(|s| s.start_time.as_ref()),
-        ),
+        first_packet(source, &spec, sources.probe)?,
+        probe.format.start_time.and_then(|s| s.parse::<f64>().ok()),
+        first_packet(tracks_path, "0", &[])?,
     ) else {
         return Ok(0);
     };

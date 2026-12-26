@@ -91,12 +91,6 @@ fn main() -> Result<()> {
     };
     init_logging();
     ffms2::silence_ffmpeg();
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if !hdr::EXPECTED_PANIC.get() {
-            default_hook(info);
-        }
-    }));
 
     let input_dir = folders.input();
     let output_dir = folders.output();

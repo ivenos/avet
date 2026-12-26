@@ -153,6 +153,10 @@ impl VideoSource {
             .map(move |&i| self.track.entries[i].pts as f64 * num as f64 / den as f64)
     }
 
+    pub fn has_field_packets(&self) -> bool {
+        self.track.entries.iter().any(|e| e.second_field)
+    }
+
     /// The place of each frame's packet in decoding order, and the number of packets.
     pub fn decode_positions(&self) -> (Vec<usize>, usize) {
         let entries = &self.track.entries;
@@ -473,6 +477,8 @@ fn open_decoder(
         .ok_or_else(|| Error::Unsupported("FFmpeg has no decoder for the video".to_string()))?;
     Decoder::open(codec, parameters, |ctx| {
         ctx.thread_count = options.threads.max(1).into();
+        // Without it, FFmpeg keeps columns the stream crops on the left.
+        ctx.flags |= ffi::AV_CODEC_FLAG_UNALIGNED as c_int;
         // The most H.264 allows: https://github.com/Nevcairiel/LAVFilters/issues/113
         ctx.has_b_frames = match track.reorder_depth {
             depth if depth > 0 && ctx.codec_id == ffi::AV_CODEC_ID_H264 => 15,

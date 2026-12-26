@@ -586,12 +586,25 @@ fn refused_channels(t: T, #[case] codec: &str) {
 
 // a track that turns from a stereo lead-in to 5.1 keeps all six channels
 #[rstest]
-fn layout_switch(t: T) {
+#[case::ts("ts")]
+#[case::mp4_with_a_cover("mp4")]
+fn layout_switch(t: T, #[case] container: &str) {
     let job = setup(
         &t,
         "layout_switch.ts",
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"256k\"\n",
     );
+    if container == "mp4" {
+        let ts = job.input.join("p/test.ts");
+        t.ffmpeg()
+            .args("-y -v error -i")
+            .arg(&ts)
+            .args("-f lavfi -i color=red:s=64x64:d=0.04:r=25 -map 0:v -map 0:a -map 1:v -c copy")
+            .args("-c:v:1 mjpeg -disposition:v:1 attached_pic")
+            .arg(job.input.join("p/test.mp4"))
+            .output();
+        std::fs::remove_file(&ts).expect("remove the TS");
+    }
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
     t.assert_log_contains("changes its channel layout midway");
     t.assert_audio_channels(&job.result(), 0, 6);
@@ -627,4 +640,41 @@ fn two_letter_language(t: T) {
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
     t.assert_audio_track_count(&job.result(), 1);
     t.assert_audio_codec(&job.result(), 0, "ac3");
+}
+
+// a downmix keeps its level whatever sample format the encoder takes, and loud passages stay below full scale
+#[rstest]
+#[case::eac3("eac3", 0.2, -9.3)]
+#[case::eac3_loud("eac3", 0.9, -1.0)]
+#[case::mp3("libmp3lame", 0.2, -4.1)]
+#[case::mp3_loud("libmp3lame", 0.9, -1.0)]
+fn downmix_level(t: T, #[case] codec: &str, #[case] amplitude: f64, #[case] peak: f64) {
+    let job = t.job();
+    let tone = vec![format!("{amplitude}*sin(880*PI*t)"); 8].join("|");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24:duration=4 -f lavfi -i")
+        .arg(format!("aevalsrc=exprs={tone}:c=7.1:s=48000:d=4"))
+        .args("-c:v libx264 -preset ultrafast -c:a flac")
+        .arg(job.source("test.mkv"))
+        .output();
+    job.write_profile(&format!(
+        "[avet]\nvideo = \"copy\"\n[audio]\nmode = \"encode\"\ncodec = \"{codec}\"\nbitrate = \"320k\"\n"
+    ));
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    let report = t
+        .ffmpeg()
+        .args("-hide_banner -nostdin -ss 1 -t 2 -i")
+        .arg(job.result())
+        .args("-map 0:a:0 -af aformat=sample_fmts=fltp,astats=measure_perchannel=none -f null -")
+        .both();
+    let measured = report.lines().find_map(|line| {
+        line.split_once("Peak level dB: ")?
+            .1
+            .trim()
+            .parse::<f64>()
+            .ok()
+    });
+    if !measured.is_some_and(|m| (m - peak).abs() < 0.8) {
+        t.fail(format!("{codec}: the peak is {measured:?} dB, not {peak}"));
+    }
 }

@@ -23,6 +23,15 @@ fn track(pts: &[i64]) -> Track {
     }
 }
 
+fn joined(pts: &[i64]) -> Track {
+    let mut t = track(pts);
+    t.discontinuous = true;
+    for e in &mut t.entries {
+        e.dts = e.pts;
+    }
+    t
+}
+
 fn finished(mut track: Track) -> Track {
     track.finish(Traits::default()).unwrap();
     track
@@ -61,6 +70,11 @@ fn frames_are_listed_as_shown_and_still_known_as_decoded() {
 fn a_broken_last_packet_at_the_start_time_is_dropped() {
     assert_eq!(pts(&finished(track(&[0, 10, 20, 0]))), [0, 10, 20]);
     assert_eq!(pts(&finished(track(&[0, 0]))), [0, 0]);
+}
+
+#[test]
+fn a_short_cut_that_starts_with_its_last_frame_loses_none() {
+    assert_eq!(pts(&finished(track(&[20, 0, 10]))), [0, 10, 20]);
 }
 
 #[test]
@@ -104,9 +118,27 @@ fn frames_with_the_same_timestamp_are_ordered_by_their_count() {
 }
 
 #[test]
-fn a_count_that_starts_over_without_a_key_frame_begins_anew() {
-    let mut t = track(&[0, 10, 20, 30]);
-    for (e, n) in t.entries.iter_mut().zip([0, 200, 0, 2]) {
+fn the_picture_count_outweighs_wrong_timestamps() {
+    for discontinuous in [false, true] {
+        let mut t = track(&[0, 31, 32, 10, 50]);
+        for (e, n) in t.entries.iter_mut().zip([0, 8, 6, 2, 10]) {
+            e.picture_order = n;
+        }
+        t.discontinuous = discontinuous;
+        t.finish(Traits {
+            counts_pictures: true,
+            ..Traits::default()
+        })
+        .unwrap();
+        assert_eq!(decode_order(&t), [0, 3, 2, 1, 4]);
+        assert_eq!(pts(&t), [0, 10, 31, 32, 50]);
+    }
+}
+
+#[test]
+fn timestamps_outweigh_the_count_after_a_damaged_packet() {
+    let mut t = track(&[0, 30, 20, 10, 50]);
+    for (e, n) in t.entries.iter_mut().zip([0, 5, 6, 2, 6]) {
         e.picture_order = n;
     }
     t.finish(Traits {
@@ -114,7 +146,85 @@ fn a_count_that_starts_over_without_a_key_frame_begins_anew() {
         ..Traits::default()
     })
     .unwrap();
+    assert_eq!(decode_order(&t), [0, 3, 2, 1, 4]);
+}
+
+#[test]
+fn packets_read_again_by_an_edit_list_stay_between_the_frames_shown() {
+    let mut t = track(&[0, 30, 10, 20, 0, 60, 40, 50]);
+    for (e, n) in t.entries.iter_mut().zip([0, 6, 2, 4, 0, 6, 2, 4]) {
+        e.picture_order = n;
+    }
+    t.entries[4].key = true;
+    t.entries[4].hidden = true;
+    t.entries[4].discarded = true;
+    t.finish(Traits {
+        counts_pictures: true,
+        ..Traits::default()
+    })
+    .unwrap();
+    let shown: Vec<_> = t.shown.iter().map(|&i| t.entries[i]).collect();
+    let packets: Vec<_> = shown.iter().map(|e| e.decode_position).collect();
+    let times: Vec<_> = shown.iter().map(|e| e.pts).collect();
+    assert_eq!(packets, [0, 2, 3, 1, 6, 7, 5]);
+    assert_eq!(times, [0, 10, 20, 30, 40, 50, 60]);
+}
+
+#[test]
+fn a_count_that_starts_over_without_a_key_frame_begins_anew() {
+    let mut t = track(&[0, 10, 20, 30]);
+    for (e, n) in t.entries.iter_mut().zip([0, 200, 0, 2]) {
+        e.picture_order = n;
+    }
+    t.finish(Traits {
+        counts_pictures: true,
+        resets_count: true,
+        ..Traits::default()
+    })
+    .unwrap();
     assert_eq!(decode_order(&t), [0, 1, 2, 3]);
+}
+
+#[test]
+fn an_hevc_count_that_falls_far_goes_on() {
+    let mut t = track(&[0, 30, 10, 20, 40]);
+    for (e, n) in t.entries.iter_mut().zip([0, 205, 100, 105, 261]) {
+        e.picture_order = n;
+    }
+    t.finish(Traits {
+        counts_pictures: true,
+        ..Traits::default()
+    })
+    .unwrap();
+    assert_eq!(decode_order(&t), [0, 2, 3, 1, 4]);
+}
+
+#[test]
+fn a_track_without_b_frames_keeps_its_order_where_the_count_starts_over_early() {
+    let mut t = with_types(track(&[0, 10, 20, 30, 40]), "IPPPP");
+    for (e, n) in t.entries.iter_mut().zip([0, 2, 4, 2, 4]) {
+        e.picture_order = n;
+    }
+    t.finish(Traits {
+        counts_pictures: true,
+        ..Traits::default()
+    })
+    .unwrap();
+    assert_eq!(decode_order(&t), [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn p_frames_shown_out_of_order_are_ordered_by_their_count() {
+    let mut t = with_types(track(&[0, 10, 20, 30, 40]), "IPPPP");
+    for (e, n) in t.entries.iter_mut().zip([0, 8, 4, 2, 6]) {
+        e.picture_order = n;
+    }
+    t.finish(Traits {
+        counts_pictures: true,
+        ..Traits::default()
+    })
+    .unwrap();
+    assert_eq!(decode_order(&t), [0, 3, 2, 4, 1]);
 }
 
 #[test]
@@ -127,6 +237,22 @@ fn the_types_of_mpeg_4_outweigh_wrong_timestamps() {
     .unwrap();
     assert_eq!(decode_order(&t), [0, 2, 3, 1]);
     assert_eq!(pts(&t), [0, 10, 20, 30]);
+}
+
+#[test]
+fn frames_ordered_by_their_types_take_no_time_from_what_an_edit_list_hides() {
+    let mut t = with_types(track(&[0, 20, 10, 50, 30, 40]), "IPBPBB");
+    for n in [0, 1, 2] {
+        t.entries[n].hidden = true;
+    }
+    t.entries[2].pts = 35;
+    t.finish(Traits {
+        orders_by_type: true,
+        ..Traits::default()
+    })
+    .unwrap();
+    let times: Vec<_> = t.shown.iter().map(|&i| t.entries[i].pts).collect();
+    assert_eq!(times, [30, 40, 50]);
 }
 
 #[test]
@@ -173,6 +299,10 @@ fn ffms2_misreads_what_its_rules_do_not_cover() {
     early.entries[0].hidden = true;
     assert!(!finished(early).misread_by_ffms2);
 
+    let mut cut = track(&[0, 20, 10]);
+    cut.has_timestamps = false;
+    assert!(finished(cut).misread_by_ffms2);
+
     let mut standstill = with_types(track(&[0, 10, 20]), "IPP");
     standstill.entries[1].placeholder = true;
     assert!(finished(standstill).misread_by_ffms2);
@@ -192,8 +322,7 @@ fn timestamps_go_on_after_a_jump_back() {
 fn only_a_fall_by_more_than_a_second_is_a_jump_back() {
     const SECOND: i64 = 90_000;
     let jumps = |pts: &[i64], uses_dts: bool| {
-        let mut t = track(pts);
-        t.discontinuous = true;
+        let mut t = joined(pts);
         t.uses_dts = uses_dts;
         finished(t).jumps_back
     };
@@ -213,6 +342,14 @@ fn only_a_fall_by_more_than_a_second_is_a_jump_back() {
     field.discontinuous = true;
     field.entries[1].second_field = true;
     assert!(!finished(field).jumps_back);
+}
+
+#[test]
+fn a_b_frame_from_before_a_gap_is_no_jump_back() {
+    let gap = 3 * 90_000;
+    let mut t = track(&[0, 3000, 6000, 12_000 + gap, 9000, 15_000 + gap]);
+    t.discontinuous = true;
+    assert!(!finished(t).jumps_back);
 }
 
 #[test]

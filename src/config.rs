@@ -596,19 +596,44 @@ impl Config {
     /// Parse and validate without a file; same path as `from_file` from the parse on.
     #[cfg(test)]
     pub fn from_str_for_test(raw: &str) -> Result<Self> {
-        let cfg: Config = toml::from_str(raw).context("parse encode.toml")?;
+        let mut cfg: Config = toml::from_str(raw).context("parse encode.toml")?;
         cfg.validate()?;
+        cfg.keep_superblock_size();
         Ok(cfg)
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("read encode.toml: {}", path.display()))?;
-        let cfg: Config = toml::from_str(&raw)
+        let mut cfg: Config = toml::from_str(&raw)
             .with_context(|| format!("parse encode.toml: {}", path.display()))?;
         cfg.validate()
             .with_context(|| format!("check encode.toml: {}", path.display()))?;
+        cfg.keep_superblock_size();
         Ok(cfg)
+    }
+
+    /// SVT-AV1 up to preset 5 takes larger superblocks above CRF 57, but a Matroska track has only one sequence header.
+    fn keep_superblock_size(&mut self) {
+        let param = |key: &str, default: i64| {
+            self.encoder_params
+                .get(key)
+                .and_then(|v| toml_value_to_arg(v).parse().ok())
+                .unwrap_or(default)
+        };
+        let variance_boost = match self.encoder {
+            Some(Encoder::SvtAv1) => 0,
+            Some(Encoder::SvtAv1Hdr) => 1,
+            Some(Encoder::SvtAv1Essential) | None => return,
+        };
+        if param("preset", 8) > 5 || param("enable-variance-boost", variance_boost) != 0 {
+            return;
+        }
+        match &mut self.target_quality {
+            Some(tq) if tq.min_crf < 57 => tq.max_crf = tq.max_crf.min(57),
+            Some(tq) => tq.min_crf = tq.min_crf.max(58),
+            None => {}
+        }
     }
 
     fn validate(&self) -> Result<()> {
@@ -695,15 +720,17 @@ impl Config {
                 bail!("target_quality requires avet.video = \"encode\"");
             }
             // SvtAv1EncApp's --cqp overrides --crf wherever it stands.
-            if self.encoder_params.contains_key("tbr")
-                || self.encoder_params.contains_key("cqp")
+            // `quality` and `zones` do the same in SVT-AV1-Essential.
+            if ["tbr", "cqp", "quality", "zones"]
+                .iter()
+                .any(|key| self.encoder_params.contains_key(*key))
                 || self
                     .encoder_params
                     .get("rc")
                     .is_some_and(|v| toml_value_to_arg(v) != "0")
             {
                 bail!(
-                    "target_quality sets a CRF per chunk and cannot be combined with encoder_params.rc, tbr or cqp"
+                    "target_quality sets a CRF per chunk and cannot be combined with encoder_params.rc, tbr, cqp, quality or zones"
                 );
             }
             if let Some(key) = COLOR_KEYS

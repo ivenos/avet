@@ -115,7 +115,7 @@ pub fn output_with_timeout(cmd: &mut Command, secs: u64, what: &str) -> Result<O
             }
             None => {
                 std::thread::sleep(pause);
-                pause = (pause * 2).min(Duration::from_millis(200));
+                pause = (pause * 2).min(Duration::from_millis(16));
             }
         }
     }
@@ -147,13 +147,26 @@ fn last_output(handle: JoinHandle<Vec<u8>>) -> String {
 }
 
 pub fn tail(text: &str, lines: usize) -> String {
-    let all: Vec<&str> = text.trim().lines().collect();
+    let all: Vec<&str> = text
+        .trim()
+        .lines()
+        .map(without_counter)
+        .filter(|l| !l.is_empty())
+        .collect();
     let skipped = all.len().saturating_sub(lines);
     let kept = all[skipped..].join("\n");
     if skipped == 0 {
         kept
     } else {
         format!("[{skipped} earlier lines]\n{kept}")
+    }
+}
+
+/// SVT-AV1 rewrites its frame counter in place with backspaces and prints its last words behind it.
+fn without_counter(line: &str) -> &str {
+    match line.rsplit_once('\u{8}') {
+        Some((_, rest)) => rest.trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit()),
+        None => line,
     }
 }
 
@@ -243,7 +256,7 @@ pub fn lost_the_input(message: &str) -> bool {
 }
 
 fn unreachable(message: &str) -> bool {
-    message.lines().any(|l| {
+    unindented(message).any(|l| {
         UNREACHABLE.iter().any(|e| {
             l.ends_with(&format!(": {e}")) || l.contains(&format!("end of file error / {e}"))
         })
@@ -291,10 +304,14 @@ fn out_of_space(message: &str) -> bool {
     let said = longest_first.iter().fold(message.to_string(), |text, arg| {
         text.replace(arg.as_str(), "")
     });
-    // ffmpeg indents the source's metadata.
-    said.lines()
+    unindented(&said).any(|l| DISK_FULL.iter().any(|m| l.contains(m)))
+}
+
+/// ffmpeg indents the source's metadata.
+fn unindented(message: &str) -> impl Iterator<Item = &str> {
+    message
+        .lines()
         .filter(|l| !l.starts_with(char::is_whitespace))
-        .any(|l| DISK_FULL.iter().any(|m| l.contains(m)))
 }
 
 /// mkvmerge otherwise words its messages in the user's language, and under a locale without UTF-8 drops the non-ASCII bytes of its arguments.

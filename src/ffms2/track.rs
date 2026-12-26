@@ -14,6 +14,8 @@ pub struct Traits {
     pub hides_fields: bool,
     /// Packets carry a picture order count.
     pub counts_pictures: bool,
+    /// The count can start over at a picture that is no key frame.
+    pub resets_count: bool,
     /// The types of the pictures alone tell their order, whatever the timestamps say.
     pub orders_by_type: bool,
     pub wrap_bits: i32,
@@ -38,6 +40,8 @@ pub struct Entry {
     pub picture_type: ffi::AVPictureType,
     /// The picture order count of H.264 and HEVC.
     pub picture_order: i32,
+    /// Left out by an edit list, but decoded.
+    pub discarded: bool,
     pub whole_frame: bool,
     /// The packet only says that the picture stays as it is.
     pub placeholder: bool,
@@ -63,6 +67,13 @@ impl Entry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PacketSize {
+    pub pts: Option<i64>,
+    pub size: u64,
+    pub discarded: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Track {
     pub kind: u8,
@@ -76,6 +87,10 @@ pub struct Track {
     pub misread_by_ffms2: bool,
     /// The timestamps jump back, as where clips were joined byte by byte.
     pub jumps_back: bool,
+    /// The decoder returns each field as a frame, known only right after indexing.
+    pub has_lone_fields: bool,
+    /// Every packet of a video track in the order of the file, known only right after indexing.
+    pub packets: Vec<PacketSize>,
     pub entries: Vec<Entry>,
     /// The entry of each frame that is shown.
     pub shown: Vec<usize>,
@@ -122,14 +137,22 @@ impl Track {
         for (i, e) in self.entries.iter_mut().enumerate() {
             e.decode_position = i;
         }
-        let ranks = if traits.counts_pictures {
-            self.ranks_by_count()
-        } else {
-            self.ranks_by_type()
-        };
         // Timestamps that only rise are decode times on a track with B-frames.
         let are_decode_times =
             self.uses_dts || self.entries.windows(2).all(|w| w[1].pts >= w[0].pts);
+        let ranks = if traits.counts_pictures {
+            let ranks = self.ranks_by_count(traits.resets_count);
+            let in_decoding_order = are_decode_times
+                && !self.entries.iter().any(Entry::is_b_frame)
+                && !self.are_unique(&ranks);
+            if in_decoding_order {
+                self.ranks_by_type()
+            } else {
+                ranks
+            }
+        } else {
+            self.ranks_by_type()
+        };
         if are_decode_times {
             self.raise_times();
         } else if self.entries.len() > 2 && self.discontinuous {
@@ -138,12 +161,14 @@ impl Track {
             self.entries
                 .sort_by_key(|e| (e.pts, ranks[e.decode_position]));
         }
-        if are_decode_times || traits.orders_by_type {
+        if are_decode_times {
             let times: Vec<_> = self.entries.iter().map(|e| e.pts).collect();
             self.entries.sort_by_key(|e| ranks[e.decode_position]);
             for (e, time) in self.entries.iter_mut().zip(times) {
                 e.pts = time;
             }
+        } else if traits.orders_by_type || traits.counts_pictures && self.are_unique(&ranks) {
+            self.reorder_shown(&ranks);
         }
         for i in 0..self.entries.len() {
             let position = self.entries[i].decode_position;
@@ -165,10 +190,11 @@ impl Track {
         };
         // After a seek to a key frame it looks up the packet by its timestamp, where any below 0
         // means none, and takes the first frame out to be that packet's.
-        self.misread_by_ffms2 = self
-            .entries
-            .iter()
-            .any(|e| e.pts != e.original_pts || e.is_left_out() || e.key && !e.hidden && e.pts < 0);
+        // Without a timestamp of its own, as Matroska leaves the pictures ahead of a cut's first key frame, a packet is not found either.
+        self.misread_by_ffms2 = !self.has_timestamps
+            || self.entries.iter().any(|e| {
+                e.pts != e.original_pts || e.is_left_out() || e.key && !e.hidden && e.pts < 0
+            });
         Ok(())
     }
 
@@ -224,19 +250,17 @@ impl Track {
         }
     }
 
-    /// Reordered frames lie closer together than that.
+    /// Reordered frames lie closer together than that, except across a gap in the picture, where the decode times still rise.
     fn falls_by_a_second(&self) -> bool {
         let (num, den) = self.time_base;
-        let times = self
-            .entries
-            .iter()
-            .filter(|e| !e.is_skipped())
-            .map(|e| e.pts);
+        let shown = self.entries.iter().filter(|e| !e.is_skipped());
+        let in_decoding_order =
+            |before: &Entry, now: &Entry| before.dts != ffi::AV_NOPTS_VALUE && now.dts > before.dts;
         num > 0
-            && times
-                .clone()
-                .zip(times.skip(1))
-                .any(|(before, now)| before.wrapping_sub(now) > 1000 * den / num)
+            && shown.clone().zip(shown.skip(1)).any(|(before, now)| {
+                before.pts.wrapping_sub(now.pts) > 1000 * den / num
+                    && !in_decoding_order(before, now)
+            })
     }
 
     /// Interlaced H.264 can have a packet per field, and the second one has no position of its own.
@@ -271,20 +295,20 @@ impl Track {
         }
     }
 
-    /// The count starts over at some key frames, and where the encoder resets it, which is further
-    /// than 16 frames of two fields can be apart. A second field goes with the first.
-    fn ranks_by_count(&self) -> Vec<(usize, i32)> {
+    /// H.264 reorders within 16 frames, so its count falls by more than 64 only where the encoder resets it.
+    fn ranks_by_count(&self, resets_count: bool) -> Vec<(usize, i32)> {
         let (mut section, mut highest) = (0, i32::MIN);
         let mut ranks: Vec<(usize, i32)> = Vec::with_capacity(self.entries.len());
         for e in &self.entries {
             if e.is_skipped()
+                && !e.discarded
                 && let Some(&before) = ranks.last()
             {
                 ranks.push(before);
                 continue;
             }
             let falls_by = i64::from(highest) - i64::from(e.picture_order);
-            if falls_by > 64 || e.key && falls_by >= 0 {
+            if resets_count && falls_by > 64 || e.key && falls_by >= 0 {
                 section += 1;
                 highest = e.picture_order;
             }
@@ -292,6 +316,29 @@ impl Track {
             ranks.push((section, e.picture_order));
         }
         ranks
+    }
+
+    /// A damaged packet has the count of the one before it.
+    fn are_unique(&self, ranks: &[(usize, i32)]) -> bool {
+        let mut shown: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| !e.is_skipped())
+            .map(|e| ranks[e.decode_position])
+            .collect();
+        shown.sort_unstable();
+        shown.windows(2).all(|w| w[0] != w[1])
+    }
+
+    /// Moves the frames alone, as an edit list hides packets with times between theirs.
+    fn reorder_shown(&mut self, ranks: &[(usize, i32)]) {
+        self.list_shown();
+        let mut frames: Vec<_> = self.shown.iter().map(|&i| self.entries[i]).collect();
+        frames.sort_by_key(|e| ranks[e.decode_position]);
+        let times: Vec<_> = self.shown.iter().map(|&i| self.entries[i].pts).collect();
+        for ((&i, frame), pts) in self.shown.iter().zip(frames).zip(times) {
+            self.entries[i] = Entry { pts, ..frame };
+        }
     }
 
     /// Any other frame than a B-frame is shown once the next such frame is decoded.

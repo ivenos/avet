@@ -3,7 +3,7 @@
 With `film_grain = true`, avet measures the grain each chunk lost in the encode and writes it into the finished chunk as AV1 film grain synthesis. The encoded picture itself doesn't change: the player generates the grain and adds it while playing.
 
 - There's nothing to set. Strength, grain size and color grain come from comparing the chunk with its source.
-- Every frame has its own strength, pattern and seed.
+- Every frame has its own strength, pattern and seed. A frame the source shows again keeps its grain.
 - Only grain comes back. Detail the encode lost isn't replaced with grain, and black bars stay clean.
 - A chunk that can't be measured gets no grain, and the log says so.
 
@@ -13,7 +13,7 @@ With `film_grain = true`, avet measures the grain each chunk lost in the encode 
 2. **Tell grain from detail** (`fit.rs`): the calmest blocks at each brightness show how much grain the source has. For some frames of the chunk, avet also compares each block with the same place in the frame before, because detail stays and grain changes. Blocks with much more texture than that hardly count. Where a brightness has no calm blocks, only the change between frames decides. Clean areas at similar brightness limit that, or the moving lines of a cartoon would count as grain.
 3. **Find the strength** (`fit.rs`): for every frame and brightness, avet picks the strength that brings the texture of the encode plus grain closest to the source. Neighboring frames count too, so the grain doesn't flicker. Where that grain would change more from frame to frame than in the source, avet weakens it by part of the difference. The grain can't exceed twice the variance of the source's grain.
 4. **Find the pattern** (`fit.rs`, `synth.rs`): avet computes the filter that gives the noise the source's grain size and direction. It then generates the grain exactly as a decoder does and corrects the filter until the result fits. Decoders cut off grain values above a limit, which spoils coarse grain, so avet lowers the noise with `grain_scale_shift` until hardly any value reaches that limit.
-5. **Pick the seed** (`fit.rs`): the seed decides which random pattern a decoder draws, and some fit better than others. avet tries six per frame and keeps the best. No seed comes back within 10,000 frames.
+5. **Pick the seed** (`fit.rs`): the seed decides which random pattern a decoder draws, and some fit better than others. avet tries six per frame and keeps the best. Apart from repeated frames, no seed comes back within 10,000 frames.
 6. **Write** (`stream.rs`): avet adds the values to the frame headers of the chunk and copies everything else unchanged.
 
 ## Comparison
@@ -94,6 +94,6 @@ Measured on 8 threads, on 144 frames each of Sita Sings the Blues and Cosmos Lau
 ## Drawbacks
 
 - AV1 can only vary the strength by brightness. Where two areas of the same brightness have different grain, both get the same.
-- AV1 can't repeat grain from one frame to the next. Compressed sources do, so grain that matches their single frames moves too much during playback.
+- AV1 can only repeat the grain of a whole frame. Compressed sources repeat it in parts of the picture, so grain that matches their single frames moves too much during playback.
 - The values take about 13 MB per hour of video.
-- Measuring takes about 0.08 s of CPU time per frame in 1080p and 0.14 s in 4K. A 4K chunk of two seconds needs about 0.6 GB of memory, longer ones more.
+- Measuring takes about 0.08 s of CPU time per frame in 1080p and 0.14 s in 4K. A 4K chunk of two seconds needs about 0.6 GB of memory, longer ones more: in 1080p, about 0.4 MB for each further frame.

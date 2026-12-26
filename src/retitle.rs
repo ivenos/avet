@@ -137,12 +137,27 @@ struct Stream {
     #[serde(default)]
     codec_name: String,
     profile: Option<String>,
+    #[serde(default)]
+    sample_fmt: String,
     channels: Option<u32>,
     channel_layout: Option<String>,
     #[serde(default)]
     tags: Tags,
     #[serde(default)]
     disposition: Flags,
+}
+
+impl Stream {
+    /// Without a sample format or a layout, ffprobe hasn't decoded any of it and gives no profile.
+    fn starts_late(&self) -> bool {
+        self.codec_type.as_deref() == Some("audio")
+            && !crate::audio::decoded(
+                &self.codec_name,
+                &self.sample_fmt,
+                self.channels,
+                self.channel_layout.as_deref(),
+            )
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -260,19 +275,54 @@ fn free_bytes(file: &Path) -> std::io::Result<u64> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
-fn retitle_file(file: &Path, templates: &Templates, apply: bool) -> Result<()> {
-    let probe: Probe = crate::ext::ffprobe_json(
+/// ffmpeg has no name for the WebVTT tracks mkvmerge writes.
+fn name_subtitles(probe: &mut Probe, file: &Path) -> Result<()> {
+    let unnamed = |s: &Stream| matches!(s.codec_name.as_str(), "" | "unknown");
+    let mut subtitles: Vec<&mut Stream> = probe
+        .streams
+        .iter_mut()
+        .filter(|s| s.codec_type.as_deref() == Some("subtitle"))
+        .collect();
+    if subtitles.iter().all(|s| !unnamed(s)) {
+        return Ok(());
+    }
+    let tracks = crate::subtitle::identify(file, "subtitles")?;
+    if tracks.len() == subtitles.len() {
+        for (stream, track) in subtitles.iter_mut().zip(tracks) {
+            if unnamed(stream) {
+                stream.codec_name = track.codec;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn probe_tracks(file: &Path, options: &[&str]) -> Result<Probe> {
+    crate::ext::ffprobe_json_with_timeout(
         &[
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_type,codec_name,profile,channels,channel_layout:stream_tags=title:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
-            "-of",
-            "json",
-        ],
+            options,
+            &[
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name,profile,sample_fmt,channels,channel_layout:stream_tags=title:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
+                "-of",
+                "json",
+            ],
+        ]
+        .concat(),
         file,
+        crate::audio::probe_secs(options, 120),
     )
-    .context("read the tracks")?;
+    .context("read the tracks")
+}
+
+fn retitle_file(file: &Path, templates: &Templates, apply: bool) -> Result<()> {
+    let mut probe = probe_tracks(file, &[])?;
+    if probe.streams.iter().any(Stream::starts_late) {
+        probe = probe_tracks(file, crate::audio::LATE_TRACKS)?;
+    }
+    name_subtitles(&mut probe, file)?;
     let changes = changes(probe, templates);
     if changes.is_empty() {
         return Ok(());

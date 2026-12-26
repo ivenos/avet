@@ -418,12 +418,12 @@ fn channels_swresample_would_drop_are_mixed_into_their_place_first() {
     assert_eq!(
         opus_layout(Some("8 channels (FL+FR+FC+LFE+SL+SR+WL+WR)"), Some(8)).1,
         "aformat=sample_fmts=fltp,pan=FL+FR+FC+LFE+SL+SR|FL=FL+0.7071*WL|FR=FR+0.7071*WR\
-             |FC=FC|LFE=LFE|SL=SL|SR=SR,aformat=channel_layouts=7.1"
+             |FC=FC|LFE=LFE|SL=SL|SR=SR,alimiter=limit=0.89:attack=1:level=false:latency=true,aformat=channel_layouts=7.1"
     );
     assert_eq!(
         opus_layout(Some("8 channels (FL+FR+FC+LFE+BL+BR+SDL+SDR)"), Some(8)).1,
         "aformat=sample_fmts=fltp,pan=FL+FR+FC+LFE+BL+BR|FL=FL|FR=FR|FC=FC|LFE=LFE\
-             |BL=BL+0.7071*SDL|BR=BR+0.7071*SDR,aformat=channel_layouts=7.1"
+             |BL=BL+0.7071*SDL|BR=BR+0.7071*SDR,alimiter=limit=0.89:attack=1:level=false:latency=true,aformat=channel_layouts=7.1"
     );
 }
 
@@ -653,18 +653,21 @@ fn a_codec_marker_among_other_words_in_parentheses_is_taken_out_alone() {
         "Deutsch (Opus 5.1 Mix)"
     );
     assert_eq!(
-        encoded_title(Some("Deutsch (Opus, Commentary)"), "Opus"),
+        encoded_title(Some("Deutsch (Opus, Commentary)"), "ac3", "Opus"),
         "Deutsch (Commentary) (Opus)"
     );
 }
 
 #[test]
 fn a_title_that_is_only_the_codec_name_is_not_doubled() {
-    assert_eq!(encoded_title(Some("AAC"), "AAC"), "AAC");
-    assert_eq!(encoded_title(Some("aac"), "AAC"), "AAC");
-    assert_eq!(encoded_title(Some("English"), "AAC"), "English (AAC)");
-    assert_eq!(encoded_title(Some("AC3"), "Opus"), "AC3 (Opus)");
-    assert_eq!(encoded_title(None, "Opus"), "Opus");
+    assert_eq!(encoded_title(Some("AAC"), "ac3", "AAC"), "AAC");
+    assert_eq!(encoded_title(Some("aac"), "ac3", "AAC"), "AAC");
+    assert_eq!(
+        encoded_title(Some("English"), "ac3", "AAC"),
+        "English (AAC)"
+    );
+    assert_eq!(encoded_title(Some("AC3"), "ac3", "Opus"), "AC3 (Opus)");
+    assert_eq!(encoded_title(None, "ac3", "Opus"), "Opus");
 }
 
 fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
@@ -683,6 +686,32 @@ fn source_track(codec: &str, layout: &str, title: Option<&str>) -> AudioTrack {
         bit_rate: Some(448_000),
         disposition: crate::title::Disposition::default(),
     }
+}
+
+#[test]
+fn a_track_ffprobe_has_not_decoded_yet_is_probed_deeper() {
+    let decodable = HashSet::from(["dts", "eac3", "pcm_s16le"].map(str::to_string));
+    let track = |codec: &str, sample_fmt: &str, layout: Option<&str>| AudioTrack {
+        sample_fmt: sample_fmt.into(),
+        channel_layout: layout.map(str::to_string),
+        ..source_track(codec, "", None)
+    };
+    let late = |t: &AudioTrack| starts_late(t, &decodable);
+    assert!(!late(&track("dts", "s32p", Some("5.1"))));
+    assert!(late(&track("dts", "", None)));
+    assert!(late(&track("eac3", "fltp", None)));
+    assert!(!late(&track("pcm_s16le", "s16", None)));
+    assert!(!late(&track("ac4", "", None)));
+    let stereo = AudioTrack {
+        channels: Some(2),
+        ..track("eac3", "fltp", None)
+    };
+    assert!(!late(&stereo));
+    let never_seen = AudioTrack {
+        sample_rate: 0,
+        ..track("ac4", "", None)
+    };
+    assert!(late(&never_seen));
 }
 
 fn written(layout: &str) -> Written {
@@ -962,4 +991,16 @@ fn mkvmerge_warnings_that_differ_only_in_numbers_are_logged_once_per_track() {
         ]
     );
     assert!(mkvmerge_warnings("Progress: 100%\n").is_empty());
+}
+
+#[test]
+fn an_encode_of_an_encode_names_only_the_new_codec() {
+    assert_eq!(
+        encoded_title(Some("DTS:X 7.1 (FLAC)"), "FLAC", "Opus"),
+        "DTS:X 7.1 (Opus)"
+    );
+    assert_eq!(
+        encoded_title(Some("Deutsch (Director's Cut)"), "FLAC", "Opus"),
+        "Deutsch (Director's Cut) (Opus)"
+    );
 }

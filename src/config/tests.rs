@@ -610,9 +610,19 @@ fn target_quality_refuses_a_bitrate_target() {
         format!("encoder = \"svt-av1\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n")
     };
     Config::from_str_for_test(&tq("rc = 0\npreset = 6")).unwrap();
-    for bad in ["rc = 1", "tbr = 3000", "rc = \"2\"", "cqp = 50"] {
+    for bad in [
+        "rc = 1",
+        "tbr = 3000",
+        "rc = \"2\"",
+        "cqp = 50",
+        "quality = \"high\"",
+        "zones = \"0,100,20\"",
+    ] {
         let err = Config::from_str_for_test(&tq(bad)).unwrap_err().to_string();
-        assert!(err.contains("rc, tbr or cqp"), "{bad}: {err}");
+        assert!(
+            err.contains("rc, tbr, cqp, quality or zones"),
+            "{bad}: {err}"
+        );
     }
     Config::from_str_for_test("encoder = \"svt-av1\"\n[encoder_params]\ncqp = 50\n").unwrap();
 }
@@ -931,4 +941,29 @@ fn a_bitrate_of_the_wrong_type_says_what_is_expected() {
         err.contains("500 bit/s") && !err.contains("0.5kk"),
         "got: {err}"
     );
+}
+
+#[test]
+fn target_quality_keeps_one_superblock_size() {
+    let bounds = |encoder: &str, params: &str, bounds: &str| {
+        let tq = Config::from_str_for_test(&format!(
+            "encoder = \"{encoder}\"\n[encoder_params]\n{params}\n[target_quality]\njod = 9.5\n{bounds}\n"
+        ))
+        .unwrap()
+        .target_quality
+        .unwrap();
+        (tq.min_crf, tq.max_crf)
+    };
+    let max_crf = |encoder: &str, params: &str, set: &str| bounds(encoder, params, set).1;
+    assert_eq!(bounds("svt-av1", "preset = 4", "min_crf = 57"), (58, 70));
+    assert_eq!(max_crf("svt-av1", "preset = 5", ""), 57);
+    assert_eq!(max_crf("svt-av1", "preset = 4", "max_crf = 50"), 50);
+    assert_eq!(max_crf("svt-av1", "preset = 4", "min_crf = 60"), 70);
+    assert_eq!(max_crf("svt-av1", "preset = 6", ""), 70);
+    assert_eq!(max_crf("svt-av1", "", ""), 70);
+    let boost = "preset = 4\nenable-variance-boost = ";
+    assert_eq!(max_crf("svt-av1", &format!("{boost}1"), ""), 70);
+    assert_eq!(max_crf("svt-av1-hdr", "preset = 4", ""), 70);
+    assert_eq!(max_crf("svt-av1-hdr", &format!("{boost}0"), ""), 57);
+    assert_eq!(max_crf("svt-av1-essential", "preset = 4", ""), 70);
 }

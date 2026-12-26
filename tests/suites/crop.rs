@@ -172,3 +172,21 @@ fn full_frame_scene_between_keyframes(t: T) {
     t.avet(&job.input, &job.output).must_run(&job.result(), 180);
     t.assert_video_height(&job.result(), 180);
 }
+
+// a full-frame opening that ends before the third keyframe and the first cropdetect window
+#[rstest]
+fn full_frame_opening(t: T) {
+    let job = t.job();
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24:duration=60")
+        .arg("-vf")
+        .arg("drawbox=h=22:c=black:t=fill:enable='gte(t,1.5)',drawbox=y=158:h=22:c=black:t=fill:enable='gte(t,1.5)'")
+        .args("-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -g 24 -sc_threshold 0")
+        .arg(job.source("test.mkv"))
+        .output();
+    job.write_profile(
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\ncrop = true\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_video_height(&job.result(), 180);
+}

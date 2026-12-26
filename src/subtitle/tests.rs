@@ -4,6 +4,7 @@ use super::*;
 fn a_matroska_track_is_matched_by_position_because_ffprobe_reports_no_id() {
     let track = |id, number| Identified {
         id,
+        codec: String::new(),
         number: Some(number),
         language: None,
     };
@@ -34,11 +35,13 @@ fn no_track_is_matched_by_position_when_the_tools_list_a_different_number() {
     let tracks = [
         Identified {
             id: 2,
+            codec: String::new(),
             number: Some(3),
             language: None,
         },
         Identified {
             id: 3,
+            codec: String::new(),
             number: Some(4),
             language: None,
         },

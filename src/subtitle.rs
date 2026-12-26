@@ -45,7 +45,9 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
     #[derive(Deserialize)]
     struct Stream {
         id: Option<String>,
+        codec_type: Option<String>,
         codec_name: Option<String>,
+        codec_tag_string: Option<String>,
         #[serde(default)]
         tags: Tags,
         #[serde(default)]
@@ -67,16 +69,14 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
         comment: i32,
     }
 
-    let probe: Probe = crate::ext::ffprobe_json(
+    let mut probe: Probe = crate::ext::ffprobe_json(
         &[
             crate::audio::STREAMS_ONLY,
             &[
                 "-v",
                 "error",
-                "-select_streams",
-                "s",
                 "-show_entries",
-                "stream=id,codec_name:stream_tags=language,title,name:stream_disposition=forced,hearing_impaired,comment:format=format_name",
+                "stream=id,codec_type,codec_name,codec_tag_string:stream_tags=language,title,name:stream_disposition=forced,hearing_impaired,comment:format=format_name",
                 "-of",
                 "json",
             ],
@@ -85,6 +85,18 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
         source,
     )
     .context("probe subtitle streams")?;
+    // ffmpeg takes WebVTT in an MP4 for data, and mkvmerge doesn't list it.
+    for stream in &probe.streams {
+        if stream.codec_tag_string.as_deref() == Some("wvtt") {
+            tracing::warn!(
+                "[{stem}] subtitle stream {} is WebVTT in an MP4, which ffmpeg and mkvmerge cannot read - skipped",
+                stream.id.as_deref().unwrap_or("?")
+            );
+        }
+    }
+    probe
+        .streams
+        .retain(|s| s.codec_type.as_deref() == Some("subtitle"));
     let streams = probe.streams.len();
     // mkvmerge starts the tracks it takes from an MPEG-TS at its own zero, not at the container start.
     let transport_stream = probe.format.format_name == "mpegts";
@@ -108,14 +120,31 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
     let mut unsupported = Vec::new();
     let mut languages = Vec::new();
     let mut read = None;
+    // ffmpeg has no name for the WebVTT tracks mkvmerge writes.
+    let named = if config.title.is_some()
+        && probe
+            .streams
+            .iter()
+            .any(|s| s.codec_name.as_deref().is_none_or(|c| c == "unknown"))
+    {
+        identify(source, "subtitles")?
+    } else {
+        Vec::new()
+    };
     for (index, stream) in probe.streams.into_iter().enumerate() {
         languages.push(stream.tags.language.clone().unwrap_or_else(|| "und".into()));
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
+        let format = match codec.as_str() {
+            "unknown" => same_track(&named, |t| t.number, index, stream.id.as_deref(), streams)
+                .first()
+                .map_or("unknown", |t| t.codec.as_str()),
+            named => named,
+        };
         let title = stream.tags.title.as_deref().or(stream.tags.name.as_deref());
         if let Some(template) = &config.title {
             let written = match &route(&codec) {
                 Route::ExtractWithFfmpeg(Some(convert)) => convert,
-                _ => codec.as_str(),
+                _ => format,
             };
             let disposition = crate::title::Disposition {
                 forced: stream.disposition.forced != 0,
@@ -237,6 +266,7 @@ fn route(codec: &str) -> Route {
 
 pub struct Identified {
     pub id: u64,
+    pub codec: String,
     pub number: Option<u64>,
     pub language: Option<String>,
 }
@@ -254,6 +284,8 @@ pub fn identify(source: &Path, track_type: &str) -> Result<Vec<Identified>> {
     #[derive(Deserialize)]
     struct Track {
         id: u64,
+        #[serde(default)]
+        codec: String,
         #[serde(rename = "type")]
         track_type: String,
         #[serde(default)]
@@ -274,6 +306,7 @@ pub fn identify(source: &Path, track_type: &str) -> Result<Vec<Identified>> {
         .filter(|t| t.track_type == track_type)
         .map(|t| Identified {
             id: t.id,
+            codec: t.codec.to_lowercase(),
             number: t.properties.number,
             language: t.properties.language,
         })

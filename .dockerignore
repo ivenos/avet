@@ -4,5 +4,6 @@
 !src/
 !build.rs
 !packaging/ffms2-*.patch
+!packaging/vship-*.patch
 !.github/scripts/crate-licenses.sh
 !LICENSE

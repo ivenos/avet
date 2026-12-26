@@ -195,7 +195,7 @@ Fixed
 
 - `Cargo.lock` is committed and CI builds with `--locked`.
 - The pinned sources (SVT-AV1, SVT-AV1-HDR, SVT-AV1-Essential, FFMS2, FFmpeg, Vulkan-Headers, MKVToolNix, Vship, libvmaf, Rust) are set in both the `Dockerfile` and `.github/workflows/appimage.yml`. Change them together. `RUST_VERSION` is in `.github/workflows/test.yml` as well, and `rust-version` in `Cargo.toml`.
-- Both build FFMS2 for FFVship only and apply the `packaging/ffms2-*.patch` files to it. `FFMS2_VERSION` and the index version in `src/ffms2/index.rs` change together.
+- Both build FFMS2 for FFVship only and apply the `packaging/ffms2-*.patch` files to it. The `packaging/vship-*.patch` files make FFVship start faster. `FFMS2_VERSION` and the index version in `src/ffms2/index.rs` change together.
 - The Ubuntu base image is bumped by hand.
 - CI fails while one of these versions differs between the image and the AppImage.
 - Pinned sources use release tags. Only a rolling-release source such as SVT-AV1-HDR pins a commit.

@@ -472,4 +472,19 @@ fn a_tool_that_cannot_open_a_file_on_a_lost_share_is_retried() {
     assert!(!crate::job::is_transient(&error(
         "/input/Host is down.mkv: Invalid data found"
     )));
+    assert!(!crate::job::is_transient(&error(
+        "  Metadata:\n    title           : Episode 4: Network is unreachable\nInvalid data found"
+    )));
+}
+
+#[test]
+fn an_encoder_error_has_no_frame_counter() {
+    let back = "\u{8}".repeat(9);
+    let said = format!(
+        "Svt[info]: preset 6\nEncoding          {back}        1{back}        2Svt[error]: out of memory\nEncoding          {back}        1{back}       14"
+    );
+    assert_eq!(
+        tail(&said, 40),
+        "Svt[info]: preset 6\nSvt[error]: out of memory"
+    );
 }

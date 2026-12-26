@@ -27,6 +27,7 @@ fn stream(kind: &str, codec: &str, layout: Option<&str>, title: Option<&str>) ->
         codec_type: Some(kind.into()),
         codec_name: codec.into(),
         profile: None,
+        sample_fmt: "fltp".into(),
         channels: Some(6),
         channel_layout: layout.map(str::to_owned),
         tags: Tags {

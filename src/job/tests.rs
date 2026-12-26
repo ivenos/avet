@@ -40,6 +40,14 @@ fn fingerprint_changes_with_profile() {
         base,
         profile_fingerprint(enc, &args, &opts(), &sc, Some(&tq))
     );
+    let higher = crate::config::TargetQualityConfig {
+        jod: 9.7,
+        ..Default::default()
+    };
+    assert_ne!(
+        profile_fingerprint(enc, &args, &opts(), &sc, Some(&tq)),
+        profile_fingerprint(enc, &args, &opts(), &sc, Some(&higher))
+    );
 
     let mut o = opts();
     o.dynamic_hdr = DynamicHdr {

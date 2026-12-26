@@ -4,7 +4,7 @@ avet indexes the source once, then seeks to the first frame of each chunk. The c
 
 Every packet goes into the decoder with its place in the file, and the frame that comes out carries it. avet compares it with the index, so a seek that lands elsewhere or a frame the decoder leaves out does not shift the frames after it. A frame that is left out is replaced by the one before it.
 
-The order of the frames comes from their timestamps. Where a file has decode times only, as in AVI, it comes from the picture types, or from the picture order count of H.264 and HEVC.
+The order of the frames comes from the picture order count of H.264 and HEVC, from the picture types of MPEG-1, MPEG-2 and MPEG-4, and from the timestamps of other codecs. Where such a file has decode times only, as in AVI, it comes from the picture types too.
 
 FFMS2 counts frames after a seek instead and gets some of these sources wrong. avet notes in the index which ones, and FFVship then compares against a lossless copy of each chunk instead of the source.
 

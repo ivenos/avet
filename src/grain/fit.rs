@@ -1169,7 +1169,11 @@ fn lost_in_black(frames: &[&Features]) -> Option<f32> {
         .filter(|(l, _)| **l < BLACK)
         .map(|(_, (s, e))| (s - e).max(0.0))
         .collect();
-    (lost.len() * 50 > blocks).then(|| quantile(&mut lost, 0.5))
+    if lost.len() * 50 > blocks {
+        return Some(quantile(&mut lost, 0.5));
+    }
+    let barred = frames.iter().filter(|f| f.bars).count();
+    (2 * barred > frames.len()).then_some(0.0)
 }
 
 /// The seeds to choose from for a frame. None comes back within ten thousand frames, or the grain would stand still.

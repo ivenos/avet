@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use avet_tests::{T, copy, write};
+use avet_tests::{T, chmod, copy, write};
 use rstest::rstest;
 
 use crate::t;
@@ -41,6 +41,57 @@ fn container(t: T, #[case] fixture: &str) {
     t.assert_stream_value(&out, "a:0", "stream_disposition=default", "1");
 }
 
+// mkvmerge stops at a read error in a TS as at the end of the file: the copy is made again, unless it ends early at the same place twice
+#[rstest]
+#[case::once("[ ! -e /output/cut ]", false)]
+#[case::always("true", true)]
+fn ends_early(t: T, #[case] cut: &str, #[case] fails: bool) {
+    let (i, o) = t.folders();
+    copy(&t.fixture("gop_h264.ts"), &i.join("p/test.ts"));
+    write(&i.join("p/encode.toml"), COPY);
+    let mkvmerge = t.dir.join("mkvmerge");
+    write(
+        &mkvmerge,
+        format!(
+            r#"#!/bin/sh
+out=""; prev=""
+for arg; do [ "$prev" = -o ] && out=$arg; prev=$arg; done
+/usr/bin/mkvmerge "$@"; rc=$?
+case "$out" in
+*/muxed.mkv)
+    if {cut}; then
+        touch /output/cut
+        ffmpeg -nostdin -v error -y -i "$out" -map 0 -c copy -t 2 "$out.cut.mkv" && mv "$out.cut.mkv" "$out"
+    fi
+    ;;
+esac
+exit $rc
+"#
+        ),
+    );
+    chmod(&mkvmerge, 0o755);
+    let avet = t
+        .avet(&i, &o)
+        .docker_arg("-v")
+        .docker_arg(format!(
+            "{}:/usr/local/bin/mkvmerge:ro,z",
+            mkvmerge.display()
+        ))
+        .start(1);
+    let (out, failed) = (o.join("test.mkv"), o.join(".avet_test/.failed"));
+    if !avet.wait_for_file(if fails { &failed } else { &out }, 60) {
+        t.fail("the copy that ended early was neither made again nor refused");
+    }
+    avet.kill();
+    t.assert_log_contains("job failed - retrying");
+    if fails {
+        t.assert_file_not_exists(&out);
+        t.assert_file_exists(&i.join("p/test.ts"));
+    } else {
+        t.assert_frames_identical(&out, &t.fixture("gop_h264.ts"));
+    }
+}
+
 // a TS or M2TS cut mid-GOP with a stream copy stays in sync, whatever mkvmerge drops before the first key frame
 #[rstest]
 #[case::gop_h264_ts("gop_h264.ts")]
@@ -62,6 +113,88 @@ fn mid_gop(t: T, #[case] fixture: &str) {
     t.assert_av_sync(&o.join("test.mkv"), &cut, 0);
 }
 
+// AVI with B-frames whose video starts at the first key frame after its sound, which has no time of its own
+#[rstest]
+#[case::copy(COPY)]
+#[case::encode("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n")]
+fn late_avi(t: T, #[case] profile: &str) {
+    let (i, o) = t.folders();
+    // With a time for every frame.
+    let reference = t.dir.join("reference.mkv");
+    t.ff()
+        .args("-fflags +genpts -i")
+        .arg(t.fixture("gop_mpeg4.avi"))
+        .args("-ss 1.55 -map 0 -c copy")
+        .arg(&reference)
+        .output();
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_mpeg4.avi"))
+        .args("-ss 1.55 -map 0 -c copy")
+        .arg(i.join("p/test.avi"))
+        .output();
+    write(&i.join("p/encode.toml"), profile);
+    t.avet(&i, &o)
+        .scene_repair()
+        .must_run(&o.join("test.mkv"), 120);
+    t.assert_av_sync(&o.join("test.mkv"), &reference, 0);
+}
+
+// AVI has no presentation times: B-frames of H.264 and packed ones of Xvid are copied in the order they are shown
+#[rstest]
+#[case::h264(false)]
+#[case::packed_xvid(true)]
+fn avi_b_frames(t: T, #[case] packed: bool) {
+    let (i, o) = t.folders();
+    let (source, out) = (i.join("p/test.avi"), o.join("test.mkv"));
+    if packed {
+        copy(&t.asset("xvid_packed.avi"), &source);
+    } else {
+        t.ff()
+            .args("-i")
+            .arg(t.fixture("pattern.mkv"))
+            .args("-map 0:v -map 0:a:0 -c:v libx264 -preset medium -bf 3 -c:a ac3")
+            .arg(&source)
+            .output();
+    }
+    write(&i.join("p/encode.toml"), COPY);
+    t.avet(&i, &o).must_run(&out, 120);
+    // The decoder returns the frames in the order they are shown.
+    let times: Vec<f64> = t
+        .ffprobe()
+        .args("-v error -select_streams v:0 -show_entries frame=pts_time -of csv=p=0")
+        .arg(&out)
+        .stdout()
+        .lines()
+        .filter_map(|time| time.trim_end_matches(',').parse().ok())
+        .collect();
+    if times.len() < 2 || times.windows(2).any(|w| w[1] <= w[0]) {
+        t.fail(format!(
+            "copied AVI: the times of the frames fall: {times:?}"
+        ));
+    }
+}
+
+// mkvmerge reads neither the colors of VP9 in an MP4 nor the boxes with its mastering display and light levels
+#[rstest]
+fn mp4_colors(t: T) {
+    let (i, o) = t.folders();
+    let (source, out) = (t.dir.join("vp9.mp4"), o.join("test.mkv"));
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("dv81_hdr10plus.mkv"))
+        .args("-map 0:v:0 -c:v libvpx-vp9 -deadline realtime -cpu-used 8")
+        .arg(&source)
+        .output();
+    copy(&source, &i.join("p/test.mp4"));
+    write(&i.join("p/encode.toml"), COPY);
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_video_codec(&out, "vp9");
+    t.assert_color_transfer(&out, "smpte2084");
+    t.assert_color_primaries(&out, "bt2020");
+    t.assert_hdr_static_match(&out, &source);
+}
+
 // The frames the edit list hides play in front, with silence under them.
 #[rstest]
 fn cut(t: T) {
@@ -69,15 +202,19 @@ fn cut(t: T) {
     t.assert_av_sync(&out, &t.fixture("gop_cut.mp4"), 0);
 }
 
-// Opus has a codec delay of its own on top of what the edit list hides.
+// Opus has a codec delay of its own on top of what the edit list hides, Vorbis has whole packets hidden.
 #[rstest]
-fn cut_opus(t: T) {
+#[case::opus("libopus")]
+#[case::vorbis("libvorbis")]
+fn cut_recoded(t: T, #[case] codec: &str) {
     let (i, o) = t.folders();
     let (whole, cut) = (t.dir.join("whole.mp4"), i.join("p/test.mp4"));
     t.ff()
         .arg("-i")
         .arg(t.fixture("gop_h264.mp4"))
-        .args("-map 0:v -map 0:a:0 -c:v copy -c:a libopus")
+        // At full length ffmpeg's libvorbis ends in a packet its MP4 muxer refuses.
+        .args("-map 0:v -map 0:a:0 -t 9.5 -c:v copy -c:a")
+        .arg(codec)
         .arg(&whole)
         .output();
     write(&i.join("p/encode.toml"), COPY);

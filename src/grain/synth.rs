@@ -119,7 +119,7 @@ fn shape(filter: &Filter, noise: &[i32], plane: usize, luma: Option<&Template>, 
 }
 
 /// A piece of picture laid out of the template the way a decoder does it, overlap included.
-fn lay_out(
+pub fn lay_out(
     template: &Template,
     size: usize,
     offsets: &mut impl FnMut() -> (usize, usize),

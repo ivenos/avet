@@ -1,17 +1,11 @@
 //! Tests for job.rs: full encode pipeline, lifecycle, scaling, resume, failure handling.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use avet_tests::{Job, T, copy, mkdirs, read, size, write};
+use avet_tests::{Job, T, chmod, copy, mkdirs, read, size, write};
 use rstest::rstest;
 
 use crate::t;
-
-fn chmod(path: &Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-        .unwrap_or_else(|error| panic!("chmod {}: {error}", path.display()));
-}
 
 fn symlink(target: &str, link: &Path) {
     std::os::unix::fs::symlink(target, link)

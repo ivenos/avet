@@ -9,6 +9,19 @@ fn build_entries_single_chunk() {
 }
 
 #[test]
+fn an_unreachable_source_is_retried() {
+    let mut ffmpeg = Command::new("sh");
+    ffmpeg.args([
+        "-c",
+        "echo 'Error opening input: Host is down' >&2; exit 146",
+    ]);
+    let error = run(&mut ffmpeg, &SceneDetectionConfig::default(), "film")
+        .err()
+        .unwrap();
+    assert!(crate::job::is_transient(&error), "{error:#}");
+}
+
+#[test]
 fn a_single_frame_is_one_chunk() {
     let entries = build_scene_entries(&[], 1);
     assert_eq!(

@@ -118,9 +118,23 @@ fn m2ts(t: T) {
     }
 }
 
+// MPEG-TS: the codec delay of AAC, 21 ms, doesn't move the tracks
+#[rstest]
+fn ts_encoded(t: T) {
+    let job = run(
+        &t,
+        "gop_h264.ts",
+        "[audio]\nmode = \"encode\"\ncodec = \"aac\"\nbitrate = \"192k\"\n",
+    );
+    t.assert_audio_codec(&job.result(), 0, "aac");
+    t.assert_av_sync(&job.result(), &job.source, 0);
+}
+
 // M2TS: a track that starts after the 5 MB and 7 s ffprobe reads by default is kept in place
 #[rstest]
-fn m2ts_late_track(t: T) {
+#[case::second("-map 0:v -map 0:a:0 -map 1:a:0", 1)]
+#[case::first("-map 0:v -map 1:a:0 -map 0:a:0", 0)]
+fn m2ts_late_track(t: T, #[case] tracks: &str, #[case] late: usize) {
     let source = t.dir.join("late.m2ts");
     if !t
         .ffmpeg()
@@ -128,7 +142,9 @@ fn m2ts_late_track(t: T) {
         .arg(t.fixture("pattern.mkv"))
         .args("-itsoffset 8 -i")
         .arg(t.fixture("pattern.mkv"))
-        .args("-map 0:v -map 0:a:0 -map 1:a:0 -t 10 -c:v copy -c:a:0 ac3 -c:a:1 eac3")
+        .args(tracks)
+        .args("-t 10 -c:v copy -c:a ac3")
+        .args(&format!("-c:a:{late} eac3"))
         .args("-mpegts_m2ts_mode 1")
         .arg(&source)
         .ok()
@@ -141,8 +157,38 @@ fn m2ts_late_track(t: T) {
     let out = o.join("test.mkv");
     t.avet(&i, &o).must_run(&out, 300);
     t.assert_audio_track_count(&out, 2);
-    t.assert_audio_codec(&out, 1, "eac3");
-    t.assert_stream_times_match(&out, "a:1", &source, "a:1");
+    t.assert_audio_codec(&out, late, "eac3");
+    for spec in ["a:0", "a:1"] {
+        t.assert_stream_times_match(&out, spec, &source, spec);
+    }
+}
+
+// a video that starts after the 5 to 7 s ffprobe reads by default, as in a cut behind a key frame, stays in sync
+#[rstest]
+#[case::ts_copy("ts", "[avet]\nvideo = \"copy\"\n")]
+#[case::ts_encode("ts", VIDEO)]
+#[case::mkv_copy("mkv", "[avet]\nvideo = \"copy\"\n")]
+#[case::mkv_encode("mkv", VIDEO)]
+fn late_video(t: T, #[case] container: &str, #[case] profile: &str) {
+    let source = t.dir.join(format!("late.{container}"));
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-itsoffset 8 -i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-map 1:v -map 0:a:0 -map 1:a:0 -t 12 -c:v copy -c:a ac3")
+        .arg(&source)
+        .ok()
+    {
+        t.fail("could not build the source");
+    }
+    let (i, o) = t.folders();
+    avet_tests::copy(&source, &i.join(format!("p/test.{container}")));
+    write(&i.join("p/encode.toml"), profile);
+    let out = o.join("test.mkv");
+    t.avet(&i, &o).must_run(&out, 300);
+    t.assert_av_sync(&out, &source, 1);
 }
 
 // MP4: AAC and MP3 lose their priming, which Matroska cannot mark, and stay in sync
@@ -213,4 +259,59 @@ fn layouts_flac(t: T) {
         }
         t.assert_stream_value(&job.result(), &spec, "stream=channel_layout", &layout);
     }
+}
+
+/// Turns every frame of a mono AC-3 stream of 192 kb/s down by 12 dB with its dynamic range word.
+fn compress_ac3(ac3: &[u8]) -> Vec<u8> {
+    // Sync frame and stream info without optional fields, block switch and dither flag.
+    const BEFORE: usize = 40 + 5 + 3 + 3 + 1 + 5 + 3 + 2 + 2 + 1 + 2;
+    ac3.chunks_exact(768)
+        .flat_map(|frame| {
+            let mut bits: Vec<bool> = frame
+                .iter()
+                .flat_map(|byte| (0..8).rev().map(move |i| byte >> i & 1 == 1))
+                .collect();
+            assert!(!bits[BEFORE], "the frame has a dynamic range word already");
+            // The unused bits in front of the last 18 make room for it.
+            let unused: Vec<bool> = bits.drain(768 * 8 - 26..768 * 8 - 18).collect();
+            assert_eq!(unused, [false; 8]);
+            bits[BEFORE] = true;
+            let word = (0..8).rev().map(|i| 0xC0u8 >> i & 1 == 1);
+            bits.splice(BEFORE + 1..BEFORE + 1, word);
+            bits.chunks(8)
+                .map(|byte| byte.iter().fold(0, |b, &bit| b << 1 | u8::from(bit)))
+                .collect::<Vec<u8>>()
+        })
+        .collect()
+}
+
+// AC-3 is encoded at its full dynamics: whether to compress them is up to the player
+#[rstest]
+fn ac3_dynamic_range(t: T) {
+    let (i, o) = t.folders();
+    let (plain, compressed) = (t.dir.join("plain.ac3"), t.dir.join("compressed.ac3"));
+    t.ff()
+        .args("-f lavfi -i sine=1000:r=48000:d=3 -ac 1 -c:a ac3 -b:a 192k")
+        .arg(&plain)
+        .output();
+    let bytes = std::fs::read(&plain).unwrap_or_default();
+    write(&compressed, compress_ac3(&bytes));
+    let film = |audio: &std::path::Path, to: &std::path::Path| {
+        t.ff()
+            .args("-f lavfi -i testsrc2=size=128x96:rate=24:duration=3 -i")
+            .arg(audio)
+            .args("-map 0 -map 1 -c:v libx264 -c:a copy")
+            .arg(to)
+            .output();
+    };
+    let reference = t.dir.join("reference.mkv");
+    film(&plain, &reference);
+    film(&compressed, &i.join("p/test.mkv"));
+    write(
+        &i.join("p/encode.toml"),
+        "[avet]\nvideo = \"copy\"\n[audio]\nmode = \"encode\"\ncodec = \"pcm_f32le\"\n",
+    );
+    let out = o.join("test.mkv");
+    t.avet(&i, &o).must_run(&out, 120);
+    t.assert_audio_samples_identical(&out, &reference, 0);
 }

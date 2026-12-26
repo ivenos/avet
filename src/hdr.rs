@@ -217,7 +217,7 @@ pub fn detect(source_file: &Path) -> Result<HdrInfo> {
                 "-read_intervals", interval,
                 "-show_entries", "stream=codec_name,pix_fmt,color_primaries,color_transfer,color_space,chroma_location,color_range",
                 // Sections accumulate, so this does not replace the two around it.
-                "-show_entries", "stream_side_data=dv_profile,dv_bl_signal_compatibility_id,crop_top,crop_bottom,crop_left,crop_right",
+                "-show_entries", "stream_side_data=dv_profile,dv_bl_signal_compatibility_id,crop_top,crop_bottom,crop_left,crop_right,max_content,max_average",
                 "-show_frames",
                 "-show_entries", "frame=side_data_list,color_transfer,color_primaries,color_space",
                 "-print_format", "json",
@@ -479,51 +479,82 @@ impl HdrInfo {
             "SDR".into()
         };
 
-        for sd in &side_data {
-            if info.content_light_level.is_none()
-                && let (Some(mc), Some(ma)) = (&sd.max_content, &sd.max_average)
-            {
-                info.content_light_level = Some(format!("{},{}", val_to_i64(mc), val_to_i64(ma)));
-            }
-            if info.mastering_display.is_none()
-                && let (
-                    Some(rx),
-                    Some(ry),
-                    Some(gx),
-                    Some(gy),
-                    Some(bx),
-                    Some(by),
-                    Some(wpx),
-                    Some(wpy),
-                    Some(lmn),
-                    Some(lmx),
-                ) = (
-                    &sd.red_x,
-                    &sd.red_y,
-                    &sd.green_x,
-                    &sd.green_y,
-                    &sd.blue_x,
-                    &sd.blue_y,
-                    &sd.white_point_x,
-                    &sd.white_point_y,
-                    &sd.min_luminance,
-                    &sd.max_luminance,
-                )
-            {
-                let (gx, gy) = (val_to_f64(gx), val_to_f64(gy));
-                let (bx, by) = (val_to_f64(bx), val_to_f64(by));
-                let (rx, ry) = (val_to_f64(rx), val_to_f64(ry));
-                let (wpx, wpy) = (val_to_f64(wpx), val_to_f64(wpy));
-                let (lmx, lmn) = (val_to_f64(lmx), val_to_f64(lmn));
-                // Unrounded: the source's 1/50000 steps fall between 4-decimal ones.
-                info.mastering_display = Some(format!(
-                    "G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wpx},{wpy})L({lmx},{lmn})"
-                ));
-            }
+        info.content_light_level = side_data.iter().find_map(light_level);
+        info.mastering_display = side_data.iter().find_map(mastering_display);
+        // CTA-861.3 gives 0 for unknown, which x265 writes when it isn't told the values.
+        if info.content_light_level.as_deref() == Some("0,0")
+            && let Some(known) = stream.side_data_list.iter().find_map(light_level)
+        {
+            info.content_light_level = Some(known);
         }
 
         info
     }
+}
+
+fn light_level(sd: &SideData) -> Option<String> {
+    let (max_cll, max_fall) = (sd.max_content.as_ref()?, sd.max_average.as_ref()?);
+    Some(format!("{},{}", val_to_i64(max_cll), val_to_i64(max_fall)))
+}
+
+fn mastering_display(sd: &SideData) -> Option<String> {
+    let value = |v: &Option<serde_json::Value>| v.as_ref().map(val_to_f64);
+    let (gx, gy) = (value(&sd.green_x)?, value(&sd.green_y)?);
+    let (bx, by) = (value(&sd.blue_x)?, value(&sd.blue_y)?);
+    let (rx, ry) = (value(&sd.red_x)?, value(&sd.red_y)?);
+    let (wpx, wpy) = (value(&sd.white_point_x)?, value(&sd.white_point_y)?);
+    let (lmx, lmn) = (value(&sd.max_luminance)?, value(&sd.min_luminance)?);
+    // Unrounded: the source's 1/50000 steps fall between 4-decimal ones.
+    Some(format!(
+        "G({gx},{gy})B({bx},{by})R({rx},{ry})WP({wpx},{wpy})L({lmx},{lmn})"
+    ))
+}
+
+/// What mkvmerge doesn't read from an MP4: the light levels, the mastering display and all colors of VP9.
+pub fn mp4_color_args(source_file: &Path, track: u32) -> Result<Vec<String>> {
+    let probe: ProbeOutput = crate::ext::ffprobe_json(
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,pix_fmt,color_primaries,color_transfer,color_space,chroma_location,color_range",
+            "-show_entries",
+            "stream_side_data",
+            "-print_format",
+            "json",
+        ],
+        source_file,
+    )
+    .context("read the colors of the MP4")?;
+    Ok(mkvmerge_color_args(&mp4_color_flags(probe), track))
+}
+
+fn mp4_color_flags(probe: ProbeOutput) -> Vec<String> {
+    let Some(stream) = probe.streams.first() else {
+        return Vec::new();
+    };
+    let vp9 = stream.codec_name == "vp9";
+    let boxes = &stream.side_data_list;
+    let content_light_level = boxes.iter().find_map(light_level).filter(|l| l != "0,0");
+    let mastering_display = boxes.iter().find_map(mastering_display);
+    let colors = if vp9 {
+        HdrInfo::from_probe(probe)
+    } else {
+        HdrInfo::default()
+    };
+    let full_range = colors.full_range;
+    let mut flags = HdrInfo {
+        content_light_level,
+        mastering_display,
+        ..colors
+    }
+    .encoder_args();
+    if full_range {
+        flags.extend(["--color-range".into(), "1".into()]);
+    }
+    flags
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -560,7 +591,7 @@ pub fn t35_messages(
     if carry.dolby_vision
         && let Some(rpu) = &frame.dovi_rpu
     {
-        messages.push(dovi_t35(rpu, geometry)?);
+        messages.push(rpu_to_t35(rpu, geometry)?);
     }
     if carry.hdr10plus
         && let Some(st2094_40) = &frame.hdr10plus
@@ -580,19 +611,6 @@ impl std::fmt::Display for UnreadableRpu {
 }
 
 impl std::error::Error for UnreadableRpu {}
-
-thread_local! {
-    /// Keeps the panic hook quiet while a panic is caught on purpose, once per frame.
-    pub static EXPECTED_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn dovi_t35(nal_payload: &[u8], geometry: Geometry) -> Result<Vec<u8>> {
-    // dolby_vision 3.4 hits unreachable!() on extension block lengths FFmpeg accepts.
-    EXPECTED_PANIC.set(true);
-    let t35 = std::panic::catch_unwind(|| rpu_to_t35(nal_payload, geometry));
-    EXPECTED_PANIC.set(false);
-    t35.unwrap_or_else(|_| Err(anyhow::Error::new(UnreadableRpu)))
-}
 
 fn rpu_to_t35(nal_payload: &[u8], geometry: Geometry) -> Result<Vec<u8>> {
     let mut rpu = DoviRpu::parse_unspec62_nalu(nal_payload).context(UnreadableRpu)?;

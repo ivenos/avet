@@ -168,10 +168,18 @@ fn grain_table(tables: &GrainTables, scene: &SceneEntry, opts: &EncodeOptions) -
     Ok(path)
 }
 
-fn open_source(source_file: &Path, index_file: &Path, opts: &EncodeOptions) -> Result<VideoSource> {
+/// With one thread the encoder waits for the frames of a 4K source and of a fast probe.
+const DECODE_THREADS: u16 = 4;
+
+pub fn open_source(
+    source_file: &Path,
+    index_file: &Path,
+    opts: &EncodeOptions,
+) -> Result<VideoSource> {
     let open_opts = OpenOpts {
         target_bit_depth: opts.target_bit_depth,
         apply_film_grain: opts.apply_film_grain,
+        decode_threads: Some(DECODE_THREADS),
     };
     let mut vs =
         VideoSource::open(source_file, index_file, open_opts).context("open the source")?;
@@ -223,6 +231,81 @@ pub fn write_reference(
     opts: &EncodeOptions,
 ) -> Result<()> {
     let mut vs = open_source(source_file, index_file, opts)?;
+    let mut cmd = reference_command(config, opts, scene);
+    cmd.args(["-c:v", "ffvhuff", "-context", "1", "-f", "matroska"])
+        .arg(path)
+        .stdout(Stdio::null());
+    let mut ff = crate::ext::spawn(&mut cmd, "ffmpeg reference")?;
+    let ff_err_t = crate::ext::drain_text(ff.stderr.take());
+
+    let stdin = ff.stdin.take().expect("ffmpeg stdin unavailable");
+    let write_res = feed(&mut vs, stdin, scene, opts.crop);
+
+    let status = ff.wait().context("wait for ffmpeg reference")?;
+    let stderr = ff_err_t.join().unwrap_or_default();
+    if !status.success() || write_res.as_ref().is_err_and(broken_pipe) {
+        let err = tool_failure("ffmpeg reference", status, &stderr, scene.index);
+        return Err(match feed_failure(write_res) {
+            Some(cause) => err.context(format!("reading the source failed first: {cause}")),
+            None => err,
+        });
+    }
+    write_res.context("write Y4M frames to ffmpeg reference")?;
+    Ok(())
+}
+
+/// The encoder's input for a chunk as raw frames on the stdout of a process.
+pub struct PipedReference {
+    pub ffmpeg: std::process::Child,
+    pub feeder: std::thread::JoinHandle<Result<()>>,
+}
+
+impl PipedReference {
+    pub fn open(
+        source_file: &Path,
+        index_file: &Path,
+        scene: &SceneEntry,
+        config: &Config,
+        opts: &EncodeOptions,
+        depth: u8,
+    ) -> Result<Self> {
+        let mut vs = open_source(source_file, index_file, opts)?;
+        let format = if depth > 8 { "yuv420p10le" } else { "yuv420p" };
+        let mut cmd = reference_command(config, opts, scene);
+        cmd.args(["-f", "rawvideo", "-pix_fmt", format, "pipe:1"])
+            .stdout(Stdio::piped());
+        let mut ffmpeg = crate::ext::spawn(&mut cmd, "ffmpeg reference")?;
+        let stdin = ffmpeg.stdin.take().expect("ffmpeg stdin unavailable");
+        let (scene, crop) = (scene.clone(), opts.crop);
+        let feeder = std::thread::spawn(move || feed(&mut vs, stdin, &scene, crop));
+        Ok(PipedReference { ffmpeg, feeder })
+    }
+}
+
+/// Whether the source could be read, once the ffmpeg it feeds is gone.
+pub fn finish_feed(feeder: std::thread::JoinHandle<Result<()>>) -> Result<()> {
+    match feeder.join() {
+        Ok(Err(e)) if !broken_pipe(&e) => Err(e),
+        Ok(_) => Ok(()),
+        Err(_) => bail!("reading the source panicked"),
+    }
+}
+
+fn feed(
+    vs: &mut VideoSource,
+    stdin: std::process::ChildStdin,
+    scene: &SceneEntry,
+    crop: Option<Crop>,
+) -> Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, stdin);
+    vs.write_y4m_range(&mut out, scene.start_frame, scene.end_frame, crop, None)
+}
+
+fn reference_command(
+    config: &Config,
+    opts: &EncodeOptions,
+    scene: &SceneEntry,
+) -> std::process::Command {
     let encoder_args = merged_encoder_args(config, opts);
     let mut filters = filter_chain(opts, scene);
     filters.push(reference_tags(&encoder_args));
@@ -240,51 +323,10 @@ pub fn write_reference(
         "-i",
         "pipe:0",
     ])
-    .args([
-        "-vf",
-        &filters.join(","),
-        "-fps_mode",
-        "passthrough",
-        "-c:v",
-        "ffv1",
-        "-level",
-        "3",
-        "-g",
-        "1",
-        "-f",
-        "matroska",
-    ])
-    .arg(path)
+    .args(["-vf", &filters.join(","), "-fps_mode", "passthrough"])
     .stdin(Stdio::piped())
-    .stdout(Stdio::null())
     .stderr(Stdio::piped());
-    let mut ff = crate::ext::spawn(&mut cmd, "ffmpeg reference")?;
-    let ff_err_t = crate::ext::drain_text(ff.stderr.take());
-
-    let mut ff_in = BufWriter::with_capacity(
-        256 * 1024,
-        ff.stdin.take().expect("ffmpeg stdin unavailable"),
-    );
-    let write_res = vs.write_y4m_range(
-        &mut ff_in,
-        scene.start_frame,
-        scene.end_frame,
-        opts.crop,
-        None,
-    );
-    drop(ff_in);
-
-    let status = ff.wait().context("wait for ffmpeg reference")?;
-    let stderr = ff_err_t.join().unwrap_or_default();
-    if !status.success() || write_res.as_ref().is_err_and(broken_pipe) {
-        let err = tool_failure("ffmpeg reference", status, &stderr, scene.index);
-        return Err(match feed_failure(write_res) {
-            Some(cause) => err.context(format!("reading the source failed first: {cause}")),
-            None => err,
-        });
-    }
-    write_res.context("write Y4M frames to ffmpeg reference")?;
-    Ok(())
+    cmd
 }
 
 /// As a `setparams` filter: named as an output option, a tag makes ffmpeg convert the pixels to it.
@@ -315,6 +357,7 @@ fn reference_tags(encoder_args: &[String]) -> String {
 pub fn spawn_reference_decoder(
     reference: &Path,
     opts: &EncodeOptions,
+    filter: &[&str],
     stdout: Stdio,
 ) -> Result<std::process::Child> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
@@ -330,6 +373,7 @@ pub fn spawn_reference_decoder(
             "-i",
         ])
         .arg(reference)
+        .args(filter)
         .args([
             "-map",
             "0:v:0",
@@ -358,7 +402,7 @@ pub fn encode_reference(
     let (encoder_bin, encoder_name, encoder_args) =
         encoder_invocation(config, output_path, opts, overrides, scene)?;
 
-    let mut ff = spawn_reference_decoder(reference, opts, Stdio::piped())?;
+    let mut ff = spawn_reference_decoder(reference, opts, &[], Stdio::piped())?;
     let ff_err_t = crate::ext::drain_text(ff.stderr.take());
     let (mut child, enc_err_t) =
         spawn_encoder_fed_by(&mut ff, &encoder_bin, encoder_name, &encoder_args)?;
@@ -834,7 +878,10 @@ pub fn validate_output(path: &Path, expected_frames: Option<u64>) -> Result<()> 
 
     // A merge that lost a chunk is valid Matroska that ends early.
     if let Some(expected) = expected_frames {
-        let actual = video_packet_count(path)?;
+        // ffprobe ends at a failed read as if the file ended there.
+        let actual = crate::ffms2::video_times(path)
+            .context("count the output's video frames")?
+            .len() as u64;
         if actual != expected {
             bail!(
                 "output holds {actual} video frames, but the chunk list accounts for \
@@ -854,6 +901,29 @@ pub fn validate_copied_video(output: &Path, source: &Path) -> Result<()> {
         bail!("{problem}");
     }
     Ok(())
+}
+
+/// Seconds a copied video may end early. Remuxes of intact files differ by milliseconds.
+const COPY_TOLERANCE: f64 = 0.5;
+
+/// How much of the source's video a copy holds, in seconds, if it ends early.
+pub fn copy_ends_early(output: &Path, source: &Path) -> Result<Option<(f64, f64)>> {
+    let expected = video_length(source).context("measure the source's video")?;
+    let copied = video_length(output).context("measure the output's video")?;
+    Ok((copied + COPY_TOLERANCE < expected).then_some((copied, expected)))
+}
+
+/// Seconds from the first key frame, where mkvmerge starts, to the last frame.
+fn video_length(path: &Path) -> Result<f64> {
+    Ok(length(&crate::ffms2::video_times(path)?))
+}
+
+fn length(times: &[(f64, bool)]) -> f64 {
+    let first = times.iter().find(|(_, key)| *key).or(times.first());
+    let start = first.map_or(0.0, |(time, _)| *time);
+    times
+        .iter()
+        .fold(0.0, |end, (time, _)| end.max(time - start))
 }
 
 pub fn refuse_lost_video(source: &Path) -> Result<()> {
@@ -916,42 +986,6 @@ fn video_codecs(path: &Path) -> Result<Vec<String>> {
         .filter(|s| s.disposition.attached_pic == 0)
         .map(|s| s.codec_name.unwrap_or_else(|| "unknown".into()))
         .collect())
-}
-
-/// Video frames in a muxed file. One ffprobe pass over the container, no decoding.
-fn video_packet_count(path: &Path) -> Result<u64> {
-    #[derive(serde::Deserialize)]
-    struct Root {
-        streams: Vec<Stream>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Stream {
-        nb_read_packets: Option<String>,
-    }
-
-    let root: Root = crate::ext::ffprobe_json_with_timeout(
-        &[
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-count_packets",
-            "-show_entries",
-            "stream=nb_read_packets",
-            "-of",
-            "json",
-        ],
-        path,
-        crate::ext::whole_file_timeout(path, 3600),
-    )
-    .context("count the output's video frames")?;
-
-    root.streams
-        .into_iter()
-        .next()
-        .and_then(|s| s.nb_read_packets)
-        .and_then(|s| s.parse().ok())
-        .context("ffprobe reported no video frame count for the output")
 }
 
 #[cfg(test)]

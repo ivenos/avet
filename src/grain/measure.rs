@@ -42,6 +42,8 @@ pub struct Features {
     pub unrepeated: Option<Unrepeated>,
     /// The frame shows the picture before it again, as in a film stored at 30 or 60 fps.
     pub shown_again: bool,
+    /// The outermost rows or columns of the source are black and clean, as in bars too thin to fill a block.
+    pub bars: bool,
 }
 
 /// Texture variance the frame before doesn't explain, halved, at the same places of both.
@@ -87,6 +89,27 @@ impl Picture {
     }
 }
 
+/// Whether an edge of a frame is black without any noise.
+fn has_bars(picture: &Picture, size: &Size) -> bool {
+    let limit = (66u32 << size.depth >> 10) as u16;
+    let black = |x: usize, y: usize| {
+        let at = y * size.width + x;
+        let value = if size.depth > 8 {
+            u16::from_le_bytes([picture.0[2 * at], picture.0[2 * at + 1]])
+        } else {
+            u16::from(picture.0[at])
+        };
+        value <= limit
+    };
+    let (right, bottom) = (size.width - 1, size.height - 1);
+    [0, bottom]
+        .iter()
+        .any(|&y| (0..size.width).all(|x| black(x, y)))
+        || [0, right]
+            .iter()
+            .any(|&x| (0..size.height).all(|y| black(x, y)))
+}
+
 simd! {
 fn wide_values(bytes: &[u8]) -> Vec<f32> {
     bytes.as_chunks().0.iter().map(|b| f32::from(u16::from_le_bytes(*b))).collect()
@@ -125,7 +148,10 @@ impl Decoder {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = spawn(&mut cmd, DECODER)?;
+        Self::reading(spawn(&mut cmd, DECODER)?, size)
+    }
+
+    fn reading(mut child: Child, size: &Size) -> Result<Self> {
         let messages = Some(drain_text(child.stderr.take()));
         let out = child.stdout.take().context("ffmpeg has no output")?;
         let samples =
@@ -173,8 +199,13 @@ struct Task {
     before: Option<Pair>,
 }
 
+pub enum Source<'a> {
+    File(&'a Path),
+    Raw(Child),
+}
+
 pub struct Inputs<'a> {
-    pub source: &'a Path,
+    pub source: Source<'a>,
     pub encode: &'a Path,
     pub size: Size,
     pub frames: usize,
@@ -189,12 +220,35 @@ struct Change {
     /// Blocks that change less than their own texture, as new grain never does, and all that have any.
     alike: usize,
     blocks: usize,
+    /// Both frames have noise, and neither has that of the other.
+    new_noise: bool,
+}
+
+/// Fine noise of a block in both frames together, in the calmer of the two and in what sets them apart.
+struct Noise {
+    both: f32,
+    calmer: f32,
+    apart: f32,
+}
+
+/// Animation holds a drawing for two or three frames of film, each with grain of its own.
+fn new_noise(mut blocks: Vec<Noise>, least: f32) -> bool {
+    blocks.retain(|b| b.calmer > least);
+    if blocks.len() < 16 {
+        return false;
+    }
+    let calm = blocks.len() / 4;
+    blocks.select_nth_unstable_by(calm, |a, b| a.calmer.total_cmp(&b.calmer));
+    let mut shares: Vec<f32> = blocks[..=calm].iter().map(|b| b.apart / b.both).collect();
+    let middle = shares.len() / 2;
+    *shares.select_nth_unstable_by(middle, f32::total_cmp).1 > 0.7
 }
 
 simd! {
-fn add_change(sum: &mut Change, now: &[f32], before: &[f32], width: usize) {
+fn add_change(sum: &mut Change, noise: &mut Vec<Noise>, now: &[f32], before: &[f32], width: usize) {
     for x in (0..width / SAMPLE).map(|i| i * SAMPLE) {
         let (mut by, mut total, mut squares, mut texture) = (0f32, 0f32, 0f32, 0f32);
+        let mut fine = [0f32; 3];
         for y in 0..SAMPLE {
             let row = y * width + x;
             let (now, before) = (&now[row..][..SAMPLE], &before[row..][..SAMPLE]);
@@ -205,13 +259,18 @@ fn add_change(sum: &mut Change, now: &[f32], before: &[f32], width: usize) {
                 squares += d * d;
             }
             for i in 1..SAMPLE {
-                texture += (now[i] - now[i - 1]) * (now[i] - now[i - 1]);
+                let (a, b) = (now[i] - now[i - 1], before[i] - before[i - 1]);
+                texture += a * a;
+                fine[0] += a * a;
+                fine[1] += b * b;
+                fine[2] += (a - b) * (a - b);
             }
         }
         let differs = squares - total * total / (SAMPLE * SAMPLE) as f32;
         sum.by += by;
         sum.blocks += usize::from(differs + texture > 0.0);
         sum.alike += usize::from(differs < 0.5 * texture);
+        noise.push(Noise { both: fine[0] + fine[1], calmer: fine[0].min(fine[1]), apart: fine[2] });
     }
 }
 }
@@ -221,7 +280,7 @@ fn shown_again(changes: &[Change], frame: usize) -> bool {
     const NEAR: usize = 8;
     const COPY: f32 = 0.25;
     let change = changes[frame];
-    if frame == 0 || change.alike * 5 < change.blocks {
+    if frame == 0 || change.alike * 5 < change.blocks || change.new_noise {
         return false;
     }
     let before = &changes[frame.saturating_sub(NEAR).max(1)..frame];
@@ -270,11 +329,16 @@ impl Lineup {
     fn change(&self, now: &Picture, before: &Picture) -> Change {
         const EVERY: usize = 128;
         let mut change = Change::default();
+        let mut noise = Vec::new();
         for top in (0..=self.size.height.saturating_sub(SAMPLE)).step_by(EVERY) {
             let rows = top..top + SAMPLE;
             let [now, before] = [now, before].map(|p| p.plane(&self.size, 0, &rows));
-            add_change(&mut change, &now, &before, self.size.width);
+            add_change(&mut change, &mut noise, &now, &before, self.size.width);
         }
+        // Half a step of 10 bits per pixel.
+        let least =
+            0.5 * (SAMPLE * (SAMPLE - 1)) as f32 / 4f32.powi(10 - i32::from(self.size.depth));
+        change.new_noise = new_noise(noise, least);
         change
     }
 
@@ -331,10 +395,14 @@ fn pairs_until(frames: usize, index: usize) -> usize {
 }
 
 /// Goes through both videos frame by frame.
-pub fn measure(inputs: &Inputs) -> Result<Vec<FrameFeatures>> {
+pub fn measure(inputs: Inputs) -> Result<Vec<FrameFeatures>> {
     let open = |path| Decoder::open(path, &inputs.size, inputs.threads.min(4));
     let threads = inputs.threads.clamp(1, MOST_THREADS);
-    let (mut source, mut encode) = (open(inputs.source)?, open(inputs.encode)?);
+    let mut source = match inputs.source {
+        Source::File(path) => open(path)?,
+        Source::Raw(child) => Decoder::reading(child, &inputs.size)?,
+    };
+    let mut encode = open(inputs.encode)?;
     let spectrum = Spectrum::new();
     let mut done: Vec<Option<FrameFeatures>> = (0..inputs.frames).map(|_| None).collect();
     let mut lineup = Lineup::new(inputs.size, inputs.frames);
@@ -479,6 +547,7 @@ fn band_features(
         )
     });
     let mut luma_planes = Some((source_luma, encode_luma));
+    let bars = has_bars(&task.source, size);
 
     std::array::from_fn(|p| {
         let (width, height) = if p == 0 { (w, h) } else { (cw, ch) };
@@ -543,6 +612,7 @@ fn band_features(
             luma: luma.values,
             unrepeated,
             shown_again: false,
+            bars,
         }
     })
 }

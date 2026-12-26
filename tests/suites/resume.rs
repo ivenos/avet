@@ -107,6 +107,7 @@ fn resumes_match_clean(t: T) {
     write(&damaged.state("video.ivf"), "not a video");
     write(&damaged.state("muxed.mkv"), "not a video");
     write(&damaged.state("frame-index.ffindex"), "not an index");
+    write(&damaged.state("tracks.mkv"), "");
     t.avet(&damaged.input, &damaged.output)
         .must_run(&damaged.result(), 300);
     t.assert_log_contains("indexing again");
@@ -123,6 +124,23 @@ fn resumes_match_clean(t: T) {
     t.assert_log_not_contains("resuming:");
     assert_intact(&t, &changed);
     t.assert_packets_identical(&changed.result(), "v:0", &clean.result(), "v:0");
+}
+
+// new audio settings reach the output, though the chunks and tracks of the killed run are there
+#[rstest]
+fn audio_changed(t: T) {
+    let job = setup(&t, "audio", 40);
+    killed_after(&t, &job, "chunk 2/");
+    let profile = read(&job.profile());
+    write(
+        &job.profile(),
+        format!("{profile}[audio]\nmode = \"encode\"\ncodec = \"libopus\"\nbitrate = \"96k\"\n"),
+    );
+    t.avet(&job.input, &job.output)
+        .rust_log("debug")
+        .must_run(&job.result(), 300);
+    t.assert_log_contains("already done");
+    t.assert_audio_codec(&job.result(), 0, "opus");
 }
 
 // another video of the same size in the source's place: nothing of the old one reaches the output

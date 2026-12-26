@@ -1,0 +1,44 @@
+diff --git a/src/Vulkan/util/vulkanDeviceManager.hpp b/src/Vulkan/util/vulkanDeviceManager.hpp
+index 770eddc..42bb069 100644
+--- a/src/Vulkan/util/vulkanDeviceManager.hpp
++++ b/src/Vulkan/util/vulkanDeviceManager.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include <vector>
+ #include <mutex>
++#include <future>
+ #include <string>
+ #include <filesystem>
+ 
+@@ -91,14 +92,24 @@ struct VshipDeviceHelper{
+     VkDeviceManager device;
+     VshipDeviceHelper(VkInstance instance, VkPhysicalDevice& hd) : device(instance, hd) {
+         //auto init = std::chrono::high_resolution_clock::now();
+-        for (const auto& [shaderName, entry_points] : entry_pointsPerShader) {
+-            VkShaderModule shaderModule = device.loadShaderModule(shaderNameToByteCode[shaderName]);
+-            //std::cout << shaderName << " " << shaderNameToByteCode[shaderName].size() << std::endl;
+-            for (const std::string& entry_point: entry_points){
+-                cachedPipeline[shaderName + ":" + entry_point] = device.createComputePipeline(shaderModule, entry_point);
+-            }
+-            device.freeShaderModule(shaderModule);
++        std::mutex cachedPipelineLock;
++        std::vector<std::future<void>> shaders;
++        for (const auto& shader : entry_pointsPerShader) {
++            const std::string& shaderName = shader.first;
++            if (shaderName.find("SSIMU2") != std::string::npos || shaderName.find("Butter") != std::string::npos) continue;
++            const std::vector<std::string>& entry_points = shader.second;
++            auto& byteCode = shaderNameToByteCode[shaderName];
++            shaders.push_back(std::async(std::launch::async, [&]() {
++                VkShaderModule shaderModule = device.loadShaderModule(byteCode);
++                for (const std::string& entry_point: entry_points){
++                    VkPipeline pipeline = device.createComputePipeline(shaderModule, entry_point);
++                    std::lock_guard<std::mutex> lock(cachedPipelineLock);
++                    cachedPipeline[shaderName + ":" + entry_point] = pipeline;
++                }
++                device.freeShaderModule(shaderModule);
++            }));
+         }
++        for (auto& shader : shaders) shader.get();
+         //auto fin = std::chrono::high_resolution_clock::now();
+         //uint64_t millitaken = std::chrono::duration_cast<std::chrono::milliseconds>(fin - init).count();
+         //std::cout << "Pipeline Creation took " << millitaken << " ms" << std::endl;

@@ -279,6 +279,86 @@ fn open_gop(t: T) {
     t.assert_log_contains("gap or an overlap");
 }
 
+// cut at a key frame whose leading frames decode on their own
+#[rstest]
+#[case::mkv("mkv", "-map 0")]
+#[case::ts("ts", "-map 0")]
+#[case::ts_late_sound("ts", "-map 0:v -map 1:a")]
+#[case::mkvmerge("mkv", "")]
+fn decodable_leading_frames(t: T, #[case] container: &str, #[case] tracks: &str) {
+    let by_mkvmerge = tracks.is_empty();
+    let job = t.job();
+    let base = t.dir.join("base.mkv");
+    t.ff()
+        .args("-f lavfi -i")
+        .arg(r"testsrc2=size=320x180:rate=24,drawbox=w=iw:h=ih:color=white:t=fill:enable=eq(mod(n\,48)\,12)")
+        .args("-f lavfi -i")
+        .arg(r"aevalsrc=0.5*sin(2*PI*1000*t)*lt(mod(t-0.5\,2)\,0.05)*gte(t\,0.5):c=stereo:s=48000:d=10")
+        .args("-frames:v 240 -c:v libx265 -crf 8 -x265-params")
+        .arg("log-level=error:keyint=24:min-keyint=24:bframes=4:open-gop=0:radl=3:scenecut=0")
+        .args("-c:a ac3")
+        .arg(&base)
+        .output();
+    let source = t.dir.join(format!("source.{container}"));
+    if by_mkvmerge {
+        let (cues, chapters) = (t.dir.join("cues.srt"), t.dir.join("chapters.txt"));
+        let webvtt = t.dir.join("cues.vtt");
+        write(&webvtt, "WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nHello\n");
+        write(
+            &cues,
+            "1\n00:00:05,000 --> 00:00:06,000\nHello\n\n2\n00:00:07,000 --> 00:00:08,000\nBye\n",
+        );
+        write(
+            &chapters,
+            "CHAPTER01=00:00:03.500\nCHAPTER01NAME=One\nCHAPTER02=00:00:06.000\nCHAPTER02NAME=Two\n",
+        );
+        t.mkvmerge()
+            .arg("-o")
+            .arg(&source)
+            .args("--split parts:00:00:03.500-00:00:10 --chapters")
+            .arg(&chapters)
+            .arg(&base)
+            .arg(&cues)
+            .arg(&webvtt)
+            .stdout();
+    } else {
+        t.ff()
+            .args("-ss 3.3 -i")
+            .arg(&base)
+            .args("-ss 4.4 -itsoffset 1.1 -i")
+            .arg(&base)
+            .args(tracks)
+            .args("-c copy")
+            .arg(&source)
+            .output();
+    }
+    copy(&source, &job.source(&format!("test.{container}")));
+    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 20\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_log_not_contains("do not decode on their own");
+    t.assert_frames_match(&job.result(), &source);
+    t.assert_av_sync(&job.result(), &source, 0);
+    if by_mkvmerge {
+        t.assert_subtitle_events_match(&job.result(), "s:0", &source, "s:0");
+        for entries in [
+            "-show_entries chapter=start_time",
+            "-select_streams s:1 -show_entries packet=pts_time",
+        ] {
+            let times = |file: &Path| {
+                t.ffprobe()
+                    .args("-v error -of csv=p=0")
+                    .args(entries)
+                    .arg(file)
+                    .stdout()
+            };
+            let (got, expected) = (times(&job.result()), times(&source));
+            if got != expected || expected.is_empty() {
+                t.fail(format!("{entries}: expected {expected}, got {got}"));
+            }
+        }
+    }
+}
+
 // one repeated timestamp in a variable frame rate keeps every other frame's time
 #[rstest]
 fn repeated_timestamp(t: T) {
@@ -516,6 +596,27 @@ fn cut_mpeg2(t: T) {
     t.assert_av_sync(&job.result(), &cut_ts, 0);
 }
 
+// MPEG-TS: a gap in the picture that B-frames are decoded across is not taken for joined clips
+#[rstest]
+fn ts_gap(t: T) {
+    let source = t.dir.join("gap.ts");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("pattern.mkv"))
+        .args("-vf select=lt(n\\,101)+gt(n\\,160) -fps_mode vfr -map 0:v -map 0:a:0 -c:v libx264")
+        .args("-preset ultrafast -bf 2 -b_strategy 0 -sc_threshold 0 -c:a ac3")
+        .arg(&source)
+        .output();
+    for mode in ["copy", "encode"] {
+        let job = t.job_in(mode);
+        copy(&source, &job.source("test.ts"));
+        job.write_profile(mode_profile(mode));
+        t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+        t.assert_frame_times_match(&job.result(), &source);
+        t.assert_stream_times_match(&job.result(), "a:0", &source, "a:0");
+    }
+}
+
 // clips joined byte by byte are refused, and encoded once ffmpeg has made one timeline of them
 #[rstest]
 fn joined_clips(t: T) {
@@ -546,6 +647,25 @@ fn joined_clips(t: T) {
     t.avet(&job.input, &job.output).must_run(&job.result(), 180);
     t.assert_frame_times_match(&job.result(), &remuxed);
     t.assert_av_sync(&job.result(), &remuxed, 0);
+}
+
+// without sound there is nothing to drift from: every frame of both clips is encoded
+#[rstest]
+fn joined_clips_without_sound(t: T) {
+    let clip = t.dir.join("clip.ts");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_h264.ts"))
+        .args("-map 0:v -c copy")
+        .arg(&clip)
+        .output();
+    let job = t.job();
+    let joined = t.dir.join("joined.ts");
+    cat(&[&clip, &clip], &joined);
+    copy(&joined, &job.source("test.ts"));
+    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 6\ncrf = 20\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_frames_match(&job.result(), &joined);
 }
 
 // a cut TS with B-frames in a small part of it keeps its length
@@ -630,4 +750,65 @@ fn packed_xvid(t: T) {
     );
     t.avet(&job.input, &job.output).must_run(&job.result(), 120);
     t.assert_frames_match_with(&job.result(), &source, "null", 24.0);
+}
+
+// an MP4 without a table of key frames, where every packet counts as one
+#[rstest]
+#[case::hevc("-c:v libx265 -crf 8 -x265-params log-level=error:keyint=48:bframes=4")]
+#[case::mpeg2("-c:v mpeg2video -q:v 2 -g 48 -bf 2")]
+#[case::mpeg4("-c:v mpeg4 -q:v 2 -g 250")]
+fn mp4_without_key_frame_table(t: T, #[case] codec: &str) {
+    let job = t.job();
+    let source = job.source("test.mp4");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 96")
+        .args(codec)
+        .arg(&source)
+        .output();
+    let original = t.dir.join("source.mp4");
+    copy(&source, &original);
+    let mut mp4 = std::fs::read(&source).expect("read the source");
+    let Some(table) = mp4.windows(4).rposition(|w| w == b"stss") else {
+        return t.fail("the source has no table of key frames to remove");
+    };
+    mp4[table..table + 4].copy_from_slice(b"free");
+    write(&source, mp4);
+    job.write_profile(
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 12\n[scene_detection]\nextra_split = 24\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_frames_match(&job.result(), &original);
+}
+
+// an AVI that lost its end and with it its index, copied into a new one by ffmpeg, which marks every packet as a key frame
+#[rstest]
+#[case::divx3("-c:v msmpeg4 -vtag DIV3")]
+#[case::wmv1("-c:v wmv1")]
+#[case::wmv2("-c:v wmv2")]
+fn repaired_avi(t: T, #[case] codec: &str) {
+    let job = t.job();
+    let (whole, cut) = (t.dir.join("whole.avi"), t.dir.join("cut.avi"));
+    let source = job.source("test.avi");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 96")
+        .args(codec)
+        .args("-q:v 2 -g 250")
+        .arg(&whole)
+        .output();
+    let mut avi = std::fs::read(&whole).expect("read the source");
+    avi.truncate(avi.len() * 9 / 10);
+    write(&cut, avi);
+    t.ff()
+        .arg("-i")
+        .arg(&cut)
+        .args("-c copy")
+        .arg(&source)
+        .output();
+    let original = t.dir.join("source.avi");
+    copy(&source, &original);
+    job.write_profile(
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 12\n[scene_detection]\nextra_split = 24\n",
+    );
+    t.avet(&job.input, &job.output).must_run(&job.result(), 180);
+    t.assert_frames_match(&job.result(), &original);
 }

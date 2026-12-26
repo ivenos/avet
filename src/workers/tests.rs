@@ -95,7 +95,7 @@ fn the_tightest_cgroup_limit_less_its_reclaimable_page_cache_is_the_available_ra
     write("a/memory.current", format!("{}\n", 3 * GIB));
     write(
         "a/memory.stat",
-        format!("anon {GIB}\ninactive_file {}\n", 2 * GIB),
+        format!("anon {GIB}\nactive_file {GIB}\ninactive_file {GIB}\n"),
     );
     assert_eq!(cgroup_available_gib(root, &own("/a", "/")), Some(7.0));
 

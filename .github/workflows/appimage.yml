@@ -235,6 +235,7 @@ jobs:
           git clone --depth 1 --branch "$VSHIP_VERSION" \
             https://codeberg.org/Line-fr/Vship.git /tmp/vship
           cd /tmp/vship
+          git apply "$GITHUB_WORKSPACE"/packaging/vship-*.patch
           make build BACKEND=Vulkan CXX=clang++
           make buildFFVSHIP LDFLAGS="$(pkg-config --static --libs ffms2)"
           sudo install -m755 FFVship /usr/local/bin/FFVship

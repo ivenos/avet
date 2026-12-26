@@ -10,6 +10,7 @@ mod synth;
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 
+use crate::encode::{PipedReference, finish_feed};
 use crate::target_quality::Cleanup;
 
 pub const PREFIX: &str = "grain_";
@@ -17,8 +18,6 @@ pub const PREFIX: &str = "grain_";
 pub struct Chunk<'a> {
     pub path: &'a Path,
     pub key: &'a str,
-    /// The encoder's input.
-    pub reference: &'a Path,
     /// Where the chunk starts in the video.
     pub first_frame: u64,
     pub work_dir: &'a Path,
@@ -26,13 +25,32 @@ pub struct Chunk<'a> {
     pub stem: &'a str,
 }
 
+/// The encoder's input.
+pub enum Reference<'a> {
+    File(&'a Path),
+    /// Opened for the bit depth of the encode.
+    Pipe(&'a dyn Fn(u8) -> Result<PipedReference>),
+}
+
 /// Adds the film grain a finished chunk lost as synthesis; returns the chunk's new size.
-pub fn restore(chunk: &Chunk) -> Result<u64> {
+pub fn restore(chunk: &Chunk, reference: Reference) -> Result<u64> {
     let grained = chunk.work_dir.join(format!("{PREFIX}{}.ivf", chunk.key));
     let _cleanup = Cleanup(vec![grained.clone()]);
 
     let layout = stream::Layout::read(chunk.path)?;
-    let grain = match measure(chunk, &layout) {
+    let (source, feeder) = match reference {
+        Reference::File(path) => (measure::Source::File(path), None),
+        Reference::Pipe(_) if layout.size_changes => (measure::Source::File(chunk.path), None),
+        Reference::Pipe(open) => {
+            let piped = open(layout.depth)?;
+            (measure::Source::Raw(piped.ffmpeg), Some(piped.feeder))
+        }
+    };
+    let measured = measure(chunk, source, &layout);
+    if let Some(feeder) = feeder {
+        finish_feed(feeder).context("read the source for its film grain")?;
+    }
+    let grain = match measured {
         Ok(grain) => grain,
         Err(e) if crate::job::is_transient(&e) => return Err(e),
         Err(e) => {
@@ -55,12 +73,16 @@ pub fn restore(chunk: &Chunk) -> Result<u64> {
 }
 
 /// The grain of every frame, in the order they are shown.
-fn measure(chunk: &Chunk, layout: &stream::Layout) -> Result<Vec<fit::FrameGrain>> {
+fn measure(
+    chunk: &Chunk,
+    source: measure::Source,
+    layout: &stream::Layout,
+) -> Result<Vec<fit::FrameGrain>> {
     if layout.size_changes {
         bail!("the encoder changes the picture size within it");
     }
-    let features = measure::measure(&measure::Inputs {
-        source: chunk.reference,
+    let features = measure::measure(measure::Inputs {
+        source,
         encode: chunk.path,
         size: measure::Size {
             width: layout.width,

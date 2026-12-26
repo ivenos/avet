@@ -323,6 +323,23 @@ fn scaled_cambi(t: T) {
     t.assert_log_contains(", CAMBI ");
 }
 
+// vmaf cannot read the Y4M ffmpeg writes for 8-bit video with top-left sited chroma, as an HDR10 film has it
+#[rstest]
+#[case::unscaled("")]
+#[case::scaled("scale = 180\n")]
+fn topleft_cambi(t: T, #[case] avet_line: &str) {
+    let source = t.dir.join("topleft.mkv");
+    lavfi(
+        &t,
+        "testsrc2=size=640x360:rate=24,format=yuv420p,setparams=chroma_location=topleft",
+        "-frames:v 24 -c:v ffv1",
+        &source,
+    );
+    search(&t, "topleft_cambi", &source, "max_cambi = 20\n", avet_line);
+    t.assert_log_contains("chroma-sample-position=2");
+    t.assert_log_contains(", CAMBI ");
+}
+
 // a picture too small for CAMBI is encoded by JOD alone
 #[rstest]
 fn small_cambi(t: T) {
@@ -664,7 +681,7 @@ fn vmaf_starts(t: T) {
     }
 }
 
-// a cut whose first packets have no time keeps the size cap
+// a cut whose first packets have no time keeps the size cap, and is held against references, as FFVship reads other frames of it
 #[rstest]
 fn cut(t: T) {
     let open_gop = t.dir.join("open_gop.mkv");
@@ -701,4 +718,5 @@ fn cut(t: T) {
     );
     t.assert_log_not_contains("size cap disabled");
     t.assert_log_contains("over max_encoded_percent");
+    t.assert_log_contains("FFVship reads other frames of this source: measured against references");
 }

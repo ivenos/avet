@@ -199,6 +199,15 @@ fn dv7(t: T) {
     t.assert_video_frames(&out, 48);
     t.assert_dovi_record(&out, "10,1");
     t.assert_frames_with_side_data(&out, "Dolby Vision Metadata", 48);
+    // The fixture's RPU maps chroma for the enhancement layer, which the output doesn't have.
+    let mapped = t.dovi_fields(&out).iter().position(|frame| {
+        frame.contains("mapping_idc_name=mmr") || !frame.contains("nlq_method_idc_name=none")
+    });
+    if let Some(frame) = mapped {
+        t.fail(format!(
+            "frame {frame} still has the mapping of the enhancement layer"
+        ));
+    }
 }
 
 // Dolby Vision 7 with dv = false: the HDR10 base layer alone

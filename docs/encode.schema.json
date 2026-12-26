@@ -494,7 +494,7 @@
         },
         "max_crf": {
           "default": 70,
-          "description": "Highest CRF to try. Values: above `min_crf`, up to `70`",
+          "description": "Highest CRF to try. With `svt-av1` up to preset 5 it's at most `57` unless `min_crf` is `57` or more, so that all chunks have the same superblock size. Values: above `min_crf`, up to `70`",
           "maximum": 70,
           "minimum": 2,
           "type": "integer"

@@ -178,6 +178,29 @@ fn anamorphic_wide_scaled(t: T) {
     );
 }
 
+// columns the stream crops on the left stay out of the picture
+#[rstest]
+#[case::plain("[encoder_params]\npreset = 8\ncrf = 10\n")]
+#[case::target_quality(
+    "[encoder_params]\npreset = 10\n[target_quality]\njod = 9.5\nprobe_preset = 10\nmax_probes = 2\n"
+)]
+fn cropped_by_the_stream(t: T, #[case] settings: &str) {
+    let job = t.job();
+    let source = job.source("test.mkv");
+    t.ff()
+        .args("-f lavfi -i testsrc2=size=640x360:rate=24 -frames:v 24 -c:v libx264 -crf 5")
+        .args("-x264-params crop-rect=16,0,8,0")
+        .arg(&source)
+        .output();
+    let cropped = t.dir.join("source.mkv");
+    avet_tests::copy(&source, &cropped);
+    job.write_profile(&format!("encoder = \"svt-av1\"\n{settings}"));
+    t.avet(&job.input, &job.output)
+        .software_gpu()
+        .must_run(&job.result(), 180);
+    t.assert_frames_match(&job.result(), &cropped);
+}
+
 // a rotated or mirrored picture fails, as the supported sources leave it out
 #[rstest]
 #[case::rot90("rot90")]
@@ -293,4 +316,35 @@ fn late_interlaced(t: T) {
         )),
         None => t.fail("late_interlaced: idet reports nothing for the output"),
     }
+}
+
+// HEVC with a picture per field is refused instead of losing every other one, and copied as it is
+#[rstest]
+fn hevc_fields(t: T) {
+    let source = t.dir.join("fields.mkv");
+    if !t
+        .ffmpeg()
+        .args("-y -hide_banner -loglevel error -f lavfi")
+        .args("-i testsrc2=size=320x360:rate=50:duration=2,interlace")
+        .args("-vf separatefields,format=yuv420p -c:v libx265 -preset ultrafast")
+        .args("-x265-params interlace=tff:log-level=none")
+        .arg(&source)
+        .ok()
+    {
+        t.fail("hevc_fields: could not build the source");
+    }
+
+    let encoded = t.job_in("encode");
+    avet_tests::copy(&source, &encoded.source("test.mkv"));
+    encoded.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 35\n");
+    t.avet(&encoded.input, &encoded.output)
+        .run_timed(60, "job failed");
+    t.assert_log_contains("each field as a picture of its own");
+    t.assert_file_not_exists(&encoded.result());
+
+    let copied = t.job_in("copy");
+    avet_tests::copy(&source, &copied.source("test.mkv"));
+    copied.write_profile("[avet]\nvideo = \"copy\"\n");
+    t.avet(&copied.input, &copied.output)
+        .must_run(&copied.result(), 60);
 }

@@ -47,7 +47,7 @@ fn hdr_static(t: T) {
     );
 }
 
-// top-left chroma siting survives, and a downscale keeps the chroma where the source has it
+// top-left chroma siting survives
 #[rstest]
 fn topleft(t: T) {
     let (o, src) = encode(&t, "pattern_topleft.mkv", "");
@@ -56,15 +56,25 @@ fn topleft(t: T) {
     t.assert_stream_value(&out, "v:0", COLOR_ENTRY, "tv bt709 bt709 bt709 topleft");
 }
 
+// a downscale keeps the chroma where the source has it
 #[rstest]
-fn scaled_chroma(t: T) {
+#[case::left(0, "left")]
+#[case::topleft(2, "topleft")]
+fn scaled_chroma(t: T, #[case] coded: u8, #[case] location: &str) {
     let i = t.dir.join("in");
     let o = t.dir.join("out");
     let out = o.join("test.mkv");
     mkdirs(&i.join("p"));
     mkdirs(&o);
-    let src = t.fixture("chroma_edges.mkv");
-    copy(&src, &i.join("p/test.mkv"));
+    let src = t.dir.join("source.mp4");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("chroma_edges.mkv"))
+        .args("-c copy -bsf:v")
+        .arg(format!("h264_metadata=chroma_sample_loc_type={coded}"))
+        .arg(&src)
+        .output();
+    copy(&src, &i.join("p/test.mp4"));
     write(
         &i.join("p/encode.toml"),
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 8\ncrf = 1\n[avet]\nscale = 180\n",
@@ -73,10 +83,10 @@ fn scaled_chroma(t: T) {
     t.assert_frames_match_with(
         &out,
         &src,
-        "scale=320:180:flags=lanczos:in_chroma_loc=left:out_chroma_loc=left",
+        &format!("scale=320:180:flags=lanczos:in_chroma_loc={location}:out_chroma_loc={location}"),
         50.0,
     );
-    t.assert_stream_value(&out, "v:0", "stream=chroma_location", "left");
+    t.assert_stream_value(&out, "v:0", "stream=chroma_location", location);
 }
 
 // what the supported sources leave out fails before the source is indexed, a frame rate avet counts from the index before the scenes are detected

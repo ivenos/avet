@@ -14,6 +14,7 @@ pub fn detect(
     cache_path: &Path,
     stem: &str,
     (orig_w, orig_h): (u32, u32),
+    keyframes: Option<Result<Option<Crop>>>,
 ) -> Result<Option<String>> {
     // Read as "no black bars", an unreadable cache would change the fingerprint and discard the chunks.
     match std::fs::read_to_string(cache_path) {
@@ -46,12 +47,15 @@ pub fn detect(
     // The keyframes of the whole file catch what the windows miss, such as a film's IMAX scenes.
     let windows =
         [5u64, 20, 40, 60, 80, 95].map(|pct| Some((duration_secs * pct as f64 / 100.0) as u64));
-    let seeks: Vec<_> = std::iter::once(None).chain(windows).collect();
+    let seeks: Vec<_> = std::iter::once(None)
+        .filter(|_| keyframes.is_none())
+        .chain(windows)
+        .collect();
     let megapixels = f64::from(orig_w) * f64::from(orig_h) / 1_000_000.0;
     let at_once = samples_at_once(crate::workers::available_ram_gib(), megapixels, seeks.len());
     tracing::debug!("[{stem}] auto-crop: {at_once} cropdetect samples at once");
     let queue = Mutex::new(seeks.into_iter());
-    let finished = Mutex::new(Vec::new());
+    let finished = Mutex::new(keyframes.map(Ok).into_iter().collect::<Vec<_>>());
     std::thread::scope(|s| {
         for _ in 0..at_once {
             s.spawn(|| {
@@ -174,6 +178,10 @@ fn is_bars(c: &Crop, src_w: u32, src_h: u32) -> bool {
         && centered(c.y, src_h.saturating_sub(c.y + c.h), src_h)
 }
 
+pub fn keyframes(source_file: &Path) -> Result<Option<Crop>> {
+    run_cropdetect(source_file, None)
+}
+
 /// The last box, which cropdetect accumulates: ten seconds from `seek_secs`, or every keyframe.
 fn run_cropdetect(source_file: &Path, seek_secs: Option<u64>) -> Result<Option<Crop>> {
     let mut cmd = std::process::Command::new(external_bin("ffmpeg"));
@@ -196,7 +204,7 @@ fn run_cropdetect(source_file: &Path, seek_secs: Option<u64>) -> Result<Option<C
         .args(["-map", "0:v:0"])
         // Below 1.0 ffmpeg scales the limit by the bit depth; round=16 would report
         // 640x352 for a clean 640x360 source.
-        .args(["-vf", "cropdetect=0.094:2:0", "-f", "null", "-"]);
+        .args(["-vf", "cropdetect=0.094:2:0:skip=0", "-f", "null", "-"]);
     let what = seek_secs.map_or_else(
         || "ffmpeg cropdetect on the keyframes".to_string(),
         |s| format!("ffmpeg cropdetect at {s}s"),

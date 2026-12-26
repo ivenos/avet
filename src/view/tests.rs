@@ -41,7 +41,8 @@ fn encoding() -> Snapshot {
                 worker(166, 720, "encoding", "crf 41"),
                 WorkerView::default(),
             ],
-            warning: "chunk 00042 crf 41 capped by max_encoded_percent, floor not held".into(),
+            warning: "chunk 00042 crf 41 capped by max_encoded_percent, not every limit held"
+                .into(),
         }),
         queued: 7,
         queue: vec![
@@ -150,7 +151,7 @@ fn an_encoding_job_is_drawn_like_the_approved_draft() {
  │ worker 3   chunk 166   ━━━━━━━━━─────────   encoding   crf 41 · frame 720/1440             │
  │ worker 4   idle                                                                            │
  │                                                                                            │
- │ ▲ chunk 00042 crf 41 capped by max_encoded_percent, floor not held                         │
+ │ ▲ chunk 00042 crf 41 capped by max_encoded_percent, not every limit held                   │
  │                                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ next ─────────────────────────────────────────────────────────────────────────────────────╮

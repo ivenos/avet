@@ -251,6 +251,7 @@ pub struct VideoSource {
 pub struct OpenOpts {
     pub target_bit_depth: Option<u8>,
     pub apply_film_grain: bool,
+    pub decode_threads: Option<u16>,
 }
 
 impl VideoSource {
@@ -262,7 +263,7 @@ impl VideoSource {
             } else {
                 GrainMode::Export
             },
-            ..Options::default()
+            threads: opts.decode_threads.unwrap_or(1),
         };
         let mut video = ffms2::VideoSource::open(source_file, &index, options)?;
 
@@ -299,6 +300,10 @@ impl VideoSource {
 
     pub fn timestamps_ms(&self) -> Vec<f64> {
         self.video.timestamps_ms().collect()
+    }
+
+    pub fn has_field_packets(&self) -> bool {
+        self.video.has_field_packets()
     }
 
     pub fn decode_positions(&self) -> (Vec<usize>, usize) {
@@ -427,11 +432,20 @@ pub fn check_copied_times(source_file: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn packets_path(index_file: &Path) -> std::path::PathBuf {
+    index_file.with_extension("packets")
+}
+
 pub fn write_index(source_file: &Path, index_file: &Path) -> Result<()> {
     let index = build_index(source_file)?;
     if index.jumps_back() && !index.has_only_video() {
         return Err(joined_clips(source_file));
     }
+    anyhow::ensure!(
+        !index.has_lone_fields(),
+        "{} is HEVC that has each field as a picture of its own, which can't be deinterlaced: join the fields with ffmpeg's weave filter first",
+        source_file.display()
+    );
 
     // Scratch name: the next run would read a partial file as "reusing existing index".
     let tmp = index_file.with_extension("ffindex.part");
@@ -439,6 +453,10 @@ pub fn write_index(source_file: &Path, index_file: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
+    crate::resume::write_atomic(
+        &packets_path(index_file),
+        &serde_json::to_vec(index.packets())?,
+    )?;
     std::fs::rename(&tmp, index_file)
         .with_context(|| format!("rename {} to {}", tmp.display(), index_file.display()))
 }

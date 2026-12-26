@@ -7,6 +7,7 @@ use std::time::Instant;
 use crate::audio;
 use crate::config::{Config, TargetQualityConfig, VideoMode};
 use crate::encode::{self, EncodeOptions};
+use crate::ffms2::PacketSize;
 use crate::hdr::DynamicHdr;
 use crate::resume::{CrfCache, DoneFile, SceneEntry, TempDir};
 use crate::scanner::Job;
@@ -184,13 +185,24 @@ fn run_encode(
     let mut video_file = if temp.remux_path.exists() {
         temp.remux_path.clone()
     } else {
-        frame_accurate_source(&job.source_file, temp, stem)?
+        frame_accurate_source(&job.source_file, temp, stem, false)?
     };
-    let mut video_source = open_indexed(&video_file, &temp.index_path, stem)?;
+    // The page cache lets both share one pass over the source.
+    let looks_for_bars = config.avet.crop && !temp.crop_cache.exists() && !temp.index_path.exists();
+    let (opened, keyframe_box) = std::thread::scope(|s| {
+        let keyframes = looks_for_bars.then(|| s.spawn(|| crate::crop::keyframes(&video_file)));
+        let opened = open_indexed(&video_file, &temp.index_path, stem);
+        (opened, keyframes.and_then(|k| k.join().ok()))
+    });
+    let mut video_source = opened?;
+    let indexed_file = video_file.clone();
     if video_source.info.rotated_or_mirrored {
         bail!(crate::hdr::ROTATED);
     }
     let mut source_video = probe_source_video(&job.source_file)?;
+    if source_video.container == "avi" && video_file != job.source_file {
+        source_video.offset_ms = (avi_copy_start(&video_file)? * 1000.0).round() as i64;
+    }
     let (fps_num, fps_den) = (source_video.fps_num, source_video.fps_den);
     let mut source_timestamps = video_source.timestamps_ms();
     let transport_packets = if source_video.container == "mpegts" {
@@ -217,10 +229,8 @@ fn run_encode(
             "the video has {shown_fps:.2} frames per second on average, and avet takes up to 60 only: convert the source to 60 fps or less first"
         );
     }
-    // ffmpeg's AVI muxer gives a stream copy of variable frame rate video a 1 ms frame duration, which ffprobe reports as avg_frame_rate.
-    if fps_num as f64 > 60.5 * fps_den as f64
-        && let Some(rate) = shown_rate(&source_timestamps)
-    {
+    let counts_fields = source_video.container.contains("mp4") && video_source.has_field_packets();
+    if let Some(rate) = corrected_rate(fps_num, fps_den, counts_fields, &source_timestamps) {
         tracing::info!(
             "[{stem}] the file states {:.3} fps, more than the video shows: encoding at {:.3} fps",
             fps_num as f64 / fps_den as f64,
@@ -383,6 +393,7 @@ fn run_encode(
             &temp.crop_cache,
             stem,
             (video_info.width, video_info.height),
+            keyframe_box.filter(|_| video_file == indexed_file),
         )?
     } else {
         None
@@ -509,36 +520,51 @@ fn run_encode(
             scale: scale_target,
             bit_depth: source_depth,
         });
-        let (mut scenes, decoder_errors) = scene::detect(
-            &video_file,
-            &config.scene_detection,
-            scene_vf.as_deref(),
-            gpu_frames,
-            fps,
-            stem,
-        )?;
-        let detected = scenes.last().map_or(0, |s| s.end_frame + 1);
-        let gap = (video_info.num_frames as u64).saturating_sub(detected);
-        let cut = gap > 0 && leading_frames(&video_file, &source_timestamps, gap)? == gap;
-        if cut {
+        // The page cache lets both share one pass over the source.
+        std::thread::scope(|s| -> Result<Vec<SceneEntry>> {
+            let tracks = s.spawn(|| {
+                audio::extract(
+                    &job.source_file,
+                    &temp.tracks_path,
+                    &audio_plan,
+                    &subtitles.extract,
+                )
+            });
+            let (mut scenes, decoder_errors) = scene::detect(
+                &video_file,
+                &config.scene_detection,
+                scene_vf.as_deref(),
+                gpu_frames,
+                fps,
+                stem,
+            )?;
+            let detected = scenes.last().map_or(0, |s| s.end_frame + 1);
+            let gap = (video_info.num_frames as u64).saturating_sub(detected);
+            let cut = gap > 0 && leading_frames(&video_file, &source_timestamps, gap)? == gap;
+            if cut {
+                tracing::info!(
+                    "[{stem}] the video starts inside a group of pictures: its first {gap} frames do not decode on their own and are left out"
+                );
+                shift_scenes(&mut scenes, gap);
+            }
+            let decoder_errors = crate::ext::tail(&decoder_errors, 20);
+            match decoder_errors.as_str() {
+                "" => {}
+                errors if cut => tracing::debug!("[{stem}] ffmpeg scene detection: {errors}"),
+                errors => tracing::warn!("[{stem}] ffmpeg scene detection: {errors}"),
+            }
+            let kept = crate::resume::write_scenes(&temp.scenes_path, &scenes);
             tracing::info!(
-                "[{stem}] the video starts inside a group of pictures: its first {gap} frames do not decode on their own and are left out"
+                "[{stem}] {} chunk{}",
+                scenes.len(),
+                if scenes.len() == 1 { "" } else { "s" }
             );
-            shift_scenes(&mut scenes, gap);
-        }
-        let decoder_errors = crate::ext::tail(&decoder_errors, 20);
-        match decoder_errors.as_str() {
-            "" => {}
-            errors if cut => tracing::debug!("[{stem}] ffmpeg scene detection: {errors}"),
-            errors => tracing::warn!("[{stem}] ffmpeg scene detection: {errors}"),
-        }
-        crate::resume::write_scenes(&temp.scenes_path, &scenes)?;
-        tracing::info!(
-            "[{stem}] {} chunk{}",
-            scenes.len(),
-            if scenes.len() == 1 { "" } else { "s" }
-        );
-        scenes
+            let _doing = crate::status::doing("extracting the tracks");
+            tracks
+                .join()
+                .map_err(|_| anyhow::anyhow!("the track extraction panicked"))??;
+            kept.map(|()| scenes)
+        })?
     };
 
     // clamp to the index frame count - scene detector may overcount on broken remuxes
@@ -595,7 +621,7 @@ fn run_encode(
     let mut shown_timestamps = source_timestamps[first_frame as usize..].to_vec();
     let shown_runs = pulldown_runs(&shown_timestamps);
     even_out(&mut shown_timestamps, &shown_runs);
-    let offset_ms = match shown_timestamps.first() {
+    let shown_ms = match shown_timestamps.first() {
         Some(&first_ms) if first_frame > 0 && video_file == job.source_file => {
             shown_offset_ms(&job.source_file, first_ms)?
         }
@@ -603,8 +629,14 @@ fn run_encode(
         Some(&first_ms) if first_frame > 0 => {
             source_video.offset_ms + (first_ms - source_timestamps[0]).round() as i64
         }
+        // ffprobe takes the first packet's time, and frames shown before that one can decode too.
+        Some(&first_ms) if video_file == job.source_file => {
+            shown_offset_ms(&job.source_file, first_ms)?.min(source_video.offset_ms)
+        }
         _ => source_video.offset_ms,
     };
+    let offset_ms = shown_ms.max(0);
+    let lead_ms = offset_ms - shown_ms;
     let timestamps = match vfr_timestamps(&shown_timestamps, fps_num, fps_den, stem) {
         Some(ts) => {
             tracing::info!("[{stem}] variable frame rate: keeping the source timestamps");
@@ -706,7 +738,7 @@ fn run_encode(
 
     let source_byte_index = if config.target_quality.is_some() {
         let _doing = crate::status::doing("reading packet sizes");
-        probe_source_byte_index(&video_file, indexed_frames, stem)?
+        probe_source_byte_index(&video_file, &temp.index_path, indexed_frames, stem)?
     } else {
         Vec::new()
     };
@@ -950,10 +982,12 @@ fn run_encode(
         path: &video_only,
         args: video_args,
         timestamps,
-        source_shift_ms: -source_video.matroska_start_ms,
-        chapter_shift_ms: -source_video.chapter_start_ms,
+        tracks_shift_ms: lead_ms,
+        source_shift_ms: lead_ms - source_video.matroska_start_ms,
+        chapter_shift_ms: lead_ms - source_video.chapter_start_ms,
         remove: true,
         expected_frames: Some(total_frames),
+        reports_read_errors: true,
         tags,
         captions,
     };
@@ -1164,7 +1198,7 @@ fn spans_match(span_ms: f64, wanted_ms: f64, frame_ms: f64) -> bool {
     (span_ms - wanted_ms).abs() <= (2.0 * frame_ms).max(wanted_ms * 0.005)
 }
 
-/// ffmpeg rebases audio to the container start; a stream starts at a leading frame in MPEG-TS, at the first shown in Matroska.
+/// ffmpeg rebases audio to the container start; a stream starts at its key frame, which leading frames are shown before.
 fn shown_offset_ms(source: &Path, first_ms: f64) -> Result<i64> {
     #[derive(serde::Deserialize)]
     struct Probe {
@@ -1193,7 +1227,7 @@ fn shown_offset_ms(source: &Path, first_ms: f64) -> Result<i64> {
         .start_time
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
-    Ok(((first_ms - start_s * 1000.0).round() as i64).max(0))
+    Ok((first_ms - start_s * 1000.0).round() as i64)
 }
 
 fn shift_scenes(scenes: &mut [SceneEntry], by: u64) {
@@ -1240,6 +1274,7 @@ struct MuxVideo<'a> {
     /// The merged encode (run), or the source or its Matroska copy (run_copy).
     path: &'a Path,
     args: Vec<String>,
+    tracks_shift_ms: i64,
     source_shift_ms: i64,
     chapter_shift_ms: i64,
     /// Timecodes v2 file replacing the encode's constant frame rate, and the source's frame rate.
@@ -1248,6 +1283,8 @@ struct MuxVideo<'a> {
     remove: bool,
     /// Frames the finished file has to hold; None for `video = copy`.
     expected_frames: Option<u64>,
+    /// Whether mkvmerge tells a read error from the end of the source: only its Matroska reader does.
+    reports_read_errors: bool,
     /// None for `video = copy` and without `avet.provenance`.
     tags: Option<crate::provenance::Tags>,
     /// None for `video = copy`, which keeps them in the video.
@@ -1293,6 +1330,14 @@ fn finalize(
         return Err(e).with_context(|| format!("remove {}", temp.mux_path.display()));
     }
     let mut sources = audio::Sources::new(audio_plan, subtitles);
+    if let Some(title) = languages.title() {
+        // mkvmerge reads an argument that starts with @ as a file of options.
+        let path = temp.path.join("title.json");
+        crate::resume::write_atomic(&path, &serde_json::to_vec(&["--title", title])?)?;
+        let mut options = std::ffi::OsString::from("@");
+        options.push(&path);
+        sources.tracks_options.push(options);
+    }
     sources.strip(&job.source_file, &config.avet.strip, subtitles.keeps_ass)?;
     sources.captions = video.captions;
     if config.avet.provenance {
@@ -1320,6 +1365,7 @@ fn finalize(
         &languages.of_tracks(audio_plan, &subtitles.extract),
         &job.source_file,
         languages.video(),
+        video.tracks_shift_ms,
         video.source_shift_ms,
         video.chapter_shift_ms,
         &sources,
@@ -1329,7 +1375,13 @@ fn finalize(
         if !track_types(&temp.mux_path)?.iter().any(|t| t == "video") {
             encode::refuse_lost_video(&job.source_file)?;
         }
-        realign_copied_video(&job.source_file, temp, stem, from_tracks.as_deref())?;
+        realign_copied_video(
+            &job.source_file,
+            video.path,
+            temp,
+            stem,
+            from_tracks.as_deref(),
+        )?;
     }
     if let Some((_, fps)) = video.timestamps
         && let Err(e) = set_default_duration(&temp.mux_path, fps)
@@ -1351,6 +1403,9 @@ fn finalize(
     encode::validate_output(&temp.mux_path, video.expected_frames)?;
     if video.expected_frames.is_none() {
         encode::validate_copied_video(&temp.mux_path, &job.source_file)?;
+        if !video.reports_read_errors {
+            refuse_short_copy(&job.source_file, temp)?;
+        }
     }
 
     if !temp.source_unchanged(&job.source_file) {
@@ -1504,7 +1559,12 @@ fn open_indexed(video_file: &Path, index: &Path, stem: &str) -> Result<VideoSour
 
 /// FFVship reads other frames of AVI video with B-frames, which has decode times only. With
 /// timestamps generated into a Matroska copy it does not.
-fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<PathBuf> {
+fn frame_accurate_source(
+    source: &Path,
+    temp: &TempDir,
+    stem: &str,
+    copied: bool,
+) -> Result<PathBuf> {
     #[derive(serde::Deserialize)]
     struct Probe {
         #[serde(default)]
@@ -1514,6 +1574,8 @@ fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<Pa
     }
     #[derive(serde::Deserialize)]
     struct Stream {
+        #[serde(default)]
+        codec_name: String,
         #[serde(default)]
         has_b_frames: u32,
     }
@@ -1530,7 +1592,7 @@ fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<Pa
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=has_b_frames:format=format_name",
+            "stream=codec_name,has_b_frames:format=format_name",
             "-of",
             "json",
         ],
@@ -1548,7 +1610,37 @@ fn frame_accurate_source(source: &Path, temp: &TempDir, stem: &str) -> Result<Pa
     }
 
     tracing::info!("[{stem}] AVI with B-frames: working from a Matroska copy of the video");
+    if copied && video.codec_name == "mpeg4" {
+        let unpacked = unpack_b_frames(source, temp)?;
+        let copy = matroska_copy(&unpacked, temp);
+        let _ = std::fs::remove_file(&unpacked);
+        return copy;
+    }
     matroska_copy(source, temp)
+}
+
+/// Xvid and DivX can pack a B-frame into the packet before it, which Matroska has no times for.
+fn unpack_b_frames(source: &Path, temp: &TempDir) -> Result<PathBuf> {
+    let unpacked = temp.path.join("unpacked.avi");
+    let mut cmd = std::process::Command::new(crate::ext::external_bin("ffmpeg"));
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(source)
+        .args(["-map", "0:v:0", "-c", "copy"])
+        .args(["-bsf:v", "mpeg4_unpack_bframes"])
+        .arg(&unpacked);
+    let out = crate::ext::output_with_timeout(
+        &mut cmd,
+        crate::ext::whole_file_timeout(source, 3600),
+        "ffmpeg remux",
+    )?;
+    if !out.status.success() {
+        return Err(crate::ext::tool_error(
+            "ffmpeg remux",
+            out.status,
+            &String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    Ok(unpacked)
 }
 
 fn matroska_copy(source: &Path, temp: &TempDir) -> Result<PathBuf> {
@@ -1593,6 +1685,7 @@ fn matroska_copy(source: &Path, temp: &TempDir) -> Result<PathBuf> {
 /// which the audio and extracted subtitles are on.
 fn realign_copied_video(
     source: &Path,
+    video: &Path,
     temp: &TempDir,
     stem: &str,
     from_tracks: Option<&[bool]>,
@@ -1624,8 +1717,12 @@ fn realign_copied_video(
         .start_time
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
-    let (Some(first), Some(actual)) = (first_video_pts(source)?, first_video_pts(&temp.mux_path)?)
-    else {
+    let first = if video == source {
+        first_video_pts(source)?
+    } else {
+        Some(avi_copy_start(video)?)
+    };
+    let (Some(first), Some(actual)) = (first, first_video_pts(&temp.mux_path)?) else {
         return Ok(());
     };
     // Can be negative: frames an MP4 edit list skips still play from the copied stream.
@@ -1680,8 +1777,29 @@ fn realign_copied_video(
     })
 }
 
-/// The earliest time among the first packets; AVI gives presentation times to B-frames alone.
 fn first_video_pts(path: &Path) -> Result<Option<f64>> {
+    Ok(first_video_times(path)?.first().copied())
+}
+
+/// ffprobe gives a video that starts late in an AVI the start of the container, its Matroska copy has the time.
+fn avi_copy_start(copy: &Path) -> Result<f64> {
+    Ok(start_without_delay(&first_video_times(copy)?))
+}
+
+/// An AVI has decode times alone, so B-frames alone make the first frame of the copy one frame late.
+fn start_without_delay(times: &[f64]) -> f64 {
+    let mut steps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    steps.sort_by(f64::total_cmp);
+    let step = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+    times
+        .first()
+        .copied()
+        .filter(|first| *first > 1.5 * step)
+        .unwrap_or(0.0)
+}
+
+/// The times of the first packets in order; AVI gives presentation times to B-frames alone.
+fn first_video_times(path: &Path) -> Result<Vec<f64>> {
     #[derive(serde::Deserialize)]
     struct Packets {
         #[serde(default)]
@@ -1709,18 +1827,15 @@ fn first_video_pts(path: &Path) -> Result<Option<f64>> {
         path,
     )
     .with_context(|| format!("probe the first video timestamps of {}", path.display()))?;
-    let earliest = |time: fn(&Packet) -> Option<&String>| {
-        probe
-            .packets
-            .iter()
-            .filter_map(|p| time(p)?.parse::<f64>().ok())
-            .reduce(f64::min)
-    };
-    if probe.packets.iter().all(|p| p.pts_time.is_some()) {
-        Ok(earliest(|p| p.pts_time.as_ref()))
-    } else {
-        Ok(earliest(|p| p.dts_time.as_ref()))
-    }
+    let shown = probe.packets.iter().all(|p| p.pts_time.is_some());
+    let mut times: Vec<f64> = probe
+        .packets
+        .iter()
+        .map(|p| if shown { &p.pts_time } else { &p.dts_time })
+        .filter_map(|time| time.as_ref()?.parse().ok())
+        .collect();
+    times.sort_by(f64::total_cmp);
+    Ok(times)
 }
 
 /// The time of the first key frame, and whether the video starts on it.
@@ -1968,6 +2083,7 @@ fn encode_one(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
         size_bytes
     };
     w.done.mark_done(&chunk_key, scene_frames, size_bytes)?;
+    ATTEMPTS.progressed();
 
     if let Some(ctx) = probe_context(w) {
         let pct = target_quality::chunk_size_pct(
@@ -2015,31 +2131,24 @@ fn restore_film_grain(
     chunk: &Path,
     reference: Option<&target_quality::Reference>,
 ) -> Result<u64> {
-    let written;
-    let reference = match reference {
-        Some(reference) => reference,
-        None => {
-            written = target_quality::Reference::write_file(
-                w.source,
-                &w.temp.index_path,
-                &w.temp.path,
-                w.config,
-                w.opts,
-                scene,
-            )?;
-            &written
-        }
+    let piped = |depth| {
+        encode::PipedReference::open(w.source, &w.temp.index_path, scene, w.config, w.opts, depth)
     };
+    let reference = reference.map_or(crate::grain::Reference::Pipe(&piped), |reference| {
+        crate::grain::Reference::File(reference.path())
+    });
     crate::status::phase("measuring", "film grain".into());
-    crate::grain::restore(&crate::grain::Chunk {
-        path: chunk,
-        key: &scene.padded_index(),
-        reference: reference.path(),
-        first_frame: scene.start_frame,
-        work_dir: &w.temp.path,
-        threads: w.threads_per_worker,
-        stem: w.stem,
-    })
+    crate::grain::restore(
+        &crate::grain::Chunk {
+            path: chunk,
+            key: &scene.padded_index(),
+            first_frame: scene.start_frame,
+            work_dir: &w.temp.path,
+            threads: w.threads_per_worker,
+            stem: w.stem,
+        },
+        reference,
+    )
 }
 
 fn measure_finished(w: &WorkerCtx, scene: &SceneEntry) -> Result<()> {
@@ -2136,7 +2245,7 @@ fn resolve_crf(
             res.size_pct
         ),
         target_quality::SolveOutcome::CapBinding => tracing::warn!(
-            "[{}] chunk {chunk_key} crf {} capped by max_encoded_percent, floor not held ({}, {:.0}% size)",
+            "[{}] chunk {chunk_key} crf {} capped by max_encoded_percent, not every limit held ({}, {:.0}% size)",
             w.stem,
             res.crf,
             res.scores(),
@@ -2159,7 +2268,11 @@ fn resolve_crf(
             "[{}] chunk {chunk_key} over max_encoded_percent even at the smallest probe, using crf {}{} ({}, {:.0}% size)",
             w.stem,
             res.crf,
-            if floor_held { "" } else { ", floor not held" },
+            if floor_held {
+                ""
+            } else {
+                ", not every limit held"
+            },
             res.scores(),
             res.size_pct
         ),
@@ -2288,6 +2401,13 @@ impl Attempts {
         self.state().stopping
     }
 
+    /// A start that finished a chunk doesn't count, as the next one goes on after it.
+    fn progressed(&self) {
+        if let Some((path, _)) = self.state().current.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// `docker stop` kills what still runs once its timeout is up, which is no crash.
     pub fn stop_requested(&self) {
         let mut state = self.state();
@@ -2407,6 +2527,21 @@ fn retry_when(wait: std::time::Duration, poll: std::time::Duration) -> String {
     }
 }
 
+/// A copy that ends early at the same place twice is no read error.
+fn refuse_short_copy(source: &Path, temp: &TempDir) -> Result<()> {
+    let marker = temp.path.join("short-copy");
+    let Some((copied, expected)) = encode::copy_ends_early(&temp.mux_path, source)? else {
+        return Ok(());
+    };
+    let short = format!("the copied video holds {copied:.1} of the source's {expected:.1} seconds");
+    if std::fs::read_to_string(&marker).is_ok_and(|before| before == short) {
+        let _ = std::fs::remove_file(&marker);
+        bail!("{short}, twice in a row: mkvmerge can't read this file to its end, remux it first");
+    }
+    crate::resume::write_atomic(&marker, short.as_bytes()).context("note the short copy")?;
+    Err(anyhow::anyhow!(short).context(Transient))
+}
+
 fn run_copy(
     job: &Job,
     ctx: &JobContext,
@@ -2442,16 +2577,31 @@ fn run_copy(
         -source_video.matroska_start_ms,
         -source_video.chapter_start_ms,
     );
-    // mkvmerge times the B-frames of an AVI no better than the index orders them.
-    let video_file = frame_accurate_source(&job.source_file, temp, stem)?;
+    // mkvmerge puts the B-frames of H.264 in an AVI in order itself, and drops those of MPEG-4.
+    let video_file = if source_video.codec == "h264" {
+        job.source_file.clone()
+    } else {
+        frame_accurate_source(&job.source_file, temp, stem, true)?
+    };
+    let args = if video_file == job.source_file && source_video.container.contains("mp4") {
+        match crate::subtitle::identify(&video_file, "video")?.first() {
+            Some(track) => crate::hdr::mp4_color_args(&video_file, track.id as u32)?,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     let video = MuxVideo {
         path: &video_file,
-        args: Vec::new(),
+        args,
         timestamps: None,
+        tracks_shift_ms: 0,
         source_shift_ms,
         chapter_shift_ms,
         remove: false,
         expected_frames: None,
+        reports_read_errors: source_video.container.contains("matroska")
+            || video_file != job.source_file,
         tags: None,
         captions: None,
     };
@@ -2994,35 +3144,33 @@ fn file_state(path: &Path) -> FileState {
 
 /// Cumulative source bytes by frame; empty when it cannot be trusted, which disables the
 /// size cap for the whole job rather than silently for its tail.
-fn probe_source_byte_index(source: &Path, frames: u64, stem: &str) -> Result<Vec<u64>> {
-    let parsed: Packets = match crate::ext::ffprobe_json_with_timeout(
-        &[
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "packet=size,pts,flags",
-            "-of",
-            "json",
-        ],
-        source,
-        crate::ext::whole_file_timeout(source, 3600),
-    ) {
-        Ok(p) => p,
-        Err(e) if is_transient(&e) => return Err(e).context("probe the source's packet sizes"),
-        Err(e) => {
-            tracing::warn!("[{stem}] source packet-size probe failed: {e:#} - size cap disabled");
-            return Ok(Vec::new());
-        }
+fn probe_source_byte_index(
+    source: &Path,
+    index: &Path,
+    frames: u64,
+    stem: &str,
+) -> Result<Vec<u64>> {
+    let noted = std::fs::read(source::packets_path(index))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Vec<PacketSize>>(&raw).ok());
+    let packets = match noted {
+        Some(packets) => packets,
+        None => match probe_packets(source) {
+            Ok(packets) => packets,
+            Err(e) if is_transient(&e) => {
+                return Err(e).context("probe the source's packet sizes");
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[{stem}] source packet-size probe failed: {e:#} - size cap disabled"
+                );
+                return Ok(Vec::new());
+            }
+        },
     };
 
-    // An edit list marks the packets it hides with ffprobe's D flag.
-    let shown: Vec<Pkt> = parsed
-        .packets
-        .into_iter()
-        .filter(|p| !p.flags.contains('D'))
-        .collect();
+    // An edit list marks the packets it hides.
+    let shown: Vec<PacketSize> = packets.into_iter().filter(|p| !p.discarded).collect();
     if shown.len() as u64 != frames {
         tracing::warn!(
             "[{stem}] the source has {} video packets but {frames} frames - size cap disabled",
@@ -3042,36 +3190,55 @@ fn probe_source_byte_index(source: &Path, frames: u64, stem: &str) -> Result<Vec
     }
 }
 
-#[derive(serde::Deserialize)]
-struct Packets {
-    #[serde(default)]
-    packets: Vec<Pkt>,
-}
-#[derive(serde::Deserialize)]
-struct Pkt {
-    #[serde(default)]
-    size: Option<String>,
-    #[serde(default)]
-    pts: Option<i64>,
-    #[serde(default)]
-    flags: String,
+fn probe_packets(source: &Path) -> Result<Vec<PacketSize>> {
+    #[derive(serde::Deserialize)]
+    struct Packets {
+        #[serde(default)]
+        packets: Vec<Packet>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Packet {
+        #[serde(default)]
+        size: Option<String>,
+        #[serde(default)]
+        pts: Option<i64>,
+        #[serde(default)]
+        flags: String,
+    }
+    let probe: Packets = crate::ext::ffprobe_json_with_timeout(
+        &[
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=size,pts,flags",
+            "-of",
+            "json",
+        ],
+        source,
+        crate::ext::whole_file_timeout(source, 3600),
+    )?;
+    Ok(probe
+        .packets
+        .into_iter()
+        .map(|p| PacketSize {
+            pts: p.pts,
+            size: p.size.and_then(|s| s.parse().ok()).unwrap_or(0),
+            discarded: p.flags.contains('D'),
+        })
+        .collect())
 }
 
-fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
+fn cumulative_packet_bytes(packets: &[PacketSize]) -> Option<Vec<u64>> {
     let timestamped = packets.iter().filter(|p| p.pts.is_some()).count();
     if timestamped != 0 && timestamped * 2 <= packets.len() {
         return None;
     }
 
-    let size = |pk: &Pkt| {
-        pk.size
-            .as_deref()
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(0)
-    };
     let mut sorted: Vec<(i64, u64)> = packets
         .iter()
-        .filter_map(|pk| Some((pk.pts?, size(pk))))
+        .filter_map(|pk| Some((pk.pts?, pk.size)))
         .collect();
     sorted.sort_by_key(|&(pts, _)| pts);
     let mut sorted = sorted.into_iter().map(|(_, bytes)| bytes);
@@ -3083,7 +3250,7 @@ fn cumulative_packet_bytes(packets: &[Pkt]) -> Option<Vec<u64>> {
         acc += if pk.pts.is_some() {
             sorted.next().unwrap_or(0)
         } else {
-            size(pk)
+            pk.size
         };
         cum.push(acc);
     }
@@ -3103,6 +3270,21 @@ fn shown_rate(ts: &[f64]) -> Option<(u32, u32)> {
     (playing_ms > 0.0).then(|| {
         let fps = ts.len().saturating_sub(1) as f64 * 1000.0 / playing_ms;
         ((fps * 1000.0).round() as u32, 1000)
+    })
+}
+
+/// The rate the frames play at, where ffprobe's `avg_frame_rate` is a wrong one.
+fn corrected_rate(
+    fps_num: u32,
+    fps_den: u32,
+    counts_fields: bool,
+    ts: &[f64],
+) -> Option<(u32, u32)> {
+    let stated = fps_num as f64 / fps_den as f64;
+    // ffmpeg's AVI muxer states a 1 ms frame duration for a copy of variable frame rate video, and
+    // ffprobe counts the packets of an MP4, which can hold one per field.
+    shown_rate(ts).filter(|&(num, den)| {
+        stated > 60.5 || counts_fields && stated > 1.01 * num as f64 / den as f64
     })
 }
 
@@ -3298,7 +3480,7 @@ struct VideoProbeFormat {
 }
 
 fn probe_source_video(source: &Path) -> Result<SourceVideo> {
-    let probe: VideoProbe = crate::ext::ffprobe_json(
+    let mut probe: VideoProbe = crate::ext::ffprobe_json(
         &[
             "-v",
             "error",
@@ -3314,6 +3496,16 @@ fn probe_source_video(source: &Path) -> Result<SourceVideo> {
         source,
     )
     .context("probe the source video stream")?;
+    // ffprobe gives a video that starts after the 5 to 7 s it reads the start of the container.
+    if let Some(stream) = probe.streams.first_mut()
+        && stream.start_time == probe.format.start_time
+    {
+        let start = |s: &String| s.parse::<f64>().ok();
+        let first = first_video_pts(source)?;
+        if first > stream.start_time.as_ref().and_then(start) {
+            stream.start_time = first.map(|s| s.to_string());
+        }
+    }
     SourceVideo::from_probe(probe)
 }
 

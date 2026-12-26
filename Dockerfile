@@ -151,7 +151,7 @@ ARG FFMPEG_VERSION
 ARG FFMS2_VERSION
 ARG VSHIP_VERSION
 
-COPY packaging/ffms2-*.patch /tmp/
+COPY packaging/ffms2-*.patch packaging/vship-*.patch /tmp/
 RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
         https://github.com/FFmpeg/FFmpeg.git /ffmpeg && \
     cd /ffmpeg && \
@@ -181,6 +181,7 @@ RUN git clone --depth 1 --branch ${FFMPEG_VERSION} \
     git clone --depth 1 --branch ${VSHIP_VERSION} \
         https://codeberg.org/Line-fr/Vship.git /vship && \
     cd /vship && \
+    git apply /tmp/vship-*.patch && \
     make build BACKEND=Vulkan CXX=clang++ && \
     export PKG_CONFIG_PATH=/opt/vship/lib/pkgconfig && \
     make buildFFVSHIP LDFLAGS="$(pkg-config --static --libs ffms2)" && \

@@ -1,12 +1,11 @@
 //! The scan loop itself: files that arrive later, a job that fails beside a good one, a copy still running, a signaled stop, a crash and a killed encoder.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use avet_tests::{
-    Avet, Container, Daemon, Job, T, copy, docker, image, mkdirs, read, sleep, write,
+    Avet, Container, Daemon, Job, T, chmod, copy, docker, image, mkdirs, read, sleep, write,
 };
 use regex::Regex;
 use rstest::rstest;
@@ -82,11 +81,6 @@ fn write_sparse(file: &Path, data: &[u8]) {
                 .unwrap_or_else(|error| panic!("write into {}: {error}", file.display()));
         }
     }
-}
-
-fn chmod(file: &Path, mode: u32) {
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode))
-        .unwrap_or_else(|error| panic!("chmod {}: {error}", file.display()));
 }
 
 fn now() -> u64 {
@@ -565,7 +559,7 @@ fn sigterm(t: T) {
     }
 }
 
-// avet dying mid-job three times in a row locks the file out; a hangup it was told about is no such death
+// avet dying three times in a row without a finished chunk locks the file out; a hangup it was told about is no such death
 #[rstest]
 fn crashes(t: T) {
     let job = setup(
@@ -603,23 +597,45 @@ fn crashes(t: T) {
     t.assert_file_exists(&job.input.join("p/test.mkv"));
 }
 
+// four crashes, each after another finished chunk: the job goes on to the end
+#[rstest]
+fn crashes_with_progress(t: T) {
+    let job = setup(
+        &t,
+        "progress",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 8\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    for _ in 0..4 {
+        let avet = avet_for(&t, &job).cpus("0.5").start(2);
+        if !avet.wait_for_log(" fps - ", 240) {
+            t.fail("crashes with progress: no chunk was finished");
+        }
+        avet.kill();
+        t.assert_file_not_exists(&job.output.join("test.mkv"));
+    }
+    avet_for(&t, &job).must_run(&job.output.join("test.mkv"), 240);
+    t.assert_log_not_contains("job failed");
+    t.assert_frames_match(&job.output.join("test.mkv"), &t.fixture("pattern.mkv"));
+}
+
 // an encoder killed three times in a row, as the out-of-memory killer does, locks the file out as well
 #[rstest]
 fn killed(t: T) {
     let job = setup(
         &t,
         "killed",
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 4\ncrf = 40\n[scene_detection]\nextra_split = 24\n",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 2\ncrf = 40\n",
     );
     copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
     let avet = avet_for(&t, &job).cpus("0.5").start(1);
     let mut kills = 0;
     let mut waited = 0;
-    while !job.output.join(".avet_test/.failed").is_file() && waited < 240 {
+    while !job.output.join(".avet_test/.failed").is_file() && waited < 960 {
         if avet.exec().args("pkill -KILL -f SvtAv1EncApp").ok() {
             kills += 1;
         }
-        sleep(1.0);
+        sleep(0.25);
         waited += 1;
     }
     avet.kill();
@@ -816,9 +832,11 @@ fn unstartable(t: T) {
     t.assert_file_not_exists(&job.output.join(".avet_test/.failed"));
 }
 
-// a full output disk is waited out
+// a full output disk is waited out, whether the tracks or a chunk run out of space
 #[rstest]
-fn full(t: T) {
+#[case::tracks("0", "ffmpeg track extraction failed")]
+#[case::chunk("0:v", "is the disk full?")]
+fn full(t: T, #[case] streams: &str, #[case] message: &str) {
     let job = setup(
         &t,
         "full",
@@ -834,9 +852,18 @@ fn full(t: T) {
         .args("sh -c")
         .arg(r#"dd if=/dev/zero of=/full/filler bs=1024 count=$(( $(df -k /full | awk "NR == 2 { print \$4 }") - 64 )) 2>/dev/null"#)
         .output();
-    copy_in(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
-    if !avet.wait_for_log("is the disk full?", 120) {
-        t.fail("full: no chunk ran out of space");
+    let source = t.dir.join("source.mkv");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("pattern.mkv"))
+        .arg("-map")
+        .arg(streams)
+        .args("-c copy")
+        .arg(&source)
+        .output();
+    copy_in(&source, &job.input.join("p/test.mkv"));
+    if !avet.wait_for_log(message, 120) {
+        t.fail(format!("full: the log never said {message}"));
     }
     avet.exec().args("rm /full/filler").output();
     if !avet.wait_for_log("[test] done", 120) {
@@ -1046,7 +1073,7 @@ left=$(cat /wrap/left)
 case " $* " in *tracks.mkv*)
     if [ "$left" -gt 0 ]; then
         echo $((left - 1)) > /wrap/left
-        /usr/local/bin/ffmpeg -re "$@" &
+        /usr/local/bin/ffmpeg -stream_loop -1 "$@" &
         p=$!
         sleep 0.5
         kill -TERM $p
@@ -1088,6 +1115,97 @@ fn ffmpeg_stopped_always(t: T) {
     }
     avet.kill();
     t.assert_log_contains("stopped 3 times in a row");
+    t.assert_file_not_exists(&job.output.join("test.mkv"));
+}
+
+// a share that is away for a moment: the job is retried, whether that hits the copy check, the scene detection or the tracks beside it, whose failure keeps the scenes
+#[rstest]
+#[case::copy_check("-frames:a 1", 1)]
+#[case::scenes("yuv4mpegpipe", 2)]
+#[case::tracks("/tracks.mkv", 1)]
+fn unreachable_once(t: T, #[case] call: &str, #[case] detections: usize) {
+    let job = setup(
+        &t,
+        "share",
+        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 11\ncrf = 50\n",
+    );
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/test.mkv"));
+    let wrap = t.dir.join("wrap");
+    write(
+        &wrap.join("ffmpeg"),
+        format!(
+            r#"#!/bin/sh
+case " $* " in *"{call}"*)
+    if mkdir /wrap/hit 2>/dev/null; then
+        echo "Error opening input: Host is down" >&2
+        exit 146
+    fi ;;
+esac
+exec /usr/local/bin/ffmpeg "$@"
+"#
+        ),
+    );
+    chmod(&wrap.join("ffmpeg"), 0o755);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/wrap:z", wrap.display()))
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("cp /usr/local/bin/avet /wrap/avet && exec /wrap/avet")
+        .start(1);
+    if !avet.wait_for_log("[test] done", 120) {
+        t.fail("the job was not retried to the end");
+    }
+    avet.kill();
+    t.assert_log_contains("job failed - retrying");
+    let detected = t.logs().matches("DEBUG [test] scene detection\n").count();
+    if detected != detections {
+        t.fail(format!(
+            "the scenes were detected {detected} times, not {detections}"
+        ));
+    }
+    let out = job.output.join("test.mkv");
+    t.assert_packets_identical(&out, "a:0", &t.fixture("pattern.mkv"), "a:0");
+}
+
+// a copy that ends early is tried twice, and again twice once .failed is gone
+#[rstest]
+fn short_copy(t: T) {
+    let job = setup(&t, "short", "[avet]\nvideo = \"copy\"\n");
+    copy(&t.fixture("gop_h264.mp4"), &job.input.join("p/test.mp4"));
+    let wrap = t.dir.join("wrap");
+    write(
+        &wrap.join("mkvmerge"),
+        r#"#!/bin/sh
+case " $* " in *"/muxed.mkv --"*) set -- --split parts:-00:00:05 "$@" ;; esac
+exec /usr/bin/mkvmerge "$@"
+"#,
+    );
+    chmod(&wrap.join("mkvmerge"), 0o755);
+    let avet = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/wrap:z", wrap.display()))
+        .docker_args("--entrypoint sh")
+        .arg("-c")
+        .arg("cp /usr/local/bin/avet /wrap/avet && exec /wrap/avet")
+        .start(1);
+    let failed = job.output.join(".avet_test/.failed");
+    for round in 1..=2 {
+        if !avet.wait_for_file(&failed, 60) {
+            t.fail(format!("short copy: no .failed in round {round}"));
+            break;
+        }
+        if !read(&failed).contains("twice in a row") {
+            t.fail(format!("short copy: .failed has {}", read(&failed)));
+        }
+        if round == 1 {
+            std::fs::remove_file(&failed).expect("remove .failed");
+        }
+    }
+    if !avet.wait_for_log_count("job failed - retrying", 2, 10) {
+        t.fail("short copy: no second try after .failed was removed");
+    }
+    avet.kill();
     t.assert_file_not_exists(&job.output.join("test.mkv"));
 }
 

@@ -11,7 +11,7 @@ use flate2::write::ZlibEncoder;
 use super::av::{BitstreamFilter, Decoder, Demuxer, Packet, Parser};
 use super::error::{Error, Result, io, out_of_memory};
 use super::ffi;
-use super::track::{Entry, Fields, Track, Traits};
+use super::track::{Entry, Fields, PacketSize, Track, Traits};
 
 const INDEX_ID: u32 = 0x5392_0873;
 /// FFMS2 5.0, which reads the index files written here and writes the ones read here.
@@ -104,6 +104,7 @@ impl Index {
                 is_mpeg,
                 hides_fields: codec == ffi::AV_CODEC_ID_H264 && !is_asf,
                 counts_pictures: counts_pictures(codec),
+                resets_count: codec == ffi::AV_CODEC_ID_H264,
                 orders_by_type: matches!(
                     codec,
                     ffi::AV_CODEC_ID_MPEG1VIDEO
@@ -113,6 +114,8 @@ impl Index {
                 wrap_bits: demuxer.stream(n).pts_wrap_bits,
                 reorder_depth,
             })?;
+            track.has_lone_fields =
+                codec == ffi::AV_CODEC_ID_HEVC && track.entries.iter().any(|e| e.second_field);
         }
         Ok(Index {
             tracks,
@@ -127,6 +130,18 @@ impl Index {
             .iter()
             .find(|t| t.is_video())
             .is_some_and(|t| t.jumps_back)
+    }
+
+    /// Known only right after [`Index::build`].
+    pub fn has_lone_fields(&self) -> bool {
+        self.first_video_track()
+            .is_some_and(|n| self.tracks[n].has_lone_fields)
+    }
+
+    /// Known only right after [`Index::build`].
+    pub fn packets(&self) -> &[PacketSize] {
+        self.first_video_track()
+            .map_or(&[], |n| &self.tracks[n].packets)
     }
 
     pub fn has_only_video(&self) -> bool {
@@ -312,12 +327,18 @@ impl VideoParsing {
         }
 
         let discarded = packet.has_flag(ffi::AV_PKT_FLAG_DISCARD);
+        track.packets.push(PacketSize {
+            pts: (p.pts != ffi::AV_NOPTS_VALUE).then_some(p.pts),
+            size: p.size as u64,
+            discarded,
+        });
         let mut entry = Entry {
             pts,
             dts: p.dts,
             file_pos: p.pos,
             key: packet.has_flag(ffi::AV_PKT_FLAG_KEY),
             hidden: discarded,
+            discarded,
             repeat_pict: -1,
             picture_type: ffi::AV_PICTURE_TYPE_NONE,
             ..Entry::default()
@@ -335,8 +356,14 @@ impl VideoParsing {
             entry.hidden |= parsed.repeat_pict < 0;
             entry.picture_order = parsed.output_picture_number;
             entry.whole_frame = parsed.picture_structure == ffi::AV_PICTURE_STRUCTURE_FRAME;
-            // The placeholder after two packed frames can be marked as one.
-            entry.key &= !is_mpeg4 || !entry.is_b_frame();
+            // An MP4 without a table of key frames counts every packet as one.
+            entry.key &= match codec {
+                ffi::AV_CODEC_ID_HEVC => parsed.key_frame == 1,
+                ffi::AV_CODEC_ID_MPEG1VIDEO
+                | ffi::AV_CODEC_ID_MPEG2VIDEO
+                | ffi::AV_CODEC_ID_MPEG4 => entry.picture_type == ffi::AV_PICTURE_TYPE_I,
+                _ => true,
+            };
             if counts_pictures(codec) {
                 let field = parsed.picture_structure;
                 entry.second_field = completes_frame(&mut self.field, field);
@@ -350,6 +377,11 @@ impl VideoParsing {
                     entry.hidden |= first & 0x10 == 0;
                 }
                 ffi::AV_CODEC_ID_VP9 => entry.picture_type = picture_type(vp9_is_key(first)),
+                // FFmpeg marks every frame as a key frame where the AVI has lost its index.
+                ffi::AV_CODEC_ID_MSMPEG4V2 | ffi::AV_CODEC_ID_MSMPEG4V3 | ffi::AV_CODEC_ID_WMV1 => {
+                    entry.key &= first >> 6 == 0
+                }
+                ffi::AV_CODEC_ID_WMV2 => entry.key &= first >> 7 == 0,
                 _ => {}
             }
         }
@@ -399,6 +431,36 @@ fn vp9_is_key(first: u8) -> bool {
     let shows_existing = first & (0x08 >> shift) != 0;
     let inter = first & (0x04 >> shift) != 0;
     !shows_existing && !inter
+}
+
+/// Seconds of every packet of the first video track, and whether it holds a key frame.
+pub fn video_times(source: &Path) -> Result<Vec<(f64, bool)>> {
+    let mut demuxer = Demuxer::open(source)?;
+    let streams = 0..demuxer.stream_count();
+    let is_video = |&n: &usize| demuxer.parameters(n).codec_type == ffi::AVMEDIA_TYPE_VIDEO;
+    let Some(video) = streams.clone().find(is_video) else {
+        return Ok(Vec::new());
+    };
+    for n in streams.filter(|&n| n != video) {
+        demuxer.discard(n);
+    }
+    let base = demuxer.stream(video).time_base;
+    let mut packet = Packet::new()?;
+    let mut times = Vec::new();
+    loop {
+        packet.clear();
+        if !demuxer.read(&mut packet)? {
+            return Ok(times);
+        }
+        let read = packet.as_ref();
+        let time = [read.pts, read.dts]
+            .into_iter()
+            .find(|&t| t != ffi::AV_NOPTS_VALUE);
+        if let Some(time) = time.filter(|_| read.stream_index as usize == video) {
+            let seconds = time as f64 * f64::from(base.num) / f64::from(base.den);
+            times.push((seconds, packet.has_flag(ffi::AV_PKT_FLAG_KEY)));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -128,6 +128,25 @@ fn three_starts_in_a_row_that_never_returned_lock_the_file_out() {
 }
 
 #[test]
+fn a_start_that_finished_a_chunk_breaks_the_row() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let temp = TempDir::for_video(dir.path(), "film");
+    temp.create_dirs().unwrap();
+    let attempts = Attempts::new();
+
+    for _ in 0..2 {
+        std::mem::forget(attempts.start(&temp).unwrap());
+    }
+    let running = attempts.start(&temp).unwrap();
+    attempts.progressed();
+    std::mem::forget(running);
+    assert_eq!(counted(&temp), None);
+
+    std::mem::forget(attempts.start(&temp).unwrap());
+    assert_eq!(counted(&temp).as_deref(), Some("1"));
+}
+
+#[test]
 fn a_stop_avet_was_told_about_is_no_crash() {
     let dir = tempfile::TempDir::new().unwrap();
     let temp = TempDir::for_video(dir.path(), "film");

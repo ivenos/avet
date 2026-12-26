@@ -328,31 +328,19 @@ impl Reference {
                 scene.padded_index()
             );
         }
-        Self::write_file(
+        crate::status::phase("preparing", "reference".into());
+        let name = format!("{}{}.mkv", Self::PREFIX, scene.padded_index());
+        let reference = Reference(ctx.temp_dir.join(name));
+        encode::write_reference(
             ctx.source,
             ctx.index,
-            ctx.temp_dir,
+            scene,
+            &reference.0,
             ctx.config,
             ctx.opts,
-            scene,
         )
-        .map(Some)
-    }
-
-    pub fn write_file(
-        source: &Path,
-        index: &Path,
-        temp_dir: &Path,
-        config: &Config,
-        opts: &EncodeOptions,
-        scene: &SceneEntry,
-    ) -> Result<Self> {
-        crate::status::phase("preparing", "reference".into());
-        let reference =
-            Reference(temp_dir.join(format!("{}{}.mkv", Self::PREFIX, scene.padded_index())));
-        encode::write_reference(source, index, scene, &reference.0, config, opts)
-            .with_context(|| format!("write the reference of chunk {:05}", scene.index + 1))?;
-        Ok(reference)
+        .with_context(|| format!("write the reference of chunk {:05}", scene.index + 1))?;
+        Ok(Some(reference))
     }
 
     pub fn path(&self) -> &Path {
@@ -1126,6 +1114,9 @@ fn parse_cvvdp(raw: &str) -> Result<f64> {
         .ok_or_else(|| anyhow!("FFVship CVVDP json had no scores"))
 }
 
+/// vmaf crashes on the Y4M ffmpeg writes for 8-bit video with top-left sited chroma. CAMBI reads the luma only.
+const CAMBI_INPUT: [&str; 2] = ["-vf", "setparams=chroma_location=left"];
+
 /// libvmaf's full-reference CAMBI clamps the per-frame diff at 0, so banding the source
 /// already had costs nothing there.
 fn measure_cambi(
@@ -1174,6 +1165,7 @@ fn measure_cambi(
         "-i",
     ])
     .arg(probe)
+    .args(CAMBI_INPUT)
     .args([
         "-map",
         "0:v:0",
@@ -1208,17 +1200,7 @@ fn measure_cambi(
         if let Some(reference) = reference {
             return pipe_reference(&reference, &opts, sink);
         }
-        let mut vs = VideoSource::open(
-            &source,
-            &index,
-            OpenOpts {
-                target_bit_depth: opts.target_bit_depth,
-                apply_film_grain: opts.apply_film_grain,
-            },
-        )
-        .context("open the source")?;
-        vs.info.fps_num = opts.fps_num;
-        vs.info.fps_den = opts.fps_den;
+        let mut vs = encode::open_source(&source, &index, &opts)?;
         let mut out = std::io::BufWriter::with_capacity(256 * 1024, sink);
         vs.write_y4m_range(&mut out, start, end, opts.crop, None)
     });
@@ -1312,7 +1294,8 @@ fn pipe_reference(
     opts: &EncodeOptions,
     sink: std::process::ChildStdin,
 ) -> Result<()> {
-    let mut decoder = encode::spawn_reference_decoder(reference, opts, Stdio::from(sink))?;
+    let mut decoder =
+        encode::spawn_reference_decoder(reference, opts, &CAMBI_INPUT, Stdio::from(sink))?;
     let stderr = crate::ext::drain_text(decoder.stderr.take());
     let status = decoder
         .wait()

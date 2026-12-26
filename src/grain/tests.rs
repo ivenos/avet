@@ -1,7 +1,7 @@
 use super::fit::{FrameGrain, fit, seeds};
 use super::measure::{Picture, Size, measure_pictures};
 use super::stream::{Layout, write};
-use super::synth::{Filter, template};
+use super::synth::{Filter, lay_out, template};
 use rabbit_av1::ivf::IvfReader;
 use rabbit_av1::{CodedGrain, ObuKind, StreamParser};
 
@@ -172,6 +172,34 @@ fn grain_of_frames_shown_more_than_once_comes_back_at_its_strength() {
 }
 
 #[test]
+fn a_frame_shown_again_keeps_its_grain() {
+    let shown = [2, 1, 1, 1, 2, 1, 1, 1];
+    let mut random = Random(9);
+    let sources = shown.iter().flat_map(|&times| {
+        let one = picture(&mut random, [9.0, 5.0], 1);
+        (0..times).map(move |_| Picture(one.0.clone()))
+    });
+    let grain = fitted(sources.collect(), &clean());
+    let again: Vec<usize> = (1..grain.len())
+        .filter(|&i| grain[i].seed == grain[i - 1].seed)
+        .collect();
+    assert_eq!(again, [1, 6]);
+}
+
+#[test]
+fn chunks_of_the_same_picture_get_different_grain() {
+    let size = Size {
+        width: WIDTH,
+        height: HEIGHT,
+        depth: 10,
+    };
+    let source = || vec![picture(&mut Random(9), [9.0, 5.0], 1)];
+    let measured = measure_pictures(source(), vec![clean()], size);
+    let [first, later] = [0, 240].map(|frame| fit(&measured, 10, 1, frame).swap_remove(0));
+    assert_ne!(first.seed, later.seed);
+}
+
+#[test]
 fn frames_between_fast_cuts_are_not_taken_for_repeated_ones() {
     let mut random = Random(9);
     let sources = [0u16, 1, 1, 2, 3, 3, 4, 5].map(|shot| {
@@ -182,6 +210,32 @@ fn frames_between_fast_cuts_are_not_taken_for_repeated_ones() {
         one
     });
     let grain = fitted(sources.into(), &clean());
+    for (frame, two) in grain.windows(2).enumerate() {
+        assert_ne!(two[0].seed, two[1].seed, "after frame {frame}");
+    }
+}
+
+#[test]
+fn held_drawings_with_new_grain_are_not_taken_for_repeated_frames() {
+    let mut detail = picture(&mut Random(5), [30.0, 0.0], 1);
+    let plain = clean();
+    for (i, value) in detail.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT]
+        .iter_mut()
+        .enumerate()
+    {
+        if i % WIDTH < WIDTH / 2 {
+            *value = plain.0.as_chunks().0[i];
+        }
+    }
+    let mut random = Random(9);
+    let sources = [0u16, 0, 1, 1, 2, 2, 0, 0, 1, 1].map(|drawing| {
+        let mut one = both(&detail, &picture(&mut random, [3.0, 0.0], 1));
+        for value in &mut one.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT] {
+            *value = (u16::from_le_bytes(*value) + 100 * drawing).to_le_bytes();
+        }
+        one
+    });
+    let grain = fitted(sources.into(), &detail);
     for (frame, two) in grain.windows(2).enumerate() {
         assert_ne!(two[0].seed, two[1].seed, "after frame {frame}");
     }
@@ -255,6 +309,105 @@ fn black_bars_stay_clean() {
 }
 
 #[test]
+fn bars_thinner_than_a_block_stay_clean() {
+    const CUT: usize = 22;
+    let trimmed = |picture: Picture| {
+        let luma = 2 * WIDTH * CUT..2 * WIDTH * (HEIGHT - CUT);
+        let chroma = 2 * WIDTH * HEIGHT + WIDTH * CUT / 2;
+        let planes = [chroma, chroma + WIDTH * HEIGHT / 2]
+            .map(|start| start..start + WIDTH * (HEIGHT - 2 * CUT) / 2);
+        let kept = [
+            &picture.0[luma],
+            &picture.0[planes[0].clone()],
+            &picture.0[planes[1].clone()],
+        ];
+        Picture(kept.concat())
+    };
+    let size = Size {
+        width: WIDTH,
+        height: HEIGHT - 2 * CUT,
+        depth: 10,
+    };
+    let mut random = Random(9);
+    let sources = (0..3).map(|_| trimmed(picture(&mut random, [9.0, 5.0], 1)));
+    let encodes = (0..3).map(|_| trimmed(clean())).collect();
+    for grain in fit(
+        &measure_pictures(sources.collect(), encodes, size),
+        10,
+        2,
+        0,
+    ) {
+        for plane in 0..3 {
+            assert_eq!(added(&grain, plane, 16), 0.0, "plane {plane}");
+        }
+        let is = added(&grain, 0, 90);
+        assert!((8.0..10.0).contains(&is), "luma grain {is}");
+    }
+}
+
+#[test]
+fn black_edges_are_bars_on_every_side_and_at_every_depth() {
+    const SIDE: usize = 64;
+    let inside = 2..SIDE - 2;
+    for depth in [8, 10] {
+        let bars = |black: &dyn Fn(usize, usize) -> bool| {
+            let mut bytes = Vec::new();
+            let mut push = |value: u16| {
+                let value = value >> (10 - depth);
+                bytes.extend(&value.to_le_bytes()[..if depth > 8 { 2 } else { 1 }]);
+            };
+            for i in 0..SIDE * SIDE {
+                push(if black(i % SIDE, i / SIDE) { 64 } else { 120 });
+            }
+            (0..SIDE * SIDE / 2).for_each(|_| push(512));
+            let size = Size {
+                width: SIDE,
+                height: SIDE,
+                depth,
+            };
+            let picture = || vec![Picture(bytes.clone())];
+            measure_pictures(picture(), picture(), size)[0][0].bars
+        };
+        assert!(!bars(&|_, _| false), "a dark picture at {depth} bits");
+        assert!(
+            !bars(&|x, y| y < 2 && x > 0),
+            "a broken bar at {depth} bits"
+        );
+        let edges: [&dyn Fn(usize, usize) -> bool; 4] = [
+            &|_, y| y < inside.start,
+            &|_, y| y >= inside.end,
+            &|x, _| x < inside.start,
+            &|x, _| x >= inside.end,
+        ];
+        for (edge, black) in edges.into_iter().enumerate() {
+            assert!(bars(black), "edge {edge} at {depth} bits");
+        }
+    }
+}
+
+#[test]
+fn neighboring_blocks_of_grain_overlap_as_in_the_specification() {
+    let luma = template(&Filter::default(), 7391, 0, None, 10);
+    let chroma = template(&Filter::default(), 7391, 1, Some(&luma), 10);
+    for (drawn, tile, margin, blend) in [
+        (&luma, 32, 9, &[(27.0, 17.0), (17.0, 27.0)][..]),
+        (&chroma, 16, 6, &[(23.0, 22.0)][..]),
+    ] {
+        let size = 2 * tile;
+        let laid = lay_out(drawn, size, &mut || (0, 0));
+        let at = |x: usize, y: usize| drawn.grain[(margin + y) * drawn.width + margin + x] as f32;
+        for (i, (old, new)) in blend.iter().enumerate() {
+            for along in blend.len()..tile {
+                let across = (old * at(tile + i, along) + new * at(i, along)) / 32.0;
+                assert!((laid[along * size + tile + i] - across).abs() < 0.01);
+                let down = (old * at(along, tile + i) + new * at(along, i)) / 32.0;
+                assert!((laid[(tile + i) * size + along] - down).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_clean_encode_gets_no_grain() {
     for grain in grain_for([0.0, 0.0], 1) {
         assert!(
@@ -301,7 +454,7 @@ fn every_frame_carries_its_own_grain() {
     );
     let mut one = grain_for([9.0, 5.0], 1).swap_remove(0);
     for plane in &mut one.planes {
-        plane.filter.scale = 2;
+        (plane.filter.scale, plane.filter.shift) = (2, 8);
     }
     let mut grain: Vec<FrameGrain> = (0..18)
         .map(|i| FrameGrain {
@@ -326,7 +479,8 @@ fn every_frame_carries_its_own_grain() {
                 ObuKind::Frame(frame) => {
                     let seed = match frame.grain {
                         CodedGrain::Full { seed, params } => {
-                            assert_eq!(params.grain_scale_shift, 2);
+                            assert_eq!((params.grain_scale_shift, params.ar_coeff_shift), (2, 8));
+                            assert!(params.overlap_flag);
                             Some(seed)
                         }
                         _ => None,
@@ -349,19 +503,61 @@ fn every_frame_carries_its_own_grain() {
 }
 
 #[test]
+fn color_grain_without_luma_grain_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.ivf"), dir.path().join("out.ivf"));
+    std::fs::write(&input, include_bytes!("tests/hidden_frames.ivf")).unwrap();
+    let layout = Layout::read(&input).unwrap();
+    let mut one = grain_for([0.0, 5.0], 1).swap_remove(0);
+    assert!(one.planes[0].points.is_empty());
+    one.planes[2].points = vec![[100, 7], [200, 9]];
+    write(&input, &output, &layout, &vec![one.clone(); 18]).unwrap();
+
+    let mut reader = IvfReader::new(std::fs::File::open(&output).unwrap()).unwrap();
+    let mut parser = StreamParser::new();
+    let packet = reader.next_packet().unwrap().unwrap();
+    let written = parser
+        .parse_packet(&packet.data)
+        .unwrap()
+        .into_iter()
+        .find_map(|obu| match obu.kind {
+            ObuKind::Frame(frame) => match frame.grain {
+                CodedGrain::Full { params, .. } => Some(params),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("film grain in the first frame");
+    assert!(written.scaling_points_y.iter().all(|p| p[1] == 0));
+    assert_eq!(written.scaling_points_cb, one.planes[1].points);
+    assert_eq!(written.scaling_points_cr, one.planes[2].points);
+    for (mult, luma_mult, offset) in [
+        (written.cb_mult, written.cb_luma_mult, written.cb_offset),
+        (written.cr_mult, written.cr_luma_mult, written.cr_offset),
+    ] {
+        for (luma, color) in [(40, 200), (180, 90)] {
+            let mixed = luma * (i32::from(luma_mult) - 128) + color * (i32::from(mult) - 128);
+            assert_eq!((mixed >> 6) + i32::from(offset) - 256, luma);
+        }
+    }
+}
+
+#[test]
 fn a_chunk_whose_picture_size_changes_is_kept_without_grain() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("00001.ivf");
     std::fs::write(&path, include_bytes!("tests/resized.ivf")).unwrap();
-    let size = super::restore(&super::Chunk {
-        path: &path,
-        key: "00001",
-        reference: std::path::Path::new("unused.mkv"),
-        first_frame: 0,
-        work_dir: dir.path(),
-        threads: 1,
-        stem: "film",
-    })
+    let size = super::restore(
+        &super::Chunk {
+            path: &path,
+            key: "00001",
+            first_frame: 0,
+            work_dir: dir.path(),
+            threads: 1,
+            stem: "film",
+        },
+        super::Reference::File(std::path::Path::new("unused.mkv")),
+    )
     .unwrap();
     assert_eq!(size, std::fs::metadata(&path).unwrap().len());
     assert_eq!(crate::av1::ivf_frame_count(&path).unwrap(), 6);

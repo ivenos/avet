@@ -1,7 +1,17 @@
 use super::*;
 
-fn packets(json: &str) -> Vec<Pkt> {
-    serde_json::from_str::<Packets>(json).unwrap().packets
+fn packets(json: &str) -> Vec<PacketSize> {
+    let raw: serde_json::Value = serde_json::from_str(json).unwrap();
+    raw["packets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| PacketSize {
+            pts: p["pts"].as_i64(),
+            size: p["size"].as_str().unwrap().parse().unwrap(),
+            discarded: false,
+        })
+        .collect()
 }
 
 #[test]
@@ -519,6 +529,15 @@ fn pulldown(frames: usize) -> impl Iterator<Item = u32> {
 }
 
 #[test]
+fn a_rate_that_counts_the_fields_of_an_mp4_is_corrected() {
+    let ts: Vec<f64> = (0..250).map(|n| n as f64 * 40.0).collect();
+    assert_eq!(corrected_rate(50, 1, true, &ts), Some((25_000, 1000)));
+    assert_eq!(corrected_rate(25, 1, true, &ts), None);
+    assert_eq!(corrected_rate(50, 1, false, &ts), None);
+    assert_eq!(corrected_rate(1000, 1, false, &ts), Some((25_000, 1000)));
+}
+
+#[test]
 fn soft_telecine_film_plays_at_23_976_fps() {
     let ts = shown_for(pulldown(240));
     let runs = pulldown_runs(&ts);
@@ -592,4 +611,11 @@ fn copied_video_names_every_picture_option_it_ignores() {
         ignored_video_opts(&config.avet),
         ["crop", "keyint", "scale", "bit_depth", "film_grain"]
     );
+}
+
+#[test]
+fn only_a_late_video_of_an_avi_keeps_the_time_its_copy_starts_at() {
+    assert_eq!(start_without_delay(&[0.042, 0.084, 0.125, 0.167]), 0.0);
+    assert_eq!(start_without_delay(&[0.617, 0.658, 0.7, 0.742]), 0.617);
+    assert_eq!(start_without_delay(&[]), 0.0);
 }

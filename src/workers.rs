@@ -166,13 +166,19 @@ fn reclaimable_bytes(limit_path: &Path) -> u64 {
     let Ok(text) = std::fs::read_to_string(stat) else {
         return 0;
     };
-    // v2 spells it `inactive_file`, v1 `total_inactive_file`.
-    text.lines()
-        .find_map(|l| {
-            let (key, value) = l.split_once(' ')?;
-            (key == "inactive_file" || key == "total_inactive_file")
-                .then(|| value.trim().parse::<u64>().ok())?
-        })
+    // v1 has the same names with `total_` in front for the cgroup and those below it.
+    let sum = |names: [&str; 2]| -> Option<u64> {
+        let values: Vec<u64> = text
+            .lines()
+            .filter_map(|l| {
+                let (key, value) = l.split_once(' ')?;
+                names.contains(&key).then(|| value.trim().parse().ok())?
+            })
+            .collect();
+        (!values.is_empty()).then(|| values.iter().sum())
+    };
+    sum(["total_active_file", "total_inactive_file"])
+        .or_else(|| sum(["active_file", "inactive_file"]))
         .unwrap_or(0)
 }
 

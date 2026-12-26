@@ -205,6 +205,56 @@ fn default(t: T) {
     t.assert_subtitle_track_count(&job.result(), 2);
 }
 
+// the flags of the video and of a WebVTT track, which mkvmerge takes from the source
+#[rstest]
+fn webvtt_flags(t: T) {
+    let job = t.job();
+    let (cues, source) = (t.dir.join("cues.vtt"), job.source("test.mkv"));
+    avet_tests::write(&cues, "WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nHello\n");
+    let flags = "--default-track-flag 0:no --original-flag 0:yes --visual-impaired-flag 0:yes";
+    t.mkvmerge()
+        .arg("-o")
+        .arg(&source)
+        .arg("--no-subtitles")
+        .args(flags)
+        .arg(t.fixture("pattern.mkv"))
+        .args(flags)
+        .arg(&cues)
+        .stdout();
+    let kept = t.dir.join("source.mkv");
+    avet_tests::copy(&source, &kept);
+    job.write_profile("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf    = 50\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_track_flags_match(&job.result(), &kept, "v");
+    t.assert_track_flags_match(&job.result(), &kept, "s");
+}
+
+// M2TS without sound: subtitles that start after the 7 s ffprobe reads by default are kept in place
+#[rstest]
+#[case::one("-map 0:v -map 1:s:0", 1)]
+#[case::first("-map 0:v -map 1:s:0 -map 2:s:0", 2)]
+fn m2ts_late(t: T, #[case] tracks: &str, #[case] count: usize) {
+    let job = t.job();
+    let source = job.source("test.m2ts");
+    t.ff()
+        .args("-f lavfi -i testsrc2=s=320x180:r=24:d=20 -itsoffset 12 -i")
+        .arg(t.fixture("subs_bitmap.mkv"))
+        .args("-itsoffset 3 -i")
+        .arg(t.fixture("subs_bitmap.mkv"))
+        .args(tracks)
+        .args("-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:s copy -mpegts_m2ts_mode 1")
+        .arg(&source)
+        .output();
+    let kept = t.dir.join("source.m2ts");
+    avet_tests::copy(&source, &kept);
+    job.write_profile("[avet]\nvideo = \"copy\"\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_subtitle_track_count(&job.result(), count);
+    for spec in ["s:0", "s:1"].iter().take(count) {
+        t.assert_subtitle_events_match(&job.result(), spec, &kept, spec);
+    }
+}
+
 // bitmap and timed text from every container: the same tracks, shown at the same time
 #[rstest]
 fn bitmap(t: T) {
@@ -263,6 +313,63 @@ fn ttml_ger(t: T) {
     t.assert_subtitle_track_count(&job.result(), 0);
     t.assert_log_contains("cannot be stored in Matroska");
     t.assert_log_not_contains("matched none");
+}
+
+// MP4: a text cue whose start the edit list of a cut hides doesn't move the sound
+#[rstest]
+#[case::copy("[avet]\nvideo = \"copy\"\n")]
+#[case::encode("encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n")]
+fn cut_mov_text(t: T, #[case] profile: &str) {
+    let job = t.job();
+    let (cues, whole) = (t.dir.join("cues.srt"), t.dir.join("whole.mp4"));
+    avet_tests::write(
+        &cues,
+        "1\n00:00:01,000 --> 00:00:04,000\nOver the cut\n\n2\n00:00:05,000 --> 00:00:06,000\nBehind it\n",
+    );
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_h264.mp4"))
+        .arg("-i")
+        .arg(&cues)
+        .args("-map 0:v -map 0:a:0 -map 1 -c copy -c:s mov_text")
+        .arg(&whole)
+        .output();
+    let source = job.source("test.mp4");
+    t.ff()
+        .args("-ss 2.3 -i")
+        .arg(&whole)
+        .args("-map 0 -c copy")
+        .arg(&source)
+        .output();
+    let cut = t.dir.join("cut.mp4");
+    avet_tests::copy(&source, &cut);
+    job.write_profile(profile);
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_av_sync(&job.result(), &cut, 0);
+    t.assert_subtitle_track_count(&job.result(), 1);
+}
+
+// WebVTT in an MP4 is data for ffmpeg and unknown to mkvmerge
+#[rstest]
+fn wvtt(t: T) {
+    let job = t.job();
+    let (cues, text) = (t.dir.join("cues.srt"), t.dir.join("text.mp4"));
+    avet_tests::write(&cues, "1\n00:00:01,000 --> 00:00:02,000\nHello\n");
+    t.ff()
+        .arg("-i")
+        .arg(t.fixture("gop_h264.mp4"))
+        .arg("-i")
+        .arg(&cues)
+        .args("-map 0:v -map 1 -c copy -c:s mov_text")
+        .arg(&text)
+        .output();
+    let mut mp4 = std::fs::read(&text).unwrap();
+    let tag = mp4.windows(4).rposition(|w| w == b"tx3g").unwrap();
+    mp4[tag..tag + 4].copy_from_slice(b"wvtt");
+    avet_tests::write(&job.source("test.mp4"), mp4);
+    job.write_profile("[avet]\nvideo = \"copy\"\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains("is WebVTT in an MP4, which ffmpeg and mkvmerge cannot read - skipped");
 }
 
 // closed captions from a broadcast that starts late, in a file whose name ffmpeg's filter syntax escapes

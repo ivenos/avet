@@ -958,7 +958,7 @@ impl T {
 
     /// Decoded subtitle events: start from the first decoded video frame, duration, "show" or "clear".
     pub fn subtitle_events(&self, file: &Path, spec: &str) -> Vec<(f64, String, &'static str)> {
-        let first = self.ffprobe().args("-v error -select_streams v:0 -read_intervals %+#1 -show_entries frame=pts_time -of default=nw=1:nk=1").arg(file).stdout();
+        let first = self.ffprobe().args("-v error -select_streams v:0 -read_intervals %+#16 -show_entries frame=pts_time -of default=nw=1:nk=1").arg(file).stdout();
         let base = number(first.lines().next().unwrap_or_default());
         let args = format!(
             "-v error -select_streams {spec} -show_frames -show_entries subtitle=pts_time,end_display_time,num_rects -of csv=p=0"

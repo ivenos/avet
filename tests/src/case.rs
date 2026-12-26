@@ -227,6 +227,12 @@ pub fn copy(from: &Path, to: &Path) {
         .unwrap_or_else(|error| panic!("copy {} to {}: {error}", from.display(), to.display()));
 }
 
+pub fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .unwrap_or_else(|error| panic!("chmod {}: {error}", path.display()));
+}
+
 /// The label of every container the tests start.
 pub const LABEL: &str = "avet-test";
 

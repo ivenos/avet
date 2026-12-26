@@ -229,12 +229,11 @@ fn run(
         let _ = ffmpeg.kill();
         let _ = ffmpeg.wait();
         let stderr = handle.join().unwrap_or_default();
-        if let Some(status) = exited.filter(|s| crate::ext::stopped_from_outside("ffmpeg", *s)) {
-            return Err(crate::ext::tool_error(
-                "ffmpeg for scene detection",
-                status,
-                &stderr,
-            ));
+        if let Some(status) = exited {
+            let error = crate::ext::tool_error("ffmpeg for scene detection", status, &stderr);
+            if crate::job::is_transient(&error) {
+                return Err(error);
+            }
         }
         match stderr.trim() {
             "" => Err(e),

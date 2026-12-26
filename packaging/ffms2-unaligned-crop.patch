@@ -1,0 +1,12 @@
+diff --git a/src/core/videosource.cpp b/src/core/videosource.cpp
+index 61b044f..affb373 100644
+--- a/src/core/videosource.cpp
++++ b/src/core/videosource.cpp
+@@ -260,6 +260,7 @@ FFMS_VideoSource::FFMS_VideoSource(const char *SourceFile, FFMS_Index &Index, in
+         if (CodecContext->codec_id == AV_CODEC_ID_H264 && CodecContext->has_b_frames)
+             CodecContext->has_b_frames = 15; // the maximum possible value for h264
+ 
++        CodecContext->flags |= AV_CODEC_FLAG_UNALIGNED;
+         if (avcodec_open2(CodecContext, Codec, nullptr) < 0)
+             throw FFMS_Exception(FFMS_ERROR_DECODING, FFMS_ERROR_CODEC,
+                 "Could not open video codec");

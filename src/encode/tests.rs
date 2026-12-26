@@ -396,3 +396,21 @@ fn auto_hdr_skipped_when_manual_override() {
             .any(|w| w[0] == "--transfer-characteristics" && w[1] == "16")
     );
 }
+
+#[test]
+fn a_copied_video_counts_from_its_first_key_frame() {
+    assert_eq!(length(&[]), 0.0);
+    assert_eq!(
+        length(&[(1.0, false), (3.0, true), (3.2, false), (3.1, false)]),
+        3.2 - 3.0
+    );
+    assert_eq!(length(&[(1.0, false), (1.5, false)]), 0.5);
+}
+
+#[test]
+fn an_unreadable_source_is_reported_and_a_closed_pipe_is_not() {
+    let read = |error: fn() -> anyhow::Error| finish_feed(std::thread::spawn(move || Err(error())));
+    assert!(read(|| anyhow::anyhow!("the source is gone")).is_err());
+    let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe).into();
+    assert!(read(closed).is_ok());
+}

@@ -35,6 +35,7 @@ fn a_cache_that_cannot_be_read_is_not_read_as_no_black_bars() {
             path,
             "film",
             (640, 360),
+            None,
         )
     };
 
@@ -67,6 +68,7 @@ fn only_a_box_inside_the_frame_is_taken_from_the_cache() {
             &cache,
             "film",
             (640, 360),
+            None,
         )
     };
 

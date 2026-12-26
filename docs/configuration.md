@@ -21,7 +21,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows, and always at least one. A container's CPU and memory limits count.
 - With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
 - With `svt-av1` and `svt-av1-essential`, `chroma-u-ac-qindex-offset` and `chroma-u-dc-qindex-offset` must equal their `chroma-v` counterparts, and `luma-y-dc-qindex-offset` must be `0`.
-- `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, `film-grain-denoise = 1`, or the color keys except `chroma-sample-position`.
+- `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, SVT-AV1-Essential's `quality` and `zones`, `film-grain-denoise = 1`, or the color keys except `chroma-sample-position`.
 
 ## `[avet]`
 
@@ -39,7 +39,8 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `strip` | `[]` | `"title"`, `"tags"`, `"attachments"` | Leave out the source's title, global tags or attachments |
 
 - Only the first video track is encoded.
-- Interlaced video is deinterlaced at its frame rate.
+- Interlaced video is deinterlaced at its frame rate. HEVC that has each field as a picture of its own is refused: join the fields with ffmpeg's `weave` filter first.
+- `crop` cuts off small text and logos inside the black bars, such as burned-in subtitles.
 - `scale` keeps the aspect ratio. With `1080`, a 2.40:1 film becomes 1920x800 and a 4:3 film 1440x1080.
 - For anamorphic video, `scale` counts the width a player shows.
 - Larger sources are scaled down with Lanczos.
@@ -48,10 +49,10 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - An AV1 source with film grain synthesis keeps its own unless `scale` makes it smaller.
 - `keyint` in `[encoder_params]` wins over `keyint`.
 - Dolby Vision is kept from HEVC sources only, and not with `bit_depth = 8`. Profile 7 is converted to 8.1.
-- `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
 - Without Dolby Vision, its base layer is kept, usually HDR10.
 - Dolby Vision whose base layer is no picture on its own, such as profile 5, is refused.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and the log warns unless `dv = false`.
+- `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
 - `provenance` writes the Matroska tags `ENCODER`, `ENCODER_SETTINGS` and `SOURCE`, and `QUALITY` with `[target_quality]`. Copied tracks get none.
 - `ENCODER` names avet's version and the encoder with its version, such as `SVT-AV1 v4.3.1` or `libopus 1.4`. `SOURCE` holds the source's format and file name.
@@ -93,7 +94,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - A track without a sample rate or channel count in the first 1 GB or 5 minutes of the file, such as one an M2TS announces but never sends, is left out with a warning.
 - A track that changes its channel layout midway is encoded in the widest layout found at 40 points spread over it. A short stretch in a wider layout that falls between them, such as a trailer, is mixed down.
 - Opus takes a layout it has no mapping for, such as 2.1, as the next larger one, here 5.1, with that bitrate. Wider layouts such as 7.1(wide) are mixed down to the Opus layout with as many channels, here 7.1.
-- Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3.
+- Encoders other than Opus get their layout from ffmpeg. ffmpeg mixes 7.1 down to 5.1 for AC-3 and E-AC-3 and to stereo for MP3. The mix keeps the level of the source, and a limiter lowers the peaks that would clip.
 - Encoding a track with more than 8 channels fails the file. `mode = "copy"` in `[audio.codec_rules]` keeps such a track.
 
 ## `[audio.lossless]` and `[audio.codec_rules]`
@@ -162,7 +163,7 @@ jod = 9.5
 |---|---|---|---|
 | `jod` | - | above `0`, below `10` | Minimum CVVDP score per chunk (required) |
 | `min_crf` | `1` | `1` and up, below `max_crf` | Lowest CRF to try |
-| `max_crf` | `70` | above `min_crf`, up to `70` | Highest CRF to try |
+| `max_crf` | `70` | above `min_crf`, up to `70` | Highest CRF to try. With `svt-av1` up to preset 5 it's at most `57` unless `min_crf` is `57` or more, so that all chunks have the same superblock size |
 | `min_probes` | `2` | `2` and up | Probes before `tolerance` may stop the search |
 | `max_probes` | `7` | `min_probes` and up | Maximum probes per chunk |
 | `tolerance` | `0.05` | `0` and up | Stop once a probe is at most this far above `jod` |
@@ -179,6 +180,6 @@ jod = 9.5
 - `max_cambi` counts banding the source already has, `max_cambi_diff` does not. Both use the 95th percentile of a chunk's frames.
 - `max_cambi` and `max_cambi_diff` are left out when both sides of the encoded picture are below 216 pixels. libvmaf has no CAMBI for that size.
 - A finished chunk is scored again, unless it is deinterlaced and not scaled. The `done` line gives the lowest score, and a chunk under `jod` although its probe held it gets a warning.
-- SVT-AV1 runs presets 12 and 13 as 11, so at the default `probe_preset` a chunk encoded with a lower `preset` can score several tenths of a JOD above its probe at the same CRF and come out larger than the probe. A `probe_preset` close to `preset` keeps them together.
+- SVT-AV1 runs presets 12 and 13 as 11, so at the default `probe_preset` a chunk encoded with a lower `preset` can score several tenths of a JOD above its probe at the same CRF and come out larger than the probe, with `svt-av1-hdr` up to 90% larger. A `probe_preset` close to `preset` keeps them together.
 - A measurement during which FFVship crashes runs once more.
 - If no probe holds every limit, the chunk uses the probe with the highest JOD under `max_encoded_percent`, or the smallest probe if none is under it.

@@ -371,6 +371,8 @@ impl TempDir {
         let same = recorded.as_ref().is_some_and(|prev| same_source(prev, &id));
         if recorded.is_some() && !same {
             tracing::warn!("[{stem}] temp dir belongs to a different source - discarding it");
+            // The record goes last: cut off before that, the next start discards the rest.
+            self.clear_work()?;
             std::fs::remove_dir_all(&self.path)
                 .with_context(|| format!("remove stale temp dir: {}", self.path.display()))?;
         }
