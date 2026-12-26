@@ -64,7 +64,7 @@ cargo nextest run --partition slice:2/4 # the second of four equal shares of the
 ```
 
 - A failure proptest finds becomes a named unit test. `proptest-regressions/` is gitignored.
-- Unit tests of a module live in a file of their own, those of `src/job.rs` in `src/job/tests.rs`.
+- Unit tests are in a `tests` module at the end of the file they test. A module gets a folder only for its submodules, such as `src/job/`.
 - A change to the target quality search in `next_probe` keeps `the_measured_curves_are_solved_no_worse_than_before` passing.
 - The integration tests are a Rust package of their own in `tests/`, run with [cargo-nextest](https://nexte.st/). They test the binary inside the image `avet:test`, or the one `TEST_IMAGE` names, as it was when the run started. Rebuild it after a change.
 - The first test that needs a fixture generates all of them with `tests/src/fixtures/` into `tests/target/fixtures`, or into the folder `AVET_TEST_FIXTURES` names. A change to the image or the generator generates them again. `tests/tools.Dockerfile` adds `dovi-tool`, `hdr10plus-tool` and `mkvtoolnix` for them.

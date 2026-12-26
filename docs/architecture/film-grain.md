@@ -81,7 +81,7 @@ Measured on 8 threads, on 144 frames each of Sita Sings the Blues and Cosmos Lau
 
 - Compare the result with the source on the [reference footage](../reference-footage.md), both in single frames and from one frame to the next. Grain that stands still looks right in every single frame.
 - Encode the scenes with preset 4 to 6. Faster presets keep a different amount of grain.
-- `tests.rs` checks the generated grain against the AV1 specification. Any difference there means that players show other grain than avet computed.
+- The unit tests in `src/grain.rs` check the generated grain against the AV1 specification. Any difference there means that players show other grain than avet computed.
 
 ## Rationale and alternatives
 

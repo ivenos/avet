@@ -261,20 +261,23 @@ fn layouts_flac(t: T) {
     }
 }
 
-/// Turns every frame of a mono AC-3 stream of 192 kb/s down by 12 dB with its dynamic range word.
+/// Turns every frame of a mono AC-3 stream of 160 kb/s down by 12 dB with its dynamic range word, in frames of 192 kb/s.
 fn compress_ac3(ac3: &[u8]) -> Vec<u8> {
     // Sync frame and stream info without optional fields, block switch and dither flag.
     const BEFORE: usize = 40 + 5 + 3 + 3 + 1 + 5 + 3 + 2 + 2 + 1 + 2;
-    ac3.chunks_exact(768)
+    ac3.chunks_exact(640)
         .flat_map(|frame| {
+            assert_eq!(frame[4], 18, "not 160 kb/s at 48 kHz");
+            let mut frame = frame.to_vec();
+            frame[4] = 20;
             let mut bits: Vec<bool> = frame
                 .iter()
                 .flat_map(|byte| (0..8).rev().map(move |i| byte >> i & 1 == 1))
                 .collect();
             assert!(!bits[BEFORE], "the frame has a dynamic range word already");
-            // The unused bits in front of the last 18 make room for it.
-            let unused: Vec<bool> = bits.drain(768 * 8 - 26..768 * 8 - 18).collect();
-            assert_eq!(unused, [false; 8]);
+            // Unused bits belong in front of the last 18.
+            let end = bits.len() - 18;
+            bits.splice(end..end, [false; 128 * 8 - 8]);
             bits[BEFORE] = true;
             let word = (0..8).rev().map(|i| 0xC0u8 >> i & 1 == 1);
             bits.splice(BEFORE + 1..BEFORE + 1, word);
@@ -291,7 +294,7 @@ fn ac3_dynamic_range(t: T) {
     let (i, o) = t.folders();
     let (plain, compressed) = (t.dir.join("plain.ac3"), t.dir.join("compressed.ac3"));
     t.ff()
-        .args("-f lavfi -i sine=1000:r=48000:d=3 -ac 1 -c:a ac3 -b:a 192k")
+        .args("-f lavfi -i sine=1000:r=48000:d=3 -ac 1 -c:a ac3 -b:a 160k")
         .arg(&plain)
         .output();
     let bytes = std::fs::read(&plain).unwrap_or_default();
