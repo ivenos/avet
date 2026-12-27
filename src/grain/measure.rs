@@ -1,4 +1,4 @@
-use super::picture::{Blocks, STEP, covariance, fine, mean, texture_variance};
+use super::picture::{Blocks, STEP, covariance, fine, fraction, mean, texture_variance};
 use super::simd::simd;
 use super::spectrum::{BANDS, BLOCK, Spectrum};
 use crate::ext::{drain_text, external_bin, lost_the_input, reap, spawn, tool_error};
@@ -67,7 +67,7 @@ pub struct Picture(pub Vec<u8>);
 
 impl Picture {
     /// The rows of a plane that belong to a band of luma rows.
-    fn plane(&self, size: &Size, plane: usize, rows: &Range<usize>) -> Vec<f32> {
+    fn plane(&self, size: &Size, plane: usize, rows: &Range<usize>) -> Vec<i16> {
         let luma = size.width * size.height;
         let half = size.width.div_ceil(2);
         let chroma = half * size.height.div_ceil(2);
@@ -82,9 +82,12 @@ impl Picture {
         };
         let length = end - start;
         if size.depth > 8 {
-            wide_values(&self.0[start * 2..(start + length) * 2])
+            wide_values(
+                &self.0[start * 2..(start + length) * 2],
+                fraction(size.depth),
+            )
         } else {
-            narrow_values(&self.0[start..start + length])
+            narrow_values(&self.0[start..start + length], fraction(size.depth))
         }
     }
 }
@@ -111,14 +114,14 @@ fn has_bars(picture: &Picture, size: &Size) -> bool {
 }
 
 simd! {
-fn wide_values(bytes: &[u8]) -> Vec<f32> {
-    bytes.as_chunks().0.iter().map(|b| f32::from(u16::from_le_bytes(*b))).collect()
+fn wide_values(bytes: &[u8], fraction: u32) -> Vec<i16> {
+    bytes.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b) << fraction).collect()
 }
 }
 
 simd! {
-fn narrow_values(bytes: &[u8]) -> Vec<f32> {
-    bytes.iter().map(|&b| f32::from(b)).collect()
+fn narrow_values(bytes: &[u8], fraction: u32) -> Vec<i16> {
+    bytes.iter().map(|&b| i16::from(b) << fraction).collect()
 }
 }
 
@@ -164,8 +167,8 @@ impl Decoder {
         })
     }
 
-    fn next(&mut self) -> Result<Picture> {
-        let mut bytes = Vec::with_capacity(self.frame_bytes);
+    fn next(&mut self, spare: &Spare) -> Result<Picture> {
+        let mut bytes = spare.take(self.frame_bytes);
         self.out
             .by_ref()
             .take(self.frame_bytes as u64)
@@ -189,6 +192,29 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         reap(&mut self.child);
+    }
+}
+
+/// Memory of pictures no longer in use. Large frames cost more to get from the system than to fill.
+#[derive(Default)]
+struct Spare(Mutex<Vec<Vec<u8>>>);
+
+impl Spare {
+    fn take(&self, length: usize) -> Vec<u8> {
+        let kept = self.0.lock().ok().and_then(|mut kept| kept.pop());
+        let mut bytes = kept.unwrap_or_default();
+        bytes.clear();
+        bytes.reserve_exact(length);
+        bytes
+    }
+
+    fn keep(&self, task: Task) {
+        let (source, encode) = task.before.unzip();
+        let pictures = [Some(task.source), Some(task.encode), source, encode];
+        let unused = pictures.into_iter().flatten().filter_map(Arc::into_inner);
+        if let Ok(mut kept) = self.0.lock() {
+            kept.extend(unused.map(|picture| picture.0));
+        }
     }
 }
 
@@ -245,29 +271,30 @@ fn new_noise(mut blocks: Vec<Noise>, least: f32) -> bool {
 }
 
 simd! {
-fn add_change(sum: &mut Change, noise: &mut Vec<Noise>, now: &[f32], before: &[f32], width: usize) {
+fn add_change(sum: &mut Change, noise: &mut Vec<Noise>, now: &[i16], before: &[i16], width: usize) {
     for x in (0..width / SAMPLE).map(|i| i * SAMPLE) {
-        let (mut by, mut total, mut squares, mut texture) = (0f32, 0f32, 0f32, 0f32);
+        let (mut by, mut total, mut squares, mut texture) = (0i32, 0i32, 0f32, 0f32);
         let mut fine = [0f32; 3];
         for y in 0..SAMPLE {
             let row = y * width + x;
             let (now, before) = (&now[row..][..SAMPLE], &before[row..][..SAMPLE]);
             for (a, b) in now.iter().zip(before) {
-                let d = a - b;
+                let d = i32::from(*a) - i32::from(*b);
                 by += d.abs();
                 total += d;
-                squares += d * d;
+                squares += (d * d) as f32;
             }
             for i in 1..SAMPLE {
-                let (a, b) = (now[i] - now[i - 1], before[i] - before[i - 1]);
-                texture += a * a;
-                fine[0] += a * a;
-                fine[1] += b * b;
-                fine[2] += (a - b) * (a - b);
+                let step = |line: &[i16]| i32::from(line[i]) - i32::from(line[i - 1]);
+                let (a, b) = (step(now), step(before));
+                texture += (a * a) as f32;
+                fine[1] += (b * b) as f32;
+                fine[2] += ((a - b) as f32).powi(2);
             }
         }
-        let differs = squares - total * total / (SAMPLE * SAMPLE) as f32;
-        sum.by += by;
+        fine[0] = texture;
+        let differs = squares - (total as f32).powi(2) / (SAMPLE * SAMPLE) as f32;
+        sum.by += by as f32;
         sum.blocks += usize::from(differs + texture > 0.0);
         sum.alike += usize::from(differs < 0.5 * texture);
         noise.push(Noise { both: fine[0] + fine[1], calmer: fine[0].min(fine[1]), apart: fine[2] });
@@ -336,8 +363,7 @@ impl Lineup {
             add_change(&mut change, &mut noise, &now, &before, self.size.width);
         }
         // Half a step of 10 bits per pixel.
-        let least =
-            0.5 * (SAMPLE * (SAMPLE - 1)) as f32 / 4f32.powi(10 - i32::from(self.size.depth));
+        let least = 0.5 * (SAMPLE * (SAMPLE - 1)) as f32 * 4f32.powi(fraction(10) as i32);
         change.new_noise = new_noise(noise, least);
         change
     }
@@ -409,6 +435,7 @@ pub fn measure(inputs: Inputs) -> Result<Vec<FrameFeatures>> {
     let results = Mutex::new(&mut done);
     let (send, receive) = mpsc::sync_channel::<Task>(1);
     let receive = Mutex::new(receive);
+    let spare = Spare::default();
     std::thread::scope(|scope| -> Result<()> {
         for _ in 0..threads {
             scope.spawn(|| {
@@ -421,13 +448,14 @@ pub fn measure(inputs: Inputs) -> Result<Vec<FrameFeatures>> {
                     if let Ok(mut results) = results.lock() {
                         results[task.index] = Some(features);
                     }
+                    spare.keep(task);
                 }
             });
         }
         let send = send;
         for _ in 0..inputs.frames {
             if send
-                .send(lineup.next(source.next()?, encode.next()?))
+                .send(lineup.next(source.next(&spare)?, encode.next(&spare)?))
                 .is_err()
             {
                 bail!("the measurement stopped early");
@@ -444,16 +472,16 @@ pub fn measure(inputs: Inputs) -> Result<Vec<FrameFeatures>> {
 }
 
 simd! {
-fn halve(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
+fn halve(plane: &[i16], width: usize, height: usize) -> Vec<i16> {
     let (w, h) = (width.div_ceil(2), height.div_ceil(2));
     let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
         let top = &plane[2 * y * width..][..width];
         let bottom = &plane[(2 * y + 1).min(height - 1) * width..][..width];
         let ((top, odd_top), (bottom, odd_bottom)) = (top.as_chunks(), bottom.as_chunks());
-        out.extend(top.iter().zip(bottom).map(|([a, b], [c, d])| (a + b + c + d) / 4.0));
+        out.extend(top.iter().zip(bottom).map(|([a, b], [c, d])| (((a + b) >> 1) + ((c + d) >> 1)) >> 1));
         if let ([a], [b]) = (odd_top, odd_bottom) {
-            out.push((a + a + b + b) / 4.0);
+            out.push((a + b) >> 1);
         }
     }
     out
@@ -461,7 +489,7 @@ fn halve(plane: &[f32], width: usize, height: usize) -> Vec<f32> {
 }
 
 simd! {
-fn apart(a: &[f32], b: &[f32]) -> Vec<f32> {
+fn apart(a: &[i16], b: &[i16]) -> Vec<i16> {
     a.iter().zip(b).map(|(a, b)| a - b).collect()
 }
 }
@@ -525,54 +553,52 @@ fn band_features(
 ) -> FrameFeatures {
     let (w, h) = (size.width, rows.len());
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let scale = 1024.0 / (1u32 << size.depth) as f32;
+    let luma_unit = 1.0 / (1u32 << fraction(10)) as f32;
+    let unit = 1.0 / (1u32 << (2 * fraction(size.depth))) as f32;
+    let whole = |mut values: Vec<f32>| {
+        values.iter_mut().for_each(|v| *v *= unit);
+        values
+    };
     let source_luma = task.source.plane(size, 0, rows);
     let encode_luma = task.encode.plane(size, 0, rows);
     let small = halve(&encode_luma, w, h);
     let small_source = halve(&source_luma, w, h);
     let lost = fine(&apart(&small_source, &small), cw, ch);
-    let mut fine_luma = Some(fine(&source_luma, w, h));
-    let mut fine_luma_before = None;
+    let fine_luma = fine(&source_luma, w, h);
+    let mut luma_before = None;
     let around = rows.start.saturating_sub(AROUND)..(rows.end + AROUND).min(size.height);
     let above = rows.start - around.start;
     let motion = task.before.as_ref().map(|before| {
-        let luma_before = before.0.plane(size, 0, &around);
-        let fine_before = fine_luma_before.insert(fine(&luma_before, w, around.len()));
-        let fine_now = fine_luma.as_deref().unwrap_or_default();
-        Motion::find(
-            apart(&source_luma, fine_now),
-            apart(&luma_before, fine_before),
-            w,
-            above,
-        )
+        let plane = before.0.plane(size, 0, &around);
+        let texture = fine(&plane, w, around.len());
+        let soft_before = apart(&plane, &texture);
+        luma_before = Some(texture);
+        Motion::find(apart(&source_luma, &fine_luma), soft_before, w, h, above)
     });
-    let mut luma_planes = Some((source_luma, encode_luma));
+    let mut luma_planes = Some((source_luma, fine_luma, encode_luma));
     let bars = has_bars(&task.source, size);
 
     std::array::from_fn(|p| {
         let (width, height) = if p == 0 { (w, h) } else { (cw, ch) };
-        let (source, encode) = luma_planes.take().unwrap_or_else(|| {
-            (
-                task.source.plane(size, p, rows),
-                task.encode.plane(size, p, rows),
-            )
+        let (source, fine_source, encode) = luma_planes.take().unwrap_or_else(|| {
+            let source = task.source.plane(size, p, rows);
+            let texture = fine(&source, width, height);
+            (source, texture, task.encode.plane(size, p, rows))
         });
-        let luma_done = fine_luma.take();
-        let fine_source = luma_done.unwrap_or_else(|| fine(&source, width, height));
         let fine_encode = fine(&encode, width, height);
-        let mut luma = mean(if p == 0 { &encode } else { &small }, width, height);
+        let mut luma = mean(if p == 0 { &encode } else { &small }, width);
         for l in &mut luma.values {
-            *l *= scale;
+            *l *= luma_unit;
         }
         let shared = (p > 0).then(|| {
             let own = apart(&fine_source, &fine_encode);
             [
-                covariance(&own, &lost, width, height).values,
-                texture_variance(&own, width, height).values,
-                texture_variance(&lost, width, height).values,
+                whole(covariance(&own, &lost, width)),
+                whole(texture_variance(&own, width).values),
+                whole(texture_variance(&lost, width).values),
             ]
         });
-        let source_texture = texture_variance(&fine_source, width, height);
+        let source_texture = texture_variance(&fine_source, width);
         let unrepeated = task
             .before
             .as_ref()
@@ -583,21 +609,25 @@ fn band_features(
                 } else {
                     around.len().div_ceil(2)
                 };
-                let texture =
-                    |picture: &Picture| fine(&picture.plane(size, p, &around), width, height);
-                let luma_done = fine_luma_before.take();
-                let fine_before = luma_done.unwrap_or_else(|| texture(&before.0));
-                let encode_before = texture(&before.1);
-                motion.unrepeated(
+                let texture = |plane: &[i16]| fine(plane, width, height);
+                let fine_before = luma_before
+                    .take()
+                    .unwrap_or_else(|| texture(&before.0.plane(size, p, &around)));
+                let encode_before = texture(&before.1.plane(size, p, &around));
+                let Unrepeated { source, encode } = motion.unrepeated(
                     [&fine_source, &fine_encode],
                     [&fine_before, &encode_before],
                     &source_texture,
                     width,
                     p > 0,
-                )
+                );
+                Unrepeated {
+                    source: whole(source),
+                    encode: whole(encode),
+                }
             });
         Features {
-            encode: texture_variance(&fine_encode, width, height).values,
+            encode: whole(texture_variance(&fine_encode, width).values),
             columns: source_texture.columns,
             windows: windows(
                 [&source, &encode],
@@ -605,10 +635,11 @@ fn band_features(
                 &source_texture,
                 shared.as_ref(),
                 most,
+                unit,
                 spectrum,
                 scratch,
             ),
-            source: source_texture.values,
+            source: whole(source_texture.values),
             luma: luma.values,
             unrepeated,
             shown_again: false,
@@ -619,11 +650,12 @@ fn band_features(
 
 /// Band energies of windows side by side, averaged with their neighbors.
 fn windows(
-    [source, encode]: [&[f32]; 2],
+    [source, encode]: [&[i16]; 2],
     width: usize,
     blocks: &Blocks,
     shared: Option<&[Vec<f32>; 3]>,
     most: usize,
+    unit: f32,
     spectrum: &Spectrum,
     scratch: &mut Vec<Complex<f32>>,
 ) -> Vec<Window> {
@@ -653,7 +685,7 @@ fn windows(
                     let x = column.saturating_add_signed(dx).min(columns - 1);
                     if let Some(near) = &bands[y * columns + x] {
                         for (sum, near) in sums.iter_mut().flatten().zip(near.iter().flatten()) {
-                            *sum += near / 9.0;
+                            *sum += near * unit / 9.0;
                         }
                     }
                 }
@@ -674,9 +706,10 @@ fn windows(
 const SIDE: i32 = 12;
 
 simd! {
-fn add_squares(sums: &mut [f32], a: &[f32], b: &[f32]) {
+fn add_squares(sums: &mut [f32], a: &[i16], b: &[i16]) {
     for ((sum, a), b) in sums.iter_mut().zip(a).zip(b) {
-        *sum += (a - b) * (a - b);
+        let d = i32::from(*a) - i32::from(*b);
+        *sum += (d * d) as f32;
     }
 }
 }
@@ -694,10 +727,10 @@ struct Motion {
 
 impl Motion {
     /// Expects both frames without their fine texture.
-    fn find(now: Vec<f32>, before: Vec<f32>, width: usize, above: usize) -> Self {
-        let height = now.len() / width;
-        let shrink = |mut plane: Vec<f32>| {
-            let (mut w, mut h) = (width, plane.len() / width);
+    fn find(now: Vec<i16>, before: Vec<i16>, width: usize, height: usize, above: usize) -> Self {
+        let shrink = |mut plane: Vec<i16>| {
+            let mut w = width;
+            let mut h = plane.len() / w;
             let mut step = 1;
             while step == 1 || w > 1100 {
                 plane = halve(&plane, w, h);
@@ -761,8 +794,8 @@ impl Motion {
     /// Half the texture variance left once the frame before is moved into place.
     fn unrepeated(
         &self,
-        [now, encode]: [&[f32]; 2],
-        [before, encode_before]: [&[f32]; 2],
+        [now, encode]: [&[i16]; 2],
+        [before, encode_before]: [&[i16]; 2],
         blocks: &Blocks,
         width: usize,
         chroma: bool,
@@ -808,11 +841,10 @@ impl Motion {
 }
 
 simd! {
-/// Variance of the difference between a block and the one `by` pixels away in the frame before,
-/// which has more rows `above`.
+/// Variance of the difference between a block and the one `by` pixels away in the frame before, which has more rows `above`.
 fn variance_apart(
-    now: &[f32],
-    before: &[f32],
+    now: &[i16],
+    before: &[i16],
     width: usize,
     above: usize,
     corner: (usize, usize),
@@ -822,11 +854,11 @@ fn variance_apart(
     let start = left as i32 - by.1;
     let inside = start >= 0 && start as usize + BLOCK <= width;
     let last = (before.len() / width) as i32 - 1;
-    let (mut sums, mut squares) = ([0f32; 8], [0f32; 8]);
+    let (mut sum, mut squares) = (0i32, [0f32; 8]);
     for y in top..top + BLOCK {
         let from = ((y + above) as i32 - by.0).clamp(0, last) as usize * width;
         let line = &now[y * width + left..][..BLOCK];
-        let mut edge = [0f32; BLOCK];
+        let mut edge = [0i16; BLOCK];
         let other = if inside {
             &before[from + start as usize..][..BLOCK]
         } else {
@@ -835,17 +867,26 @@ fn variance_apart(
             }
             &edge
         };
-        let (line, other) = (line.as_chunks::<8>().0, other.as_chunks::<8>().0);
+        let (line, other) = (line.as_chunks::<16>().0, other.as_chunks::<16>().0);
         for (a, b) in line.iter().zip(other) {
+            let mut d = [0i16; 16];
+            for i in 0..16 {
+                d[i] = a[i].wrapping_sub(b[i]);
+            }
+            let mut two = [0i32; 8];
             for i in 0..8 {
-                let d = a[i] - b[i];
-                sums[i] += d;
-                squares[i] += d * d;
+                two[i] = i32::from(d[2 * i]) * i32::from(d[2 * i]) + i32::from(d[2 * i + 1]) * i32::from(d[2 * i + 1]);
+            }
+            for i in 0..8 {
+                squares[i] += two[i] as f32;
+            }
+            for d in d {
+                sum += i32::from(d);
             }
         }
     }
     let n = (BLOCK * BLOCK) as f32;
-    let mean = sums.iter().sum::<f32>() / n;
+    let mean = sum as f32 / n;
     squares.iter().sum::<f32>() / n - mean * mean
 }
 }

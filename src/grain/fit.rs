@@ -1,8 +1,12 @@
 use super::measure::{Features, FrameFeatures};
+use super::outlook::Outlook;
 use super::simd::simd;
 use super::spectrum::{BANDS, Spectrum, misses};
-use super::synth::{Filter, Look, TAPS, Template, look, luma_draws, sample, template};
+use super::synth::{
+    DRAWS, Filter, Look, MANY_DRAWS, Rounded, TAPS, Template, look, luma_draws, sample, template,
+};
 use rustfft::num_complex::Complex;
+use std::cell::LazyCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -12,7 +16,8 @@ const BLACK: f32 = 66.0;
 /// The darkest luma, 8 bits, that isn't treated as black.
 const BESIDE_BLACK: u8 = 18;
 const LEVELS: usize = 36;
-const SEEDS: u64 = 6;
+const REFINE: usize = 2;
+const FINEST_SHIFT: u8 = 11;
 const REACH: usize = 10;
 /// Grain a block may have at most, as a multiple of the source's grain.
 const CAP: f32 = 2.0;
@@ -422,10 +427,9 @@ fn thin_out(
     points.iter().map(|&(k, x)| (levels[k], x)).unzip()
 }
 
-/// The filter whose noise has this pattern, from the Yule-Walker equations.
-fn filter_for(spectrum: &Spectrum, pattern: &Bands, luma: f32, shift: Option<u8>) -> Filter {
+/// Taps whose noise has this pattern, from the Yule-Walker equations. Damping makes them smaller and coarse grain a bit finer.
+fn taps_for(correlation: &impl Fn(i32, i32) -> f64, damping: f64) -> [f64; TAPS] {
     let offset = |i: usize| (i as i32 / 7 - 3, i as i32 % 7 - 3);
-    let correlation = spectrum.correlation(pattern);
     let mut rows = [[0f64; TAPS + 1]; TAPS];
     for (i, row) in rows.iter_mut().enumerate() {
         let (ay, ax) = offset(i);
@@ -433,7 +437,7 @@ fn filter_for(spectrum: &Spectrum, pattern: &Bands, luma: f32, shift: Option<u8>
             let (by, bx) = offset(j);
             *v = correlation(ay - by, ax - bx);
         }
-        row[i] *= 1.002;
+        row[i] *= 1.0 + damping;
         row[TAPS] = correlation(ay, ax);
     }
     for i in 0..TAPS {
@@ -454,16 +458,30 @@ fn filter_for(spectrum: &Spectrum, pattern: &Bands, luma: f32, shift: Option<u8>
         let known: f64 = (i + 1..TAPS).map(|j| rows[i][j] * taps[j]).sum();
         taps[i] = (rows[i][TAPS] - known) / rows[i][i];
     }
-    let largest = taps
-        .iter()
-        .fold(f64::from(luma.abs()), |m, t| m.max(t.abs()));
-    let shift = shift.unwrap_or(if largest < 0.992 { 7 } else { 6 });
-    let whole = |t: f64| (t * f64::from(1 << shift)).round().clamp(-128.0, 127.0) as i8;
-    Filter {
-        taps: taps.map(whole),
-        luma: whole(f64::from(luma)),
-        shift,
-        scale: 0,
+    taps
+}
+
+/// The filter whose noise has this pattern, damped as far as its taps need it to fit into the bitstream.
+pub fn filter_for(spectrum: &Spectrum, pattern: &Bands, luma: f32, shift: Option<u8>) -> Filter {
+    let correlation = spectrum.correlation(pattern);
+    let mut damping = 0.002;
+    loop {
+        let taps = taps_for(&correlation, damping);
+        let largest = taps
+            .iter()
+            .fold(f64::from(luma.abs()), |m, t| m.max(t.abs()));
+        let shift = shift.unwrap_or(if largest < 0.992 { 7 } else { 6 });
+        let whole = |t: f64| (t * f64::from(1 << shift)).round();
+        if whole(largest) <= 127.0 || damping > 0.5 {
+            let fitting = |t: f64| whole(t).clamp(-128.0, 127.0) as i8;
+            return Filter {
+                taps: taps.map(fitting),
+                luma: fitting(f64::from(luma)),
+                shift,
+                scale: 0,
+            };
+        }
+        damping *= 1.5;
     }
 }
 
@@ -494,6 +512,7 @@ type Scratch = Vec<Complex<f32>>;
 
 struct Fitter<'a> {
     spectrum: Spectrum,
+    outlook: Outlook,
     rounding: Rounding,
     depth: u8,
     threads: usize,
@@ -510,12 +529,6 @@ struct Fitter<'a> {
     black: Option<f32>,
 }
 
-/// The luma grain below a chroma plane.
-struct Drawn {
-    shift: u8,
-    templates: Vec<Template>,
-}
-
 #[derive(Clone)]
 struct Settled {
     filter: Filter,
@@ -525,6 +538,24 @@ struct Settled {
     share: f32,
 }
 
+/// One filter's grain drawn and worked out. They differ by the seams between tiles, cut values and rounding.
+struct Reference {
+    drawn: Look,
+    worked_out: Look,
+}
+
+impl Reference {
+    fn correct(&self, look: &mut Look, spectrum: &Spectrum) {
+        let (is, was) = (&self.drawn, &self.worked_out);
+        for ((p, is), was) in look.pattern.iter_mut().zip(is.pattern).zip(was.pattern) {
+            *p *= is / was;
+        }
+        spectrum.normalize(&mut look.pattern);
+        look.deviation *= is.deviation / was.deviation;
+        look.texture *= is.texture / was.texture;
+    }
+}
+
 struct FrameFit {
     settled: Settled,
     costs: Costs,
@@ -532,8 +563,8 @@ struct FrameFit {
 
 /// Grain of one plane before the values are packed for the bitstream.
 struct Fit {
-    filter: Filter,
-    look: Look,
+    settled: Settled,
+    wanted: Bands,
     luma: Vec<f32>,
     strength: Vec<f32>,
     /// Strength in black areas.
@@ -577,8 +608,10 @@ impl<'a> Fitter<'a> {
         }
         let c = (shared[0] / (shared[1] * shared[2]).sqrt().max(1e-9)).clamp(-0.9, 0.9) as f32;
         let black = lost_in_black(&frames);
+        let spectrum = Spectrum::new();
         Fitter {
-            spectrum: Spectrum::new(),
+            outlook: Outlook::new(&spectrum),
+            spectrum,
             rounding: Rounding::new(),
             depth,
             threads,
@@ -617,7 +650,7 @@ impl<'a> Fitter<'a> {
 
     /// Pattern of the grain the whole scene lost.
     fn scene_pattern(&self) -> Option<Bands> {
-        const MOST: usize = 8_000;
+        const MOST: usize = 3_000;
         let all = || {
             self.frames.iter().zip(&self.weights).flat_map(|(f, w)| {
                 f.windows
@@ -693,30 +726,26 @@ impl<'a> Fitter<'a> {
         Some(pattern)
     }
 
-    /// One step from an aim to the grain a decoder makes of it.
     fn draw(
         &self,
-        aim: &Bands,
-        share: f32,
-        luma: Option<&Drawn>,
+        filter: &Filter,
+        luma: Option<&[Template]>,
+        draws: usize,
         scratch: &mut Scratch,
-    ) -> (Filter, Look) {
-        // All planes of a frame share one shift.
-        let shift = luma.map(|l| l.shift).or((self.plane > 0).then_some(7));
-        let filter = Filter {
-            scale: self.scale,
-            ..filter_for(&self.spectrum, aim, share, shift)
-        };
-        let below = luma.map(|l| l.templates.as_slice());
-        let look = look(
+    ) -> Look {
+        look(
             &self.spectrum,
-            &filter,
+            filter,
             self.plane,
-            below,
+            luma,
             self.depth,
+            draws,
             scratch,
-        );
-        (filter, look)
+        )
+    }
+
+    fn work_out(&self, filter: &Filter, below: Option<&[f32]>) -> Option<Look> {
+        self.outlook.look(&self.spectrum, filter, below, self.plane)
     }
 
     /// Sets the aim off until the drawn grain has the wanted pattern, and keeps what came closest.
@@ -727,15 +756,28 @@ impl<'a> Fitter<'a> {
         mut share: f32,
         rounds: usize,
         luma: Option<&Filter>,
+        reference: Option<&Reference>,
         scratch: &mut Scratch,
     ) -> Settled {
-        let luma = luma.map(|l| Drawn {
-            shift: l.shift,
-            templates: luma_draws(l, self.depth),
-        });
+        let templates = LazyCell::new(|| luma.map(|l| luma_draws(l, self.depth, DRAWS)));
+        let below = luma
+            .filter(|_| reference.is_some())
+            .map(|l| self.outlook.below(l));
+        // All planes of a frame share one shift.
+        let shift = luma.map(|l| l.shift).or((self.plane > 0).then_some(7));
         let mut best: Option<(f32, Settled)> = None;
         for round in 1..=rounds {
-            let (filter, look) = self.draw(&aim, share, luma.as_ref(), scratch);
+            let filter = Filter {
+                scale: self.scale,
+                ..filter_for(&self.spectrum, &aim, share, shift)
+            };
+            let worked_out = reference.and_then(|reference| {
+                let mut look = self.work_out(&filter, below.as_deref())?;
+                reference.correct(&mut look, &self.spectrum);
+                Some(look)
+            });
+            let look = worked_out
+                .unwrap_or_else(|| self.draw(&filter, templates.as_deref(), DRAWS, scratch));
             let drawn = Settled {
                 filter,
                 look,
@@ -886,6 +928,7 @@ impl<'a> Fitter<'a> {
                 0,
                 None,
                 self.depth,
+                DRAWS,
                 &mut Vec::new(),
             )
         });
@@ -900,7 +943,7 @@ impl<'a> Fitter<'a> {
     fn motion(&self, levels: &[f32], fits: &[Fit]) -> Vec<f32> {
         let coarse: Vec<f32> = levels.iter().step_by(5).copied().collect();
         let (mut single, mut moving) = (Costs::new(coarse.len()), Costs::new(coarse.len()));
-        let grain = self.textures(fits[0].look.texture);
+        let grain = self.textures(fits[0].settled.look.texture);
         for (features, weights) in self.frames.iter().zip(&self.weights) {
             let Some(unrepeated) = &features.unrepeated else {
                 continue;
@@ -952,13 +995,26 @@ impl<'a> Fitter<'a> {
 
     fn fit(&self, below: Option<&[Fit]>) -> Option<Vec<Fit>> {
         let pattern = self.pattern?;
-        let luma_filter = |frame: usize| below.map(|b| &b[frame].filter);
+        let luma_filter = |frame: usize| below.map(|b| &b[frame].settled.filter);
         // Unshaped luma grain has a deviation of about an eighth of the value range.
         let share = below.map_or(0.0, |b| {
             let plain = (1u32 << (self.depth - 3)) as f32 / f32::from(1u16 << self.scale);
-            (self.follows_luma * plain / b[0].look.deviation).clamp(-0.9, 0.9)
+            (self.follows_luma * plain / b[0].settled.look.deviation).clamp(-0.9, 0.9)
         });
-        let start = self.settle(&pattern, pattern, share, 5, luma_filter(0), &mut Vec::new());
+        let luma = luma_filter(0);
+        let mut start = self.settle(&pattern, pattern, share, 5, luma, None, &mut Vec::new());
+        let below = luma.map(|l| self.outlook.below(l));
+        let reference = self
+            .work_out(&start.filter, below.as_deref())
+            .map(|worked_out| {
+                let templates = luma.map(|l| luma_draws(l, self.depth, MANY_DRAWS));
+                let scratch = &mut Vec::new();
+                let drawn = self.draw(&start.filter, templates.as_deref(), MANY_DRAWS, scratch);
+                Reference { drawn, worked_out }
+            });
+        if let Some(reference) = &reference {
+            start.look = reference.drawn.clone();
+        }
 
         let bright: Vec<f32> = self
             .frames
@@ -979,8 +1035,9 @@ impl<'a> Fitter<'a> {
             fit.costs = self.strength_costs(frame, &levels, &start.look)
         });
         let on_detail = self.on_detail(&levels);
+        let mut wanted = Vec::new();
         for (rounds, most) in [(1, f32::MAX), (2, 3.0)] {
-            let wanted = self.frame_patterns(&fits, &on_detail, &levels, &pattern);
+            wanted = self.frame_patterns(&fits, &on_detail, &levels, &pattern);
             parallel(&mut fits, self.threads, |frame, fit, scratch| {
                 let wanted = &wanted[frame];
                 let mut aim = fit.settled.aim;
@@ -993,6 +1050,7 @@ impl<'a> Fitter<'a> {
                     fit.settled.share,
                     rounds,
                     luma_filter(frame),
+                    reference.as_ref(),
                     scratch,
                 );
                 fit.costs = self.strength_costs(frame, &levels, &fit.settled.look);
@@ -1006,11 +1064,11 @@ impl<'a> Fitter<'a> {
                 if self.plane == 0 { 14 } else { 10 } - if self.black.is_some() { 2 } else { 0 };
             let (luma, strength) =
                 thin_out(&levels, &costs.cheapest(), &costs, &self.rounding, most);
-            let Settled { filter, look, .. } = fits[frame].settled.clone();
-            let black = self.black.map(|lost| (lost / look.texture).sqrt());
+            let settled = fits[frame].settled.clone();
+            let black = self.black.map(|lost| (lost / settled.look.texture).sqrt());
             *out = Some(Fit {
-                filter,
-                look,
+                settled,
+                wanted: wanted[frame],
                 luma,
                 strength,
                 black,
@@ -1152,7 +1210,14 @@ pub fn fit(
     parallel(&mut out, threads, |frame, out, scratch| {
         let fits: [Option<&Fit>; 3] =
             std::array::from_fn(|p| planes[p].as_ref().map(|fits| &fits[frame]));
-        *out = pack(fits, depth, first_frame + frame as u64, &spectrum, scratch);
+        *out = pack(
+            fits,
+            depth,
+            first_frame + frame as u64,
+            &spectrum,
+            &fitters[0].rounding,
+            scratch,
+        );
     });
     for frame in (1..frames.len()).filter(|&frame| frames[frame][0].shown_again) {
         out[frame] = out[frame - 1].clone();
@@ -1176,75 +1241,164 @@ fn lost_in_black(frames: &[&Features]) -> Option<f32> {
     (2 * barred > frames.len()).then_some(0.0)
 }
 
-/// The seeds to choose from for a frame. None comes back within ten thousand frames, or the grain would stand still.
-pub fn seeds(frame: u64) -> impl Iterator<Item = u16> {
-    (0..SEEDS)
-        .map(move |i| (frame * SEEDS + i) as u16)
-        .filter(|&i| i != 0)
-        .map(|i| {
-            let x = i.wrapping_mul(0x9e37);
-            let x = (x ^ (x >> 8)).wrapping_mul(0x6255);
-            x ^ (x >> 7)
-        })
+/// None comes back within 65,535 frames, or the grain would stand still.
+pub fn seed(frame: u64) -> u16 {
+    // Seed 0 draws no noise, and only 0 is mixed to 0.
+    let x = (frame % 65_535 + 1) as u16;
+    let x = x.wrapping_mul(0x9e37);
+    let x = (x ^ (x >> 8)).wrapping_mul(0x6255);
+    x ^ (x >> 7)
 }
 
-/// Picks the seed whose grain comes closest to the fit and evens out what is left in the strength.
+struct Draw {
+    seed: u16,
+    /// Halvings on top of those of the scene.
+    finer: u8,
+    depth: u8,
+}
+
+struct Drawn {
+    filter: Filter,
+    template: Template,
+    texture: f32,
+    off: f32,
+}
+
+/// Draws a plane, sets its filter off for what the seed makes of it and keeps what comes closest to the wanted pattern.
+fn refine(
+    fit: &Fit,
+    draw: &Draw,
+    plane: usize,
+    luma: Option<&Template>,
+    spectrum: &Spectrum,
+    scratch: &mut Scratch,
+) -> Drawn {
+    let Settled {
+        mut filter,
+        mut aim,
+        share,
+        ..
+    } = fit.settled;
+    filter.scale += draw.finer;
+    let mut best: Option<Drawn> = None;
+    for round in 0..=REFINE {
+        let template = template(&filter, draw.seed, plane, luma, draw.depth);
+        let (mut pattern, texture) = sample(spectrum, &template, scratch);
+        spectrum.normalize(&mut pattern);
+        let off = misses(&pattern, &fit.wanted, &spectrum.weights);
+        if best.as_ref().is_none_or(|b| off < b.off) {
+            best = Some(Drawn {
+                filter,
+                template,
+                texture,
+                off,
+            });
+        }
+        if round < REFINE {
+            for ((a, w), p) in aim.iter_mut().zip(&fit.wanted).zip(&pattern) {
+                *a *= (w / p.max(1e-6)).sqrt();
+            }
+            filter = Filter {
+                scale: filter.scale,
+                ..filter_for(spectrum, &aim, share, Some(filter.shift))
+            };
+        }
+    }
+    best.expect("at least one round")
+}
+
+/// What a strength is multiplied with so that the drawn grain has the texture the fit counts on.
+fn drawn_gain(fit: &Fit, drawn: &Drawn, finer: u8) -> f32 {
+    let look = &fit.settled.look;
+    let deviation = look.deviation / f32::from(1u8 << finer);
+    let wanted = look.texture * deviation * deviation;
+    (wanted / drawn.texture.max(1e-6)).sqrt().clamp(0.4, 2.5) / deviation
+}
+
+/// What a decoder has to multiply the drawn template with for every strength of the fit. Most of weak grain rounds to nothing.
+fn factors(fit: &Fit, drawn: &Drawn, gain: f32, rounding: &Rounding) -> Vec<f32> {
+    const WEAK: f32 = 1.0;
+    let is_weak = |s: f32| s > 0.0 && s < WEAK;
+    let rounded = fit
+        .strength
+        .iter()
+        .any(|&s| is_weak(s))
+        .then(|| Rounded::new(&drawn.template));
+    let texture =
+        |s: f32| rounding.drawn(s) * fit.settled.look.texture + rounding.white(s) * WHITE_TEXTURE;
+    fit.strength
+        .iter()
+        .map(|&s| {
+            let rounded = rounded.as_ref().filter(|_| is_weak(s));
+            rounded
+                .and_then(|r| r.factor(texture(s)))
+                .unwrap_or(s * gain)
+        })
+        .collect()
+}
+
+/// More halvings of the noise, as far as the strengths leave room for them. Weak ones are small whole numbers otherwise.
+fn halvings(fits: [Option<&Fit>; 3], depth: u8) -> u8 {
+    // Of the 12 bits the noise has in AV1.
+    const MOST_CUT: u8 = 5;
+    const ROOM: f32 = 230.0;
+    let mut most = MOST_CUT;
+    let mut largest = 0f32;
+    for fit in fits.into_iter().flatten() {
+        most = most.min(MOST_CUT.saturating_sub(12 - depth + fit.settled.filter.scale));
+        for s in &fit.strength {
+            largest = largest.max(s / fit.settled.look.deviation);
+        }
+    }
+    (0..=most)
+        .rev()
+        .find(|&by| largest * f32::from(1u16 << (FINEST_SHIFT + by)) <= ROOM)
+        .unwrap_or(0)
+}
+
+/// Sets the filters off for what the frame's seed draws and evens out what is left in the strength.
 fn pack(
     fits: [Option<&Fit>; 3],
     depth: u8,
     frame: u64,
     spectrum: &Spectrum,
+    rounding: &Rounding,
     scratch: &mut Scratch,
 ) -> FrameGrain {
-    let mut best: Option<(f32, u16, [f32; 3])> = None;
-    for seed in seeds(frame) {
-        let mut luma: Option<Template> = None;
-        let mut error = 0.0;
-        let mut gains = [1f32; 3];
-        for (plane, fit) in fits.iter().enumerate() {
-            let Some(fit) = fit else { continue };
-            let drawn = template(&fit.filter, seed, plane, luma.as_ref(), depth);
-            let (mut pattern, texture) = sample(spectrum, &drawn, seed, scratch);
-            spectrum.normalize(&mut pattern);
-            let off: f32 = (0..BANDS)
-                .map(|b| ln(pattern[b] / fit.look.pattern[b]).abs() * spectrum.weights[b])
-                .sum();
-            let wanted = fit.look.texture * fit.look.deviation * fit.look.deviation;
-            gains[plane] = (wanted / texture.max(1e-6)).sqrt().clamp(0.7, 1.4);
-            error += off * if plane == 0 { 1.0 } else { 0.3 };
-            if plane == 0 {
-                luma = Some(drawn);
-            }
-        }
-        if best.is_none_or(|b| error < b.0) {
-            best = Some((error, seed, gains));
-        }
-    }
-    let Some((_, seed, gains)) = best else {
-        return FrameGrain::default();
+    let draw = Draw {
+        seed: seed(frame),
+        finer: halvings(fits, depth),
+        depth,
     };
+    let mut planes: [Option<Drawn>; 3] = [None, None, None];
+    for (plane, fit) in fits.iter().enumerate() {
+        let Some(fit) = fit else { continue };
+        let luma = planes[0].as_ref().map(|l| &l.template);
+        planes[plane] = Some(refine(fit, &draw, plane, luma, spectrum, scratch));
+    }
+    let gains: [f32; 3] = std::array::from_fn(|plane| {
+        let both = fits[plane].zip(planes[plane].as_ref());
+        both.map_or(1.0, |(fit, drawn)| drawn_gain(fit, drawn, draw.finer))
+    });
 
     let scaled: [Vec<(u8, f32)>; 3] = std::array::from_fn(|plane| {
-        let Some(fit) = fits[plane] else {
+        let Some((fit, drawn)) = fits[plane].zip(planes[plane].as_ref()) else {
             return Vec::new();
         };
-        let to_eight = |l: f32| (l / 4.0).round().clamp(0.0, 255.0) as u8;
-        let gain = gains[plane] / fit.look.deviation;
-        fit.luma
-            .iter()
-            .zip(&fit.strength)
-            .map(|(&l, s)| (to_eight(l), s * gain))
-            .collect()
+        let to_eight = |l: &f32| (l / 4.0).round().clamp(0.0, 255.0) as u8;
+        let factors = factors(fit, drawn, gains[plane], rounding);
+        fit.luma.iter().map(to_eight).zip(factors).collect()
     });
     let largest = scaled.iter().flatten().fold(0f32, |m, p| m.max(p.1));
-    let scaling_shift = (8..=11u8)
+    let scaling_shift = (8..=FINEST_SHIFT)
         .rev()
         .find(|&s| largest * f32::from(1u16 << s) <= 255.0)
         .unwrap_or(8);
     let planes = std::array::from_fn(|plane| {
-        let Some(fit) = fits[plane] else {
+        let (Some(fit), Some(drawn)) = (fits[plane], &planes[plane]) else {
             return PlaneGrain::default();
         };
+        let filter = drawn.filter;
         let mut points: Vec<[u8; 2]> = scaled[plane]
             .iter()
             .map(|&(l, s)| {
@@ -1257,10 +1411,7 @@ fn pack(
         points.dedup_by_key(|p| p[0]);
         if points.iter().all(|p| p[1] == 0) {
             points.clear();
-            return PlaneGrain {
-                filter: fit.filter,
-                points,
-            };
+            return PlaneGrain { filter, points };
         }
         if let Some(black) = fit.black {
             let lowest = points
@@ -1268,8 +1419,7 @@ fn pack(
                 .rev()
                 .find(|p| p[0] <= BESIDE_BLACK)
                 .unwrap_or(&points[0])[1];
-            let black =
-                black * gains[plane] / fit.look.deviation * f32::from(1u16 << scaling_shift);
+            let black = black * gains[plane] * f32::from(1u16 << scaling_shift);
             points.retain(|p| p[0] > BESIDE_BLACK);
             points.splice(
                 ..0,
@@ -1279,13 +1429,10 @@ fn pack(
                 ],
             );
         }
-        PlaneGrain {
-            filter: fit.filter,
-            points,
-        }
+        PlaneGrain { filter, points }
     });
     FrameGrain {
-        seed,
+        seed: draw.seed,
         scaling_shift,
         planes,
     }

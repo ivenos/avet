@@ -62,22 +62,22 @@ pub fn misses(pattern: &[f32; BANDS], wanted: &[f32; BANDS], weights: &[f32; BAN
 
 simd! {
 /// Two blocks as real and imaginary part, without their means and faded out to the edges.
-fn gather(values: &mut [Complex<f32>], blocks: [&[f32]; 2], width: usize, window: &[f32]) {
+fn gather(values: &mut [Complex<f32>], blocks: [&[i16]; 2], width: usize, window: &[f32]) {
     let [a, b] = blocks;
     let lines = || a.chunks(width).zip(b.chunks(width)).take(BLOCK).map(|(a, b)| (&a.as_chunks::<8>().0[..BLOCK / 8], &b.as_chunks::<8>().0[..BLOCK / 8]));
-    let mut sums = [[0f32; 8]; 2];
+    let mut sums = [[0i32; 8]; 2];
     for (a, b) in lines() {
         for (a, b) in a.iter().zip(b) {
             for i in 0..8 {
-                sums[0][i] += a[i];
-                sums[1][i] += b[i];
+                sums[0][i] += i32::from(a[i]);
+                sums[1][i] += i32::from(b[i]);
             }
         }
     }
-    let mean = sums.map(|s| s.iter().sum::<f32>() / (BLOCK * BLOCK) as f32);
+    let mean = sums.map(|s| s.iter().sum::<i32>() as f32 / (BLOCK * BLOCK) as f32);
     for (((a, b), values), window) in lines().zip(values.chunks_exact_mut(BLOCK)).zip(window.chunks_exact(BLOCK)) {
         for (((v, a), b), w) in values.iter_mut().zip(a.as_flattened()).zip(b.as_flattened()).zip(window) {
-            *v = Complex::new((a - mean[0]) * w, (b - mean[1]) * w);
+            *v = Complex::new((f32::from(*a) - mean[0]) * w, (f32::from(*b) - mean[1]) * w);
         }
     }
 }
@@ -161,7 +161,7 @@ impl Spectrum {
     /// Band energies of two blocks at once; white noise of variance v gives v in every band.
     pub fn pair(
         &self,
-        blocks: [&[f32]; 2],
+        blocks: [&[i16]; 2],
         width: usize,
         scratch: &mut Vec<Complex<f32>>,
     ) -> [[f32; BANDS]; 2] {
@@ -181,6 +181,46 @@ impl Spectrum {
             let (p, q) = (turned[at], turned[mirror].conj());
             out[0][band] += (p + q).norm_sqr() * share;
             out[1][band] += (p - q).norm_sqr() * share;
+        }
+        out
+    }
+
+    /// How much every frequency of a grid with this many steps, half of them, adds to each band once a block is faded out.
+    pub fn leakage(&self, side: usize) -> Vec<Vec<f32>> {
+        let half = side / 2 + 1;
+        let fade: Vec<f64> = (0..BLOCK)
+            .map(|i| f64::from(self.window[i * (BLOCK + 1)]).sqrt())
+            .collect();
+        let spread: Vec<f64> = (0..side * BLOCK)
+            .map(|apart| {
+                let turn = std::f64::consts::TAU * apart as f64 / (side * BLOCK) as f64;
+                let sum = |wave: fn(f64) -> f64| {
+                    fade.iter()
+                        .enumerate()
+                        .map(|(i, w)| w * wave(turn * i as f64))
+                        .sum::<f64>()
+                };
+                sum(f64::cos).powi(2) + sum(f64::sin).powi(2)
+            })
+            .collect();
+        let apart = |point: usize, bin: usize| {
+            spread[(point * BLOCK + side * BLOCK - bin * side) % (side * BLOCK)]
+        };
+        let near: Vec<f64> = (0..side * BLOCK)
+            .map(|i| apart(i / BLOCK, i % BLOCK))
+            .collect();
+        let mut out = vec![vec![0f32; side * half]; BANDS];
+        for &(at, _, band, share) in &self.bins {
+            let (column, row) = (at / BLOCK, at % BLOCK);
+            for (i, sum) in out[band].iter_mut().enumerate() {
+                let (y, x) = (i / half, i % half);
+                let mut both = near[y * BLOCK + row] * near[x * BLOCK + column];
+                if x != 0 && x != side / 2 {
+                    both +=
+                        near[(side - y) % side * BLOCK + row] * near[(side - x) * BLOCK + column];
+                }
+                *sum += share * both as f32;
+            }
         }
         out
     }

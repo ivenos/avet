@@ -1,6 +1,7 @@
 mod fit;
 mod gaussian;
 mod measure;
+mod outlook;
 mod picture;
 mod simd;
 mod spectrum;
@@ -102,10 +103,12 @@ fn measure(
 
 #[cfg(test)]
 mod tests {
-    use super::fit::{FrameGrain, fit, seeds};
+    use super::fit::{FrameGrain, PlaneGrain, filter_for, fit, seed};
     use super::measure::{Picture, Size, measure_pictures};
+    use super::outlook::Outlook;
+    use super::spectrum::{Spectrum, misses};
     use super::stream::{Layout, write};
-    use super::synth::{Filter, lay_out, template};
+    use super::synth::{Filter, MANY_DRAWS, lay_out, look, luma_draws, template};
     use rabbit_av1::ivf::IvfReader;
     use rabbit_av1::{CodedGrain, ObuKind, StreamParser};
 
@@ -237,6 +240,41 @@ mod tests {
                 assert!(
                     (4.3..5.7).contains(&is),
                     "chroma grain {is} in plane {plane}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn weak_grain_keeps_its_strength_when_a_decoder_rounds_it() {
+        for deviation in [0.35, 0.4] {
+            let mut random = Random(9);
+            let sources: Vec<Picture> = (0..8)
+                .map(|_| picture(&mut random, [deviation, 0.0], 2))
+                .collect();
+            let clean = clean();
+            let [source, plain] = [&sources[0], &clean].map(|p| p.0.as_chunks::<2>().0);
+            let lost = source[..WIDTH * HEIGHT]
+                .iter()
+                .zip(plain)
+                .map(|(a, b)| {
+                    let [a, b] = [a, b].map(|v| f64::from(u16::from_le_bytes(*v)));
+                    (a - b).powi(2)
+                })
+                .sum::<f64>()
+                / (WIDTH * (HEIGHT - 64)) as f64;
+            for grain in fitted(sources, &clean) {
+                let PlaneGrain { filter, points } = &grain.planes[0];
+                let drawn = template(filter, grain.seed, 0, None, 10).grain;
+                let value = points.get(points.len() / 2).map_or(0, |p| i32::from(p[1]));
+                let half = 1 << (grain.scaling_shift - 1);
+                let rounded = drawn
+                    .iter()
+                    .map(|g| f64::from((g * value + half) >> grain.scaling_shift).powi(2));
+                let is = rounded.sum::<f64>() / drawn.len() as f64;
+                assert!(
+                    (0.75..1.25).contains(&(is / lost)),
+                    "variance {is} instead of {lost}"
                 );
             }
         }
@@ -398,10 +436,10 @@ mod tests {
     #[test]
     fn the_grain_moves_from_frame_to_frame() {
         let mut seen = std::collections::HashSet::new();
-        for frame in 0..10_000 {
-            for seed in seeds(frame).take(6) {
-                assert!(seen.insert(seed), "seed {seed} comes back in frame {frame}");
-            }
+        for frame in 0..65_535 {
+            let seed = seed(frame);
+            assert_ne!(seed, 0, "no noise in frame {frame}");
+            assert!(seen.insert(seed), "seed {seed} comes back in frame {frame}");
         }
     }
 
@@ -499,17 +537,97 @@ mod tests {
         ] {
             let size = 2 * tile;
             let laid = lay_out(drawn, size, &mut || (0, 0));
+            let laid = |x: usize, y: usize| f32::from(laid[y * size + x]) / 16.0;
             let at =
                 |x: usize, y: usize| drawn.grain[(margin + y) * drawn.width + margin + x] as f32;
             for (i, (old, new)) in blend.iter().enumerate() {
                 for along in blend.len()..tile {
                     let across = (old * at(tile + i, along) + new * at(i, along)) / 32.0;
-                    assert!((laid[along * size + tile + i] - across).abs() < 0.01);
+                    assert!((laid(tile + i, along) - across).abs() < 0.04);
                     let down = (old * at(along, tile + i) + new * at(along, i)) / 32.0;
-                    assert!((laid[(tile + i) * size + along] - down).abs() < 0.01);
+                    assert!((laid(along, tile + i) - down).abs() < 0.04);
                 }
             }
         }
+    }
+
+    #[test]
+    fn grain_worked_out_from_a_filter_looks_like_the_drawn_one() {
+        let spectrum = Spectrum::new();
+        let outlook = Outlook::new(&spectrum);
+        let mut coarse = Filter {
+            shift: 7,
+            ..Filter::default()
+        };
+        (coarse.taps[17], coarse.taps[23]) = (40, 45);
+        let chroma = Filter { luma: 60, ..coarse };
+        let templates = luma_draws(&coarse, 10, MANY_DRAWS);
+        let below = outlook.below(&coarse);
+        let plain = outlook.look(&spectrum, &Filter::default(), None, 0);
+        let noise = look(
+            &spectrum,
+            &Filter::default(),
+            0,
+            None,
+            10,
+            MANY_DRAWS,
+            &mut vec![],
+        );
+        let unit = noise.deviation / plain.unwrap().deviation;
+        for (plane, filter, templates, below) in [
+            (0, coarse, None, None),
+            (1, chroma, Some(&templates[..]), Some(&below[..])),
+        ] {
+            let worked_out = outlook.look(&spectrum, &filter, below, plane).unwrap();
+            let drawn = look(
+                &spectrum,
+                &filter,
+                plane,
+                templates,
+                10,
+                MANY_DRAWS,
+                &mut vec![],
+            );
+            for (band, (is, drawn)) in worked_out.pattern.iter().zip(drawn.pattern).enumerate() {
+                assert!(
+                    (is / drawn).ln().abs() < 0.25,
+                    "plane {plane} band {band}: {is} {drawn}"
+                );
+            }
+            let pairs = [
+                (worked_out.deviation * unit, drawn.deviation),
+                (worked_out.texture, drawn.texture),
+                (
+                    1.0 + worked_out.luma_correlation,
+                    1.0 + drawn.luma_correlation,
+                ),
+            ];
+            for (is, drawn) in pairs {
+                assert!(
+                    (is / drawn - 1.0).abs() < 0.05,
+                    "plane {plane}: {is} {drawn}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coarse_color_grain_keeps_its_pattern_within_the_limits_of_the_filter() {
+        let spectrum = Spectrum::new();
+        let drawn =
+            |filter: Filter| look(&spectrum, &filter, 1, None, 10, MANY_DRAWS, &mut vec![]).pattern;
+        let mut coarse = Filter {
+            shift: 6,
+            ..Filter::default()
+        };
+        coarse.taps[8..11].copy_from_slice(&[-16, 45, -32]);
+        coarse.taps[15..18].copy_from_slice(&[45, -125, 90]);
+        coarse.taps[22..24].copy_from_slice(&[-32, 90]);
+        let mut wanted = drawn(coarse).map(|p| p.powi(2));
+        spectrum.normalize(&mut wanted);
+        let is = drawn(filter_for(&spectrum, &wanted, 0.0, Some(7)));
+        let off = misses(&is, &wanted, &spectrum.weights);
+        assert!(off < 2.0, "{off}");
     }
 
     #[test]

@@ -38,17 +38,22 @@ pub struct Template {
 }
 
 impl Template {
-    /// Mean square of the part a decoder takes its blocks from.
-    fn power(&self) -> f32 {
+    /// The part a decoder takes its blocks from.
+    fn taken(&self) -> impl Iterator<Item = &[i32]> {
         let margin = if self.chroma { 6 } else { 9 };
-        let height = self.grain.len() / self.width;
-        let mut sum = 0f32;
-        for y in margin..height {
-            for &g in &self.grain[y * self.width + margin..(y + 1) * self.width - margin] {
-                sum += (g * g) as f32;
-            }
+        self.grain
+            .chunks_exact(self.width)
+            .skip(margin)
+            .map(move |line| &line[margin..self.width - margin])
+    }
+
+    fn power(&self) -> f32 {
+        let (mut sum, mut count) = (0f32, 0);
+        for line in self.taken() {
+            sum += line.iter().map(|&g| (g * g) as f32).sum::<f32>();
+            count += line.len();
         }
-        sum / ((height - margin) * (self.width - 2 * margin)) as f32
+        sum / count as f32
     }
 }
 
@@ -118,12 +123,24 @@ fn shape(filter: &Filter, noise: &[i32], plane: usize, luma: Option<&Template>, 
 }
 }
 
+/// Bits below the whole value in a piece of picture. Grain has less range than samples.
+const FRACTION: u32 = 4;
+
+simd! {
+fn round(to: &mut [i16], from: &[f32]) {
+    for (to, from) in to.iter_mut().zip(from) {
+        // SAFETY: a decoder keeps grain within 2048, so the product fits.
+        *to = unsafe { (from * (1u32 << FRACTION) as f32).round_ties_even().to_int_unchecked::<i32>() } as i16;
+    }
+}
+}
+
 /// A piece of picture laid out of the template the way a decoder does it, overlap included.
 pub fn lay_out(
     template: &Template,
     size: usize,
     offsets: &mut impl FnMut() -> (usize, usize),
-) -> Vec<f32> {
+) -> Vec<i16> {
     let (tile, margin, step) = if template.chroma {
         (16, 6, 1)
     } else {
@@ -167,7 +184,11 @@ pub fn lay_out(
         }
     }
     let lines = out.chunks_exact(full).take(size);
-    lines.flat_map(|line| &line[..size]).copied().collect()
+    let mut whole = vec![0i16; size * size];
+    for (to, from) in whole.chunks_exact_mut(size).zip(lines) {
+        round(to, &from[..size]);
+    }
+    whole
 }
 
 fn tile_offsets(seed: u16) -> impl FnMut() -> (usize, usize) {
@@ -178,15 +199,25 @@ fn tile_offsets(seed: u16) -> impl FnMut() -> (usize, usize) {
     }
 }
 
+fn even_offsets() -> impl FnMut() -> (usize, usize) {
+    const EACH_WAY: usize = 5;
+    let mut tile = 0;
+    move || {
+        let (row, column) = (tile / EACH_WAY % EACH_WAY, tile % EACH_WAY);
+        tile += 1;
+        let far = |i: usize| (2 * i) % EACH_WAY * 15 / (EACH_WAY - 1);
+        (far(row + column), far(column + 2 * row))
+    }
+}
+
 /// Band energies and texture variance of one template laid out over a picture.
 pub fn sample(
     spectrum: &Spectrum,
     template: &Template,
-    seed: u16,
     scratch: &mut Vec<Complex<f32>>,
 ) -> ([f32; BANDS], f32) {
     const SIZE: usize = 160;
-    let picture = lay_out(template, SIZE, &mut tile_offsets(seed.rotate_left(5)));
+    let picture = lay_out(template, SIZE, &mut even_offsets());
     let mut pattern = [0f32; BANDS];
     let starts: Vec<usize> = (0..24)
         .map(|i| i / 5 * BLOCK * SIZE + i % 5 * BLOCK)
@@ -202,9 +233,48 @@ pub fn sample(
     (pattern, mean_texture(&picture, SIZE))
 }
 
-fn mean_texture(picture: &[f32], size: usize) -> f32 {
-    let blocks = texture_variance(&fine(picture, size, size), size, size);
-    blocks.values.iter().sum::<f32>() / blocks.values.len() as f32
+/// Texture variance that a template leaves in a picture of whole numbers, by what it is multiplied with.
+pub struct Rounded {
+    by: Vec<f32>,
+    texture: Vec<f32>,
+}
+
+impl Rounded {
+    pub fn new(template: &Template) -> Self {
+        const SIZE: usize = 160;
+        let picture = lay_out(template, SIZE, &mut even_offsets());
+        let deviation = template.power().sqrt().max(1.0);
+        let by: Vec<f32> = (0..14).map(|i| 0.1 * 1.27f32.powi(i) / deviation).collect();
+        let mut rounded = vec![0; picture.len()];
+        let texture = by
+            .iter()
+            .map(|&by| {
+                round_scaled(&mut rounded, &picture, by / f32::from(1i16 << FRACTION));
+                mean_texture(&rounded, SIZE)
+            })
+            .collect();
+        Rounded { by, texture }
+    }
+
+    pub fn factor(&self, texture: f32) -> Option<f32> {
+        let i = self.texture.iter().position(|&t| t >= texture)?;
+        let before = i.checked_sub(1)?;
+        let share = (texture - self.texture[before]) / (self.texture[i] - self.texture[before]);
+        Some(self.by[before] + share * (self.by[i] - self.by[before]))
+    }
+}
+
+simd! {
+fn round_scaled(out: &mut [i16], values: &[i16], by: f32) {
+    for (out, &v) in out.iter_mut().zip(values) {
+        *out = ((f32::from(v) * by).round_ties_even() as i16) << FRACTION;
+    }
+}
+}
+
+fn mean_texture(picture: &[i16], size: usize) -> f32 {
+    let blocks = texture_variance(&fine(picture, size, size), size);
+    blocks.values.iter().sum::<f32>() / (blocks.values.len() << (2 * FRACTION)) as f32
 }
 
 /// What a filter's grain looks like on average.
@@ -220,15 +290,17 @@ pub struct Look {
     pub luma_correlation: f32,
 }
 
+/// Draws a look is measured on, and one that others are worked out from.
 pub const DRAWS: usize = 8;
+pub const MANY_DRAWS: usize = 64;
 
 /// Noise of the draws every look is measured on.
-static NOISE: LazyLock<[[Vec<i32>; DRAWS]; 3]> = LazyLock::new(|| {
+static NOISE: LazyLock<[[Vec<i32>; MANY_DRAWS]; 3]> = LazyLock::new(|| {
     std::array::from_fn(|plane| std::array::from_fn(|draw| noise(draw_seed(draw), plane)))
 });
 
 fn draw_seed(draw: usize) -> u16 {
-    7391 + 8111 * draw as u16
+    7391u16.wrapping_add(8111u16.wrapping_mul(draw as u16))
 }
 
 pub fn look(
@@ -237,6 +309,7 @@ pub fn look(
     plane: usize,
     luma: Option<&[Template]>,
     depth: u8,
+    draws: usize,
     scratch: &mut Vec<Complex<f32>>,
 ) -> Look {
     const SIZE: usize = 96;
@@ -245,7 +318,7 @@ pub fn look(
     let mut power = 0.0;
     let mut correlation = [0f32; 3];
     let starts: Vec<usize> = (0..25).map(|i| i / 5 * 16 * SIZE + i % 5 * 16).collect();
-    for draw in 0..DRAWS {
+    for draw in 0..draws {
         let below = luma.map(|l| &l[draw]);
         let drawn = shape(filter, &NOISE[plane][draw], plane, below, depth);
         if let Some(below) = below {
@@ -277,15 +350,15 @@ pub fn look(
     spectrum.normalize(&mut pattern);
     Look {
         pattern,
-        deviation: (power / DRAWS as f32).sqrt(),
+        deviation: (power / draws as f32).sqrt(),
         texture: texture / power.max(1e-6),
         luma_correlation: correlation[0] / (correlation[1] * correlation[2]).sqrt().max(1e-20),
     }
 }
 
 /// The templates `look` measures, for the chroma planes above them.
-pub fn luma_draws(filter: &Filter, depth: u8) -> Vec<Template> {
-    let noise = NOISE[0].iter();
+pub fn luma_draws(filter: &Filter, depth: u8, draws: usize) -> Vec<Template> {
+    let noise = NOISE[0][..draws].iter();
     noise
         .map(|noise| shape(filter, noise, 0, None, depth))
         .collect()
