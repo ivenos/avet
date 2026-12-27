@@ -18,7 +18,7 @@
     "dataFileTemplate": "{{{depName}}}\t{{#if (equals updateType 'digest')}}{{{currentDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{currentValue}}}{{else}}{{#if currentVersion}}{{{currentVersion}}}{{else}}{{{currentValue}}}{{/if}}{{/if}}{{/if}}\t{{#if (equals updateType 'digest')}}{{{newDigestShort}}}{{else}}{{#if (equals datasource 'docker')}}{{{newValue}}}{{else}}{{#if newVersion}}{{{newVersion}}}{{else}}{{{newValue}}}{{/if}}{{/if}}{{/if}}\n",
     "fileFilters": ["CHANGELOG.md"]
   },
-  "lockFileMaintenance": { "enabled": true, "commitMessagePrefix": "chore(deps):", "commitMessageAction": "refresh", "commitMessageTopic": "lock files", "schedule": ["* * * * 0,6"], "postUpgradeTasks": { "commands": [] } },
+  "lockFileMaintenance": { "enabled": true, "commitMessagePrefix": "chore(deps):", "commitMessageAction": "refresh", "commitMessageTopic": "lock files", "schedule": ["* 0 * * 0,6"], "postUpgradeTasks": { "commands": [] } },
   "packageRules": [
     {
       "matchUpdateTypes": ["major"],
@@ -37,14 +37,14 @@
       "additionalBranchPrefix": "tests-",
       "commitMessagePrefix": "ci:",
       "automerge": true,
-      "schedule": ["* * * * 0,6"],
+      "schedule": ["* 0 * * 0,6"],
       "postUpgradeTasks": { "commands": [] }
     },
     {
       "matchDepTypes": ["devDependencies", "dependency-groups", "dev-dependencies"],
       "commitMessagePrefix": "ci:",
       "automerge": true,
-      "schedule": ["* * * * 0,6"],
+      "schedule": ["* 0 * * 0,6"],
       "postUpgradeTasks": { "commands": [] }
     },
     {
@@ -115,7 +115,7 @@
       "matchPackageNames": ["cargo-nextest"],
       "groupName": null,
       "commitMessagePrefix": "ci:",
-      "schedule": ["* * * * 0,6"],
+      "schedule": ["* 0 * * 0,6"],
       "automerge": true,
       "postUpgradeTasks": { "commands": [] }
     },
