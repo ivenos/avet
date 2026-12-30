@@ -20,6 +20,8 @@ pub struct Spectrum {
     ring_radius: [f32; RINGS],
     first_band: [usize; RINGS],
     cosine: [f64; BLOCK],
+    /// Place of every frequency's mirror and how fine it is: 1 and 2 are those below the finest, 3.
+    fineness: Vec<(usize, usize)>,
 }
 
 fn directions(ring: usize) -> usize {
@@ -145,7 +147,16 @@ impl Spectrum {
                 weights[first_band[ring] + d] = 1.0 / (RINGS * directions(ring)) as f32;
             }
         }
+        let fineness = (0..BLOCK * BLOCK)
+            .map(|at| {
+                let (row, column) = (at / BLOCK, at % BLOCK);
+                let mirror = (BLOCK - row) % BLOCK * BLOCK + (BLOCK - column) % BLOCK;
+                let waves = row.min(BLOCK - row).max(column.min(BLOCK - column));
+                (mirror, (waves / 3).saturating_sub(1).min(3))
+            })
+            .collect();
         Spectrum {
+            fineness,
             fft: FftPlanner::new().plan_fft_forward(BLOCK),
             window,
             bins,
@@ -156,6 +167,44 @@ impl Spectrum {
                 (std::f64::consts::TAU * i as f64 / BLOCK as f64).cos()
             }),
         }
+    }
+
+    /// Share of the energy of two blocks that isn't detail finer than the pixels, which doesn't move with the picture and shows in the finest frequencies.
+    pub fn without_aliasing(
+        &self,
+        [a, b]: [&[f32]; 2],
+        scratch: &mut Vec<Complex<f32>>,
+    ) -> [f32; 2] {
+        /// How the energy falls off, from the frequencies of 6 to 8 waves a block over 9 to 11 to the rest.
+        const FALL: f32 = 1.5;
+        const N: usize = BLOCK * BLOCK;
+        scratch.resize(
+            2 * N + self.fft.get_inplace_scratch_len(),
+            Complex::default(),
+        );
+        let (values, rest) = scratch.split_at_mut(N);
+        let (turned, work) = rest.split_at_mut(N);
+        for (((v, a), b), w) in values.iter_mut().zip(a).zip(b).zip(&self.window) {
+            *v = Complex::new(a * w, b * w);
+        }
+        self.fft.process_with_scratch(values, work);
+        turn(values, turned);
+        self.fft.process_with_scratch(turned, work);
+        let mut sums = [[0f32; 2]; 4];
+        let mut counts = [0f32; 4];
+        for (p, &(mirror, fineness)) in turned.iter().zip(&self.fineness) {
+            let q = turned[mirror].conj();
+            sums[fineness][0] += (p + q).norm_sqr();
+            sums[fineness][1] += (p - q).norm_sqr();
+            counts[fineness] += 1.0;
+        }
+        [0, 1].map(|i| {
+            let [coarse, lower, next, finest] = sums.map(|s| s[i]);
+            let (lower_each, next_each) = (lower / counts[1], next / counts[2]);
+            let fall = (next_each / lower_each.max(1e-9)).min(1.0).powf(FALL);
+            let below = coarse + lower + next;
+            (below + finest.min(next_each * fall * counts[3])) / (below + finest).max(1e-9)
+        })
     }
 
     /// Band energies of two blocks at once; white noise of variance v gives v in every band.

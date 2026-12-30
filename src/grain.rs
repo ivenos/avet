@@ -3,6 +3,7 @@ mod gaussian;
 mod measure;
 mod outlook;
 mod picture;
+mod shift;
 mod simd;
 mod spectrum;
 mod stream;
@@ -103,7 +104,7 @@ fn measure(
 
 #[cfg(test)]
 mod tests {
-    use super::fit::{FrameGrain, PlaneGrain, filter_for, fit, seed};
+    use super::fit::{FrameGrain, PlaneGrain, filter_for, fit, followed, seed};
     use super::measure::{Picture, Size, measure_pictures};
     use super::outlook::Outlook;
     use super::spectrum::{Spectrum, misses};
@@ -172,6 +173,15 @@ mod tests {
         picture(&mut Random(1), [0.0; 2], 1)
     }
 
+    /// The bars show the rows next to them.
+    fn without_bars(mut one: Picture) -> Picture {
+        const BAR: usize = 2 * WIDTH * 32;
+        one.0.copy_within(BAR..2 * BAR, 0);
+        let end = 2 * WIDTH * HEIGHT;
+        one.0.copy_within(end - 2 * BAR..end - BAR, end - BAR);
+        one
+    }
+
     /// The noise of both pictures in one.
     fn both(a: &Picture, b: &Picture) -> Picture {
         let clean = clean();
@@ -184,12 +194,16 @@ mod tests {
     }
 
     fn fitted(sources: Vec<Picture>, encode: &Picture) -> Vec<FrameGrain> {
+        let encodes = sources.iter().map(|_| Picture(encode.0.clone())).collect();
+        fitted_to(sources, encodes)
+    }
+
+    fn fitted_to(sources: Vec<Picture>, encodes: Vec<Picture>) -> Vec<FrameGrain> {
         let size = Size {
             width: WIDTH,
             height: HEIGHT,
             depth: 10,
         };
-        let encodes = sources.iter().map(|_| Picture(encode.0.clone())).collect();
         fit(&measure_pictures(sources, encodes, size), 10, 2, 0)
     }
 
@@ -287,6 +301,35 @@ mod tests {
         let mut random = Random(9);
         let sources = (0..3).map(|_| both(&still, &picture(&mut random, half, 1)));
         for grain in fitted(sources.collect(), &clean()) {
+            for luma in [90, 120, 140] {
+                let is = added(&grain, 0, luma);
+                assert!((6.9..8.4).contains(&is), "luma grain {is} at {luma}");
+            }
+        }
+    }
+
+    #[test]
+    fn grain_the_source_repeats_comes_back_weaker_when_few_blocks_are_compared() {
+        let half = [9.0 * 0.5f64.sqrt(), 0.0];
+        let still = picture(&mut Random(5), half, 1);
+        let mut random = Random(9);
+        let sources = (0..3).map(|_| both(&still, &picture(&mut random, half, 1)));
+        let encodes = (0..3).map(|_| clean()).collect();
+        let size = Size {
+            width: WIDTH,
+            height: HEIGHT,
+            depth: 10,
+        };
+        let mut measured = measure_pictures(sources.collect(), encodes, size);
+        for compared in measured.iter_mut().filter_map(|f| f[0].unrepeated.as_mut()) {
+            for (i, left) in compared.source.iter_mut().enumerate() {
+                if i % 4 != 0 {
+                    *left = f32::NAN;
+                    compared.encode[i] = f32::NAN;
+                }
+            }
+        }
+        for grain in fit(&measured, 10, 1, 0) {
             for luma in [90, 120, 140] {
                 let is = added(&grain, 0, luma);
                 assert!((6.9..8.4).contains(&is), "luma grain {is} at {luma}");
@@ -422,6 +465,198 @@ mod tests {
                 assert!(is < 1.0, "luma grain {is} at {luma}");
             }
         }
+    }
+
+    /// A picture with detail of this contrast, `moved` pixels further down and right, and luma noise of this deviation.
+    fn detail(random: &mut Random, moved: f64, contrast: f64, noise: f64) -> Picture {
+        let mut waves = Random(7);
+        let waves: Vec<[f64; 4]> = (0..40)
+            .map(|_| [1.0, 1.0, 9.0, 2.0].map(|most| most * waves.normal()))
+            .collect();
+        let mut out = clean();
+        let luma = out.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT].iter_mut();
+        for (i, value) in luma.enumerate() {
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            if (32..HEIGHT - 32).contains(&y) {
+                let (x, y) = (x as f64 - moved, y as f64 - moved);
+                let wave = |[down, right, height, start]: &[f64; 4]| {
+                    height * (y * down.clamp(-1.0, 1.0) + x * right.clamp(-1.0, 1.0) + start).sin()
+                };
+                let bright =
+                    300.0 + (i % WIDTH) as f64 + contrast * waves.iter().map(wave).sum::<f64>();
+                let bright = bright + noise * random.normal();
+                *value = (bright.round().max(0.0) as u16).to_le_bytes();
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn detail_that_moves_by_parts_of_a_pixel_is_not_taken_for_grain() {
+        for speed in [0.0, 0.25, 0.5, 1.5] {
+            let mut random = Random(9);
+            let mut pictures = |contrast, noise| {
+                (0..4)
+                    .map(|i| detail(&mut random, speed * f64::from(i), contrast, noise))
+                    .collect::<Vec<_>>()
+            };
+            for grain in fitted_to(pictures(1.0, 4.0), pictures(0.8, 0.0)) {
+                for luma in [90, 120, 140] {
+                    let is = added(&grain, 0, luma);
+                    assert!(
+                        (3.4..6.5).contains(&is),
+                        "luma grain {is} at {luma}, speed {speed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn motion_that_cannot_be_followed_leaves_the_grain_around_it_as_it_is() {
+        let mut random = Random(9);
+        let changing: Vec<Picture> = (0..4)
+            .map(|seed| {
+                let mut one = picture(&mut Random(20 + seed), [30.0, 0.0], 2);
+                let plain = clean();
+                for (i, value) in one.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT]
+                    .iter_mut()
+                    .enumerate()
+                {
+                    if !(110..210).contains(&(i % WIDTH)) {
+                        *value = plain.0.as_chunks().0[i];
+                    }
+                }
+                one
+            })
+            .collect();
+        let sources = changing
+            .iter()
+            .map(|one| both(one, &picture(&mut random, [4.0, 0.0], 1)))
+            .collect();
+        for grain in fitted_to(sources, changing) {
+            for luma in [85, 115, 145] {
+                let is = added(&grain, 0, luma);
+                assert!((3.2..7.0).contains(&is), "luma grain {is} at {luma}");
+            }
+        }
+    }
+
+    #[test]
+    fn strong_grain_the_encode_keeps_in_part_is_not_taken_for_motion() {
+        let mut random = Random(9);
+        let beside = |inner: Picture, outer: &Picture| {
+            let mut one = inner;
+            for (i, value) in one.0.as_chunks_mut::<2>().0[..WIDTH * HEIGHT]
+                .iter_mut()
+                .enumerate()
+            {
+                if !(64..256).contains(&(i % WIDTH)) {
+                    *value = outer.0.as_chunks().0[i];
+                }
+            }
+            without_bars(one)
+        };
+        let detail = picture(&mut Random(5), [8.0, 0.0], 2);
+        let mut pictures = |noise: [f64; 2]| -> Vec<Picture> {
+            (0..4)
+                .map(|_| {
+                    let [strong, weak] = noise.map(|n| picture(&mut random, [n, 0.0], 1));
+                    beside(strong, &both(&detail, &weak))
+                })
+                .collect()
+        };
+        for grain in fitted_to(pictures([12.0, 2.0]), pictures([6.0, 0.0])) {
+            for luma in [105, 115, 125] {
+                let is = added(&grain, 0, luma);
+                assert!((8.5..13.0).contains(&is), "luma grain {is} at {luma}");
+            }
+        }
+    }
+
+    /// Pictures with grain of these deviations, the first in the upper 80 rows.
+    fn halves([upper, lower]: [f64; 2]) -> Vec<Picture> {
+        const UPPER: usize = 2 * WIDTH * 80;
+        let mut random = Random(9);
+        (0..4)
+            .map(|_| {
+                let [upper, mut one] =
+                    [upper, lower].map(|n| without_bars(picture(&mut random, [n, 0.0], 1)));
+                one.0[..UPPER].copy_from_slice(&upper.0[..UPPER]);
+                one
+            })
+            .collect()
+    }
+
+    #[test]
+    fn weaker_grain_in_the_smaller_half_does_not_set_the_strength() {
+        for grain in fitted(halves([5.5, 10.0]), &without_bars(clean())) {
+            for luma in [95, 115, 135] {
+                let is = added(&grain, 0, luma);
+                assert!((7.5..11.0).contains(&is), "luma grain {is} at {luma}");
+            }
+        }
+    }
+
+    #[test]
+    fn clean_areas_stay_clean_beside_grain_at_the_same_luma() {
+        for grain in fitted(halves([0.0, 10.0]), &without_bars(clean())) {
+            for luma in [95, 115, 135] {
+                let is = added(&grain, 0, luma);
+                assert!(is < 3.0, "luma grain {is} at {luma}");
+            }
+        }
+    }
+
+    #[test]
+    fn color_detail_that_cannot_be_followed_is_not_taken_for_grain() {
+        const DETAILED: usize = 2 * (WIDTH * HEIGHT + WIDTH / 2 * 54);
+        let mut random = Random(9);
+        let mut pictures = |detail: f64, noise: f64| -> Vec<Picture> {
+            (0..4)
+                .map(|seed| {
+                    let mut one = clean();
+                    let detail = picture(&mut Random(20 + seed), [0.0, detail], 1);
+                    one.0[..DETAILED].copy_from_slice(&detail.0[..DETAILED]);
+                    both(&one, &picture(&mut random, [0.0, noise], 1))
+                })
+                .collect()
+        };
+        for grain in fitted_to(pictures(16.0, 4.0), pictures(10.0, 0.0)) {
+            for luma in [90, 115, 140] {
+                let is = added(&grain, 1, luma);
+                assert!((3.0..9.0).contains(&is), "color grain {is} at {luma}");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_too_fast_to_follow_are_left_out_when_others_can_be_followed() {
+        let left_out = |fast: std::ops::Range<u64>| -> Vec<u64> {
+            let mut random = Random(9);
+            let detail = |frame: u64| {
+                let seed = if fast.contains(&frame) { frame } else { 5 };
+                let one = picture(&mut Random(seed), [30.0, 0.0], 1);
+                without_bars(one)
+            };
+            let sources: Vec<_> = (0..20)
+                .map(|frame| both(&detail(frame), &picture(&mut random, [3.0, 0.0], 1)))
+                .collect();
+            let encodes = (0..20).map(detail).collect();
+            let size = Size {
+                width: WIDTH,
+                height: HEIGHT,
+                depth: 10,
+            };
+            let kept = followed(&measure_pictures(sources, encodes, size));
+            (0..20).filter(|&f| !kept.contains(&(f as usize))).collect()
+        };
+        let out = left_out(15..18);
+        assert!(
+            !out.is_empty() && out.iter().all(|f| (15..=18).contains(f)),
+            "{out:?}"
+        );
+        assert!(left_out(0..20).is_empty());
     }
 
     #[test]

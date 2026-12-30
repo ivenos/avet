@@ -1,4 +1,5 @@
 use super::picture::{Blocks, STEP, covariance, fine, fraction, mean, texture_variance};
+use super::shift::{Texture, between_pixels};
 use super::simd::simd;
 use super::spectrum::{BANDS, BLOCK, Spectrum};
 use crate::ext::{drain_text, external_bin, lost_the_input, reap, spawn, tool_error};
@@ -17,6 +18,8 @@ const WINDOWS_PER_SCENE: usize = 240_000;
 const MOST_THREADS: usize = 12;
 /// Frames per scene whose grain is told from detail by the frame before.
 const PAIRS: usize = 14;
+/// Blocks of a plane compared in such a frame. They overlap, so larger pictures leave out up to three of four.
+const COMPARED: usize = 900;
 /// Rows measured together, few enough for the processor's cache.
 const BAND: usize = 128;
 /// Rows around a band where its content may have been in the frame before.
@@ -46,7 +49,7 @@ pub struct Features {
     pub bars: bool,
 }
 
-/// Texture variance the frame before doesn't explain, halved, at the same places of both.
+/// Texture variance the frame before doesn't explain, halved, at the same places of both, or NaN for blocks left out.
 pub struct Unrepeated {
     pub source: Vec<f32>,
     pub encode: Vec<f32>,
@@ -520,9 +523,19 @@ fn frame_features(
     } else {
         bands(size, task.index, ENOUGH[0])
     };
-    let mut bands = bands
-        .iter()
-        .map(|rows| band_features(task, size, rows, most / bands.len(), spectrum, scratch));
+    let pixels = size.width * bands.iter().map(Range::len).sum::<usize>();
+    let every = [1, 4].map(|share| (pixels / share / (STEP * STEP) / COMPARED).clamp(1, 4));
+    let mut bands = bands.iter().map(|rows| {
+        band_features(
+            task,
+            size,
+            rows,
+            most / bands.len(),
+            every,
+            spectrum,
+            scratch,
+        )
+    });
     let mut all = bands.next().expect("at least one band");
     for band in bands {
         for (all, band) in all.iter_mut().zip(band) {
@@ -548,6 +561,7 @@ fn band_features(
     size: &Size,
     rows: &Range<usize>,
     most: usize,
+    every: [usize; 2],
     spectrum: &Spectrum,
     scratch: &mut Vec<Complex<f32>>,
 ) -> FrameFeatures {
@@ -620,6 +634,9 @@ fn band_features(
                     &source_texture,
                     width,
                     p > 0,
+                    every[usize::from(p > 0)],
+                    spectrum,
+                    scratch,
                 );
                 Unrepeated {
                     source: whole(source),
@@ -799,6 +816,9 @@ impl Motion {
         blocks: &Blocks,
         width: usize,
         chroma: bool,
+        every: usize,
+        spectrum: &Spectrum,
+        scratch: &mut Vec<Complex<f32>>,
     ) -> Unrepeated {
         let above = if chroma { self.above / 2 } else { self.above };
         let difference = |block: usize, by: (i32, i32)| {
@@ -808,6 +828,9 @@ impl Motion {
         let (source, encode) = (0..blocks.values.len())
             .map(|block| {
                 let (row, column) = (block / blocks.columns, block % blocks.columns);
+                if !(row + column).is_multiple_of(every) {
+                    return (f32::NAN, f32::NAN);
+                }
                 let (mut at, mut reach) = if chroma {
                     let near = (2 * row + 1).min(self.rows - 1) * self.columns
                         + (2 * column + 1).min(self.columns - 1);
@@ -830,10 +853,24 @@ impl Motion {
                     reach /= 2;
                 }
                 let corner = (row * STEP, column * STEP);
-                (
-                    best,
-                    variance_apart(encode, encode_before, width, above, corner, at) / 2.0,
+                let texture = |values, above| Texture {
+                    values,
+                    width,
+                    above,
+                };
+                between_pixels(
+                    [now, encode].map(|t| texture(t, 0)),
+                    [before, encode_before].map(|t| texture(t, above)),
+                    corner,
+                    at,
+                    spectrum,
+                    scratch,
                 )
+                .filter(|between| between.0 < best)
+                .unwrap_or_else(|| {
+                    let encode = variance_apart(encode, encode_before, width, above, corner, at);
+                    (best, encode / 2.0)
+                })
             })
             .unzip();
         Unrepeated { source, encode }

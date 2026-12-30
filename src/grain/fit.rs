@@ -25,6 +25,22 @@ const CAP: f32 = 2.0;
 const MOTION: [f32; 2] = [0.4, 0.25];
 /// Blocks that settle a strength.
 const ENOUGH: f32 = 15.0;
+/// Share of the texture that is left in the encode where motion couldn't be followed.
+const UNTRACKED: f32 = 0.15;
+/// Same for a whole frame that was too fast to follow.
+const TOO_FAST: f32 = 0.4;
+/// Same where motion was followed well.
+const FOLLOWED: f32 = 0.1;
+/// Share of a block's texture that changes from frame to frame where it's mostly grain.
+const GRAINY: f32 = 0.45;
+/// Most of the chroma texture that changes from frame to frame where motion was followed, unless it's weaker than a step.
+const CHROMA_FOLLOWED: f32 = 0.4;
+/// Most texture of a clean block, as a share of the usual grain at its luma.
+const CLEAN: f32 = 0.2;
+/// Share of what is left in the source that is also left in the encode if it's detail. Of grain, encoders keep less.
+const DETAIL: f32 = 0.6;
+/// Most grain where motion couldn't be followed, as a multiple of the grain at similar luma.
+const NEARBY: f32 = 1.5;
 /// Spread of the source's grain around its lowest fifth.
 const LOWEST_FIFTH: f32 = 1.12;
 /// Most growth of the grain's variance to the next brighter or darker sixteenth of the blocks.
@@ -180,21 +196,77 @@ struct Level {
     plainest: Vec<f32>,
 }
 
+/// Luma where motion couldn't be followed, in groups of equal size.
+struct Untracked {
+    luma: Vec<f32>,
+    is: Vec<bool>,
+}
+
+impl Untracked {
+    /// Expects luma, which moves like chroma and loses less in the encode.
+    fn new(frames: &[&Features]) -> Self {
+        let mut points: Vec<[f32; 4]> = Vec::new();
+        for frame in frames {
+            if let Some(left) = &frame.unrepeated {
+                for (i, &texture) in frame.source.iter().enumerate() {
+                    if left.source[i].is_nan() {
+                        continue;
+                    }
+                    points.push([frame.luma[i], texture, left.source[i], left.encode[i]]);
+                }
+            }
+        }
+        points.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut out = Untracked {
+            luma: Vec::new(),
+            is: Vec::new(),
+        };
+        for group in points.chunks(points.len().div_ceil(16).max(1)) {
+            let mut texture: Vec<f32> = group.iter().map(|p| p[1]).collect();
+            let rich = quantile(&mut texture, 0.9);
+            let rich: Vec<_> = group.iter().filter(|p| p[1] >= rich).collect();
+            let share = |of: usize| {
+                let mut shares: Vec<f32> = rich.iter().map(|p| p[3] / p[of].max(1e-6)).collect();
+                quantile(&mut shares, 0.5)
+            };
+            out.luma.push(group[group.len() / 2][0]);
+            out.is.push(share(1) > UNTRACKED && share(2) > DETAIL);
+        }
+        out
+    }
+
+    fn at(&self, luma: f32) -> bool {
+        let away = |i: usize| (self.luma[i] - luma).abs();
+        let near = (0..self.luma.len()).min_by(|&a, &b| away(a).total_cmp(&away(b)));
+        near.is_some_and(|i| self.is[i])
+    }
+}
+
 impl Level {
-    fn new(frames: &[&Features], chroma: bool) -> Self {
+    fn new(frames: &[&Features], untracked: &Untracked, chroma: bool) -> Self {
         let paired = frames.iter().any(|f| f.unrepeated.is_some());
         let frames: Vec<_> = frames
             .iter()
             .filter(|f| !paired || f.unrepeated.is_some())
             .collect();
-        let mut points: Vec<(f32, f32, usize, f32)> = Vec::new();
+        let mut points: Vec<(f32, f32, usize, f32, bool)> = Vec::new();
         for (index, frame) in frames.iter().enumerate() {
             for (i, &source) in frame.source.iter().enumerate() {
+                if frame
+                    .unrepeated
+                    .as_ref()
+                    .is_some_and(|u| u.source[i].is_nan())
+                {
+                    continue;
+                }
                 let own = frame
                     .unrepeated
                     .as_ref()
                     .map_or(source, |u| u.source[i].min(source));
-                points.push((frame.luma[i], own, index, source));
+                let grainy = frame.unrepeated.as_ref().is_some_and(|u| {
+                    own > GRAINY * source && u.encode[i].min(frame.encode[i]) < DETAIL * own
+                });
+                points.push((frame.luma[i], own, index, source, grainy));
             }
         }
         if points.iter().filter(|p| p.0 > BLACK).count() > 500 {
@@ -210,32 +282,47 @@ impl Level {
             if group.len() <= 30 && points.len() > 480 {
                 continue;
             }
-            let mut own: Vec<f32> = group.iter().map(|p| p.1).collect();
-            let mut lowest = quantile(&mut own, 0.2);
+            let mut texture: Vec<f32> = group.iter().map(|p| p.3).collect();
+            let middle = quantile(&mut texture, 0.5);
+            let mut grain: Vec<f32> = group.iter().filter(|p| p.4).map(|p| p.1).collect();
+            let grain = quantile(&mut grain, 0.5);
+            let clean = group.iter().filter(|p| p.3 < CLEAN * grain).count();
+            let all_grainy = clean < group.len() / 20;
+            let textured = group.iter().filter(|p| p.3 > middle);
+            let mut changes: Vec<f32> = textured.map(|p| p.1 / p.3).collect();
+            let followed = quantile(&mut changes, 0.5) < CHROMA_FOLLOWED;
+            let mut every: Vec<f32> = group.iter().map(|p| p.1).collect();
+            let all_count = chroma && (followed || quantile(&mut every, 0.5) < 1.0);
+            let calm: Vec<_> = group
+                .iter()
+                .filter(|p| all_count || p.3 <= middle || (all_grainy && p.4))
+                .collect();
+            let mut own: Vec<f32> = calm.iter().map(|p| p.1).collect();
+            let mut usual = quantile(&mut own, 0.5);
             if chroma {
                 // Compressed sources repeat most chroma, grain included, until a frame codes it anew.
                 let mut each: Vec<f32> = (0..frames.len())
                     .map(|index| {
-                        group
-                            .iter()
+                        calm.iter()
                             .filter(|p| p.2 == index)
                             .map(|p| p.1)
                             .collect::<Vec<_>>()
                     })
                     .filter(|own| own.len() >= 16)
-                    .map(|mut own| quantile(&mut own, 0.2))
+                    .map(|mut own| quantile(&mut own, 0.5))
                     .collect();
                 if each.len() >= 3 {
-                    lowest = quantile(&mut each, 0.8);
+                    usual = quantile(&mut each, 0.8);
                 }
             }
             level.luma.push(group[group.len() / 2].0);
-            level.variance.push(LOWEST_FIFTH * lowest);
-            let mut texture: Vec<f32> = group.iter().map(|p| p.3).collect();
+            level.variance.push(usual);
             level
                 .plainest
                 .push(LOWEST_FIFTH * quantile(&mut texture, 0.2));
         }
+        let untracked: Vec<bool> = level.luma.iter().map(|&l| untracked.at(l)).collect();
+        level.limit_untracked(&untracked);
         // Grain changes smoothly with luma, so edges next to clean areas aren't grain.
         for i in 1..level.plainest.len() {
             level.plainest[i] = level.plainest[i].min(STEEPEST * (level.plainest[i - 1] + 0.05));
@@ -245,6 +332,60 @@ impl Level {
                 level.plainest[i - 1].min(STEEPEST * (level.plainest[i] + 0.05));
         }
         level
+    }
+
+    /// Limits the grain where motion couldn't be followed, as detail looks like grain there, to what similar luma shows if most of it could be followed.
+    fn limit_untracked(&mut self, untracked: &[bool]) {
+        let count = untracked.len();
+        if untracked.iter().filter(|&&lost| lost).count() > count / 2 {
+            return;
+        }
+        let mut lost = untracked.to_vec();
+        // Some blocks of the groups next to them couldn't be followed either.
+        for i in 1..count.saturating_sub(1) {
+            lost[i] |= untracked[i - 1] && untracked[i + 1];
+        }
+        for i in 1..count {
+            let steep = i + 1 < count
+                && !untracked[i + 1]
+                && self.variance[i] > NEARBY * self.variance[i + 1];
+            lost[i] |= lost[i - 1] && steep;
+        }
+        for i in (0..count.saturating_sub(1)).rev() {
+            let steep =
+                i > 0 && !untracked[i - 1] && self.variance[i] > NEARBY * self.variance[i - 1];
+            lost[i] |= lost[i + 1] && steep;
+        }
+        loop {
+            let good: Vec<usize> = (0..count)
+                .filter(|&i| !lost[i] && self.variance[i] > 0.1)
+                .collect();
+            let (Some(&first), Some(&last)) = (good.first(), good.last()) else {
+                return;
+            };
+            let [luma, variance] = [&self.luma, &self.variance]
+                .map(|v| good.iter().map(|&i| v[i]).collect::<Vec<_>>());
+            let limit = |i: usize| NEARBY * interpolate(self.luma[i], &luma, &variance);
+            // Plain areas show nothing but grain, so all of it is left there too.
+            let plain: Vec<usize> = (0..count)
+                .filter(|&i| lost[i] && self.variance[i] <= limit(i))
+                .collect();
+            if plain.is_empty() {
+                let limits: Vec<f32> = (0..count)
+                    .map(|i| {
+                        let beyond = first.saturating_sub(i).max(i.saturating_sub(last));
+                        limit(i) * NEARBY.powi(beyond as i32)
+                    })
+                    .collect();
+                for i in (0..count).filter(|&i| lost[i]) {
+                    self.variance[i] = self.variance[i].min(limits[i]);
+                }
+                return;
+            }
+            for i in plain {
+                lost[i] = false;
+            }
+        }
     }
 
     fn at(&self, luma: f32) -> f32 {
@@ -579,10 +720,37 @@ fn usable(frame: &Features) -> f32 {
     }
 }
 
+/// Frames to measure the source's grain in, without those too fast to follow if the others were followed well.
+pub fn followed(frames: &[FrameFeatures]) -> Vec<usize> {
+    let left: Vec<Option<f32>> = frames
+        .iter()
+        .map(|[luma, ..]| {
+            let detail = &luma.unrepeated.as_ref()?.encode;
+            let rich = quantile(&mut luma.source.clone(), 0.98);
+            let mut left: Vec<f32> = detail
+                .iter()
+                .zip(&luma.source)
+                .filter(|(detail, texture)| **texture >= rich && !detail.is_nan())
+                .map(|(detail, texture)| detail / texture.max(1e-6))
+                .collect();
+            Some(quantile(&mut left, 0.5))
+        })
+        .collect();
+    let mut paired: Vec<f32> = left.iter().copied().flatten().collect();
+    let others_followed = !paired.is_empty() && quantile(&mut paired, 0.25) < FOLLOWED;
+    (0..frames.len())
+        .filter(|&i| !others_followed || left[i].is_none_or(|l| l < TOO_FAST))
+        .collect()
+}
+
 impl<'a> Fitter<'a> {
     fn new(frames: &'a [FrameFeatures], depth: u8, threads: usize, plane: usize) -> Self {
+        let measured = followed(frames);
+        let of = |plane: usize| -> Vec<&Features> {
+            measured.iter().map(|&i| &frames[i][plane]).collect()
+        };
+        let level = Level::new(&of(plane), &Untracked::new(&of(0)), plane > 0);
         let frames: Vec<&Features> = frames.iter().map(|f| &f[plane]).collect();
-        let level = Level::new(&frames, plane > 0);
         let mut weights: Vec<Weights> = frames
             .iter()
             .map(|_| Weights {
@@ -949,8 +1117,10 @@ impl<'a> Fitter<'a> {
                 continue;
             };
             let black = usable(features);
+            let compared = unrepeated.source.iter().filter(|v| !v.is_nan()).count();
+            let stands_for = unrepeated.source.len() as f32 / compared.max(1) as f32;
             for (i, &luma) in features.luma.iter().enumerate() {
-                if luma <= black || weights.blocks[i] <= 0.3 {
+                if luma <= black || weights.blocks[i] <= 0.3 || unrepeated.source[i].is_nan() {
                     continue;
                 }
                 let one = (&mut single, features.source[i], features.encode[i]);
@@ -966,7 +1136,7 @@ impl<'a> Fitter<'a> {
                         ln(source + 0.05),
                         1.0,
                     );
-                    costs.add(luma, &coarse, weights.blocks[i], &cost);
+                    costs.add(luma, &coarse, weights.blocks[i] * stands_for, &cost);
                 }
             }
         }
