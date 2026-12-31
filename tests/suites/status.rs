@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use avet_tests::{Job, LABEL, T, copy, docker, image, sleep, write};
+use avet_tests::{Job, LABEL, T, chmod, copy, docker, image, sleep, write};
 use rstest::rstest;
 
 use crate::t;
@@ -57,6 +57,73 @@ fn gone_from_queue(t: T) {
     }
     avet.kill();
     t.assert_log_not_contains("[late] starting");
+}
+
+// status lists what waits for the user with its reason, also after a restart, until it is fixed
+#[rstest]
+fn needs_attention(t: T) {
+    let profile = "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n";
+    let job = setup(&t, "attention", profile);
+    copy(
+        &t.fixture("audio_only.mkv"),
+        &job.input.join("p/broken.mkv"),
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/fine.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("bare/a.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("q/b.mkv"));
+    let refused = job.input.join("q/encode.toml");
+    write(&refused, profile.replace("preset", "prest"));
+    let start = || t.avet(&job.input, &job.output).start(2);
+    let expect = |avet: &avet_tests::Daemon, parts: &[&str], absent: &[&str]| {
+        let mut waited = 0;
+        loop {
+            let frame = avet.exec().arg("status").both();
+            let missing: Vec<_> = parts.iter().filter(|p| !frame.contains(**p)).collect();
+            let extra: Vec<_> = absent.iter().filter(|p| frame.contains(**p)).collect();
+            if missing.is_empty() && extra.is_empty() {
+                return;
+            }
+            if waited >= 90 {
+                t.fail(format!(
+                    "attention: missing {missing:?}, unexpected {extra:?} in: {frame}"
+                ));
+                return;
+            }
+            sleep(1.0);
+            waited += 1;
+        }
+    };
+    let all = [
+        "watching /input · 3 need attention",
+        "─ needs attention ─",
+        "│ ✗ q/encode.toml ",
+        "refuses [encoder_params]: Unprocessed tokens: --prest",
+        "│ ✗ p/broken.mkv ",
+        "│ ▲ bare ",
+        "it holds videos but no encode.toml",
+        "delete .avet_<name>/.failed to retry",
+        "waiting for files",
+    ];
+    let avet = start();
+    expect(&avet, &all, &["▲ fine", "✗ fine"]);
+    expect(&avet, &["│ ✓ fine.mkv "], &[]);
+    avet.kill();
+
+    let avet = start();
+    expect(&avet, &all, &["─ done ─"]);
+    write(&refused, profile);
+    write(&job.input.join("bare/encode.toml"), profile);
+    let _ = std::fs::remove_file(job.input.join("p/broken.mkv"));
+    expect(
+        &avet,
+        &["│ ✓ a.mkv ", "│ ✓ b.mkv ", "waiting for files"],
+        &["attention"],
+    );
+    chmod(&job.input, 0o000);
+    expect(&avet, &["│ ▲ /input ", "Permission denied"], &[]);
+    chmod(&job.input, 0o755);
+    expect(&avet, &["waiting for files"], &["attention"]);
+    avet.kill();
 }
 
 // at the default level the log holds what avet found and decided, not its steps and probes

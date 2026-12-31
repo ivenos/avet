@@ -304,38 +304,94 @@ const FLAG_WORDS: &[(&str, &str)] = &[
     ("forced", "Forced"),
     ("sdh", "SDH"),
     ("cc", "SDH"),
-    ("commentary", "Commentary"),
-    ("description", "Audio Description"),
-    ("descriptive", "Audio Description"),
+    ("commentary", COMMENTARY),
+    ("commentaries", COMMENTARY),
+    ("kommentar", COMMENTARY),
+    ("kommentare", COMMENTARY),
+    ("audiokommentar", COMMENTARY),
+    ("audiokommentare", COMMENTARY),
+    ("kommentarspur", COMMENTARY),
+    ("audiokommentarspur", COMMENTARY),
+    ("regiekommentar", COMMENTARY),
+    ("commentaire", COMMENTARY),
+    ("commentaires", COMMENTARY),
+    ("comentario", COMMENTARY),
+    ("comentarios", COMMENTARY),
+    ("commento", COMMENTARY),
+    ("commenti", COMMENTARY),
+    ("description", AUDIO_DESCRIPTION),
+    ("descriptive", AUDIO_DESCRIPTION),
+    ("deskription", AUDIO_DESCRIPTION),
+    ("descripción", AUDIO_DESCRIPTION),
+    ("descripcion", AUDIO_DESCRIPTION),
+    ("descrizione", AUDIO_DESCRIPTION),
+    ("audiodescription", AUDIO_DESCRIPTION),
+    ("audiodeskription", AUDIO_DESCRIPTION),
+    ("audiodescripción", AUDIO_DESCRIPTION),
+    ("audiodescripcion", AUDIO_DESCRIPTION),
+    ("audiodescrizione", AUDIO_DESCRIPTION),
 ];
 
-const NEGATIONS: &[&str] = &["non", "no", "not"];
+pub const COMMENTARY: &str = "Commentary";
+pub const AUDIO_DESCRIPTION: &str = "Audio Description";
+
+/// Each with the number of words it reaches: "no director's commentary", but not "Sin City Commentary".
+const NEGATIONS: &[(&str, usize)] = &[
+    ("non", 1),
+    ("sin", 1),
+    ("no", 3),
+    ("not", 3),
+    ("without", 3),
+    ("ohne", 3),
+    ("kein", 3),
+    ("keine", 3),
+    ("sans", 3),
+    ("senza", 3),
+];
 
 pub fn flags(kind: Kind, disposition: Disposition, title: Option<&str>) -> String {
-    let words: Vec<String> = title
-        .unwrap_or_default()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
+    flag_list(kind, disposition, title).join(", ")
+}
+
+pub fn flag_list(kind: Kind, disposition: Disposition, title: Option<&str>) -> Vec<&'static str> {
+    let title = title.unwrap_or_default().to_lowercase();
+    let parts: Vec<Vec<&str>> = title
+        .split([',', ';', ':', '.', '|', '/', '(', ')', '[', ']', '{', '}'])
+        .flat_map(|part| part.split(" - "))
+        .map(|part| {
+            part.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect()
+        })
         .collect();
+    let flag_of = |w: &str| FLAG_WORDS.iter().find(|(word, _)| *word == w);
+    let negated = |words: &[&str], i: usize| {
+        words.get(i + 1) == Some(&"free")
+            || words[..i]
+                .iter()
+                .rev()
+                .take_while(|w| flag_of(w).is_none())
+                .zip(1..)
+                .any(|(w, away)| NEGATIONS.iter().any(|(n, reach)| n == w && away <= *reach))
+    };
     let named = |flag: &str| {
-        FLAG_WORDS.iter().any(|(word, f)| {
-            *f == flag
-                && words.iter().enumerate().any(|(i, w)| {
-                    w == word && (i == 0 || !NEGATIONS.contains(&words[i - 1].as_str()))
-                })
+        parts.iter().any(|words| {
+            words
+                .iter()
+                .enumerate()
+                .any(|(i, w)| flag_of(w).is_some_and(|(_, f)| *f == flag) && !negated(words, i))
         })
     };
     let audio = [
-        ("Commentary", disposition.comment),
-        ("Audio Description", disposition.visual_impaired),
+        (COMMENTARY, disposition.comment),
+        (AUDIO_DESCRIPTION, disposition.visual_impaired),
     ];
     let subtitles = [
         ("Forced", disposition.forced),
         ("SDH", disposition.hearing_impaired),
-        ("Commentary", disposition.comment),
+        (COMMENTARY, disposition.comment),
     ];
-    let candidates: &[(&str, bool)] = match kind {
+    let candidates: &[(&'static str, bool)] = match kind {
         Kind::Audio => &audio,
         Kind::Subtitles => &subtitles,
     };
@@ -343,8 +399,7 @@ pub fn flags(kind: Kind, disposition: Disposition, title: Option<&str>) -> Strin
         .iter()
         .filter(|(flag, set)| *set || named(flag))
         .map(|(flag, _)| *flag)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect()
 }
 
 pub struct Track<'a> {
@@ -741,6 +796,46 @@ mod tests {
         );
         assert_eq!(flags(Kind::Audio, none, Some("Forced")), "");
         assert_eq!(flags(Kind::Subtitles, none, Some("Unforced")), "");
+        for title in [
+            "Audiokommentar mit dem Regisseur",
+            "Commentaire du réalisateur",
+            "Comentarios del director",
+            "Commento del regista",
+        ] {
+            assert_eq!(flags(Kind::Audio, none, Some(title)), "Commentary");
+        }
+        for title in [
+            "Deutsch (Audiodeskription)",
+            "Audiodescripción",
+            "Audio-Deskription",
+            "Audio descripción",
+            "Audio descrizione",
+        ] {
+            assert_eq!(flags(Kind::Audio, none, Some(title)), "Audio Description");
+        }
+        for title in [
+            "Sin City - Commentary with Robert Rodriguez",
+            "Sin City (Commentary)",
+            "Sin City Commentary",
+            "Track No. 2 - Commentary",
+            "English, no music, commentary",
+            "Non-English Commentary",
+            "Unrated, sin censura, comentarios del director",
+        ] {
+            assert_eq!(flags(Kind::Audio, none, Some(title)), "Commentary");
+        }
+        for title in ["English (non-forced) SDH", "English Non-Forced, CC"] {
+            assert_eq!(flags(Kind::Subtitles, none, Some(title)), "SDH");
+        }
+        for title in [
+            "Deutsch ohne Kommentar",
+            "English (no director's commentary)",
+            "Without the commentary",
+            "Commentary-free",
+            "Film ohne den Kommentar",
+        ] {
+            assert_eq!(flags(Kind::Audio, none, Some(title)), "", "{title}");
+        }
     }
 
     #[test]

@@ -65,7 +65,15 @@ avet writes each finished video to `output` as MKV and moves the original to `in
 </picture>
 </p>
 
-The terminal shows the progress. To see it from another terminal, run `./avet-*.AppImage status` in the same folder.
+The terminal shows the progress and lists what needs your attention, such as a video that failed. To see it from another terminal, run `./avet-*.AppImage status` in the same folder.
+
+avet encodes one video after the other: the folders in `input` by name, and the videos in each by subfolder and name. It looks for new ones after each video, so the videos in a folder such as `input/0-next` come next.
+
+`./avet-*.AppImage --once` ends when there is nothing left to encode, with exit code 1 if `input` still holds videos. This one turns the computer off afterwards, unless you stop avet with Ctrl+C:
+
+```bash
+./avet-*.AppImage --once; systemctl poweroff
+```
 
 Press Ctrl+C once to stop after the current video, or twice to stop at once. On the next start, avet continues where it stopped.
 
@@ -81,7 +89,7 @@ Editors with [Even Better TOML](https://taplo.tamasfe.dev) or [Tombi](https://to
 - [Troubleshooting](docs/troubleshooting.md): what to do when a video is skipped or fails
 - [Track titles](docs/track-titles.md): new titles for the tracks of finished videos
 - [Docker](docs/docker.md): running avet as a Docker image
-- [Environment variables](docs/environment-variables.md): other folders, notifications and the log
+- [Environment variables](docs/environment-variables.md): other folders, notifications, a command after each video and the log
 - [Architecture](docs/architecture/README.md): how avet works, its goals and its decisions
 - [Contributing](CONTRIBUTING.md): how to contribute and how the project is maintained
 

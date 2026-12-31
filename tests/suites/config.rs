@@ -242,7 +242,7 @@ scale = 0
     t.assert_dir_not_exists(&o.join(".avet_test"));
 }
 
-// a key or value only the encoder checks marks the file failed until encode.toml is edited
+// a key only the encoder checks stops the profile before the video until encode.toml is edited
 #[rstest]
 #[case::svt_av1("svt-av1")]
 #[case::svt_av1_hdr("svt-av1-hdr")]
@@ -254,22 +254,18 @@ fn encoder_check(t: T, #[case] encoder: &str) {
         &i.join("p/encode.toml"),
         format!("encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf = 50\nprest = 6\n"),
     );
-    t.avet(&i, &o).run_timed(60, "job failed");
-    t.assert_log_contains("Error in configuration");
-    t.assert_file_exists(&o.join(".avet_test/.failed"));
-    t.assert_file_exists(&o.join(".avet_test/failed.profile"));
+    t.avet(&i, &o).run_timed(60, "has an error");
+    t.assert_log_contains("refuses [encoder_params]: Unprocessed tokens: --prest");
+    t.assert_log_contains("its videos wait until then");
+    t.assert_log_not_contains("[test] starting");
+    t.assert_dir_not_exists(&o.join(".avet_test"));
     t.assert_file_not_exists(&o.join("test.mkv"));
-    t.avet(&i, &o).rust_log("debug").run_timed(15, "no jobs");
-    t.assert_log_contains("permanently failed");
-    t.assert_log_contains("or change encode.toml to retry");
     write(
         &i.join("p/encode.toml"),
         format!("encoder = \"{encoder}\"\n[encoder_params]\npreset = 12\ncrf = 50\n"),
     );
     if !t.avet(&i, &o).run(&o.join("test.mkv"), 120) {
-        t.fail(format!(
-            "{encoder}: fixing the profile did not lift the marker"
-        ));
+        t.fail(format!("{encoder}: the video did not run after the fix"));
     }
     t.assert_dir_not_exists(&o.join(".avet_test"));
 }
@@ -283,18 +279,10 @@ fn preset_out_of_range(t: T) {
         &i.join("p/encode.toml"),
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 99\ncrf = 50\n",
     );
-    t.avet(&i, &o).run_timed(60, "job failed");
+    t.avet(&i, &o).run_timed(60, "has an error");
     t.assert_log_contains("EncoderMode must be in the range");
-    t.assert_file_exists(&o.join(".avet_test/.failed"));
-
-    // a marker without the record of its profile, as written before there was one, stays
-    let _ = std::fs::remove_file(o.join(".avet_test/failed.profile"));
-    write(
-        &i.join("p/encode.toml"),
-        "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
-    );
-    t.avet(&i, &o).rust_log("debug").run_timed(15, "no jobs");
-    t.assert_log_contains("permanently failed");
+    t.assert_log_not_contains("[test] starting");
+    t.assert_dir_not_exists(&o.join(".avet_test"));
     t.assert_file_not_exists(&o.join("test.mkv"));
 }
 

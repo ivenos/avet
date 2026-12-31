@@ -1025,6 +1025,14 @@ impl Daemon<'_> {
         if stopped { code } else { 124 }
     }
 
+    /// The exit code once avet ends on its own, 124 for a container still running after TIMEOUT_S.
+    pub fn ended(self, timeout_s: u64) -> i32 {
+        let ended = self.wait(timeout_s, || !self.running());
+        let code = self.container.remove();
+        self.logs();
+        if ended { code } else { 124 }
+    }
+
     pub fn kill(self) {
         self.container.remove();
         self.logs();

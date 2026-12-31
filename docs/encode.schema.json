@@ -120,6 +120,16 @@
                 "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
                 "type": "string"
               },
+              "max_channels": {
+                "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+                "enum": [
+                  "mono",
+                  "stereo",
+                  "5.1",
+                  "7.1"
+                ],
+                "type": "string"
+              },
               "mode": {
                 "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
                 "enum": [
@@ -145,6 +155,18 @@
           "description": "Keep only these languages. Empty keeps all. Values: ISO 639-2 codes, e.g. `[\"eng\"]`",
           "items": {
             "pattern": "^\\s*[A-Za-z]{3}([-_][\\s\\S]*)?\\s*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "leave_out": {
+          "default": [],
+          "description": "Leave out these tracks. Values: `\"commentary\"`, `\"audio-description\"`",
+          "items": {
+            "enum": [
+              "commentary",
+              "audio-description"
+            ],
             "type": "string"
           },
           "type": "array"
@@ -208,6 +230,16 @@
               "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
               "type": "string"
             },
+            "max_channels": {
+              "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
+              "enum": [
+                "mono",
+                "stereo",
+                "5.1",
+                "7.1"
+              ],
+              "type": "string"
+            },
             "mode": {
               "description": "Override `[audio]` for these tracks. Default: from `[audio]`. Values: as in `[audio]`",
               "enum": [
@@ -224,6 +256,16 @@
             }
           },
           "type": "object"
+        },
+        "max_channels": {
+          "description": "Mix encoded tracks with more channels down to this layout. Values: `\"mono\"`, `\"stereo\"`, `\"5.1\"`, `\"7.1\"`",
+          "enum": [
+            "mono",
+            "stereo",
+            "5.1",
+            "7.1"
+          ],
+          "type": "string"
         },
         "mode": {
           "default": "copy",
@@ -259,6 +301,24 @@
           ],
           "type": "integer"
         },
+        "copy_codecs": {
+          "default": [],
+          "description": "Copy videos in these codecs instead of encoding them. Values: `\"av1\"`, `\"hevc\"`, `\"h264\"`, `\"vp9\"`, `\"vp8\"`, `\"vc1\"`, `\"mpeg2video\"`, `\"mpeg4\"`",
+          "items": {
+            "enum": [
+              "av1",
+              "hevc",
+              "h264",
+              "vp9",
+              "vp8",
+              "vc1",
+              "mpeg2video",
+              "mpeg4"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
         "crop": {
           "default": false,
           "description": "Remove black bars. Values: `true`, `false`",
@@ -283,6 +343,22 @@
           "default": false,
           "description": "Keyframe about every 5 s. Values: `true`, `false`",
           "type": "boolean"
+        },
+        "notify": {
+          "default": [
+            "done",
+            "failed"
+          ],
+          "description": "Messages to `NOTIFY_URL`: one per finished video, one per failed video, one for all videos when the queue is empty. Values: `\"done\"`, `\"failed\"`, `\"queue\"`",
+          "items": {
+            "enum": [
+              "done",
+              "failed",
+              "queue"
+            ],
+            "type": "string"
+          },
+          "type": "array"
         },
         "provenance": {
           "default": false,
@@ -451,6 +527,17 @@
           "description": "Keep only these languages. Empty keeps all. Values: as in `[audio]`",
           "items": {
             "pattern": "^\\s*[A-Za-z]{3}([-_][\\s\\S]*)?\\s*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "leave_out": {
+          "default": [],
+          "description": "Leave out these tracks. Values: `\"commentary\"`",
+          "items": {
+            "enum": [
+              "commentary"
+            ],
             "type": "string"
           },
           "type": "array"

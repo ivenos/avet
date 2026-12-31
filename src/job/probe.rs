@@ -12,8 +12,9 @@ use crate::source;
 
 /// Size and mtime are checked every 3 s: NFS caches attributes for `acregmin`, so a
 /// shorter look at the size alone reads the same value twice.
-pub(super) fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
-    const TIMEOUT_SECS: u64 = 300;
+/// `others_wait` leaves a growing file at once.
+pub(super) fn wait_for_stable(path: &Path, stem: &str, others_wait: bool) -> Result<bool> {
+    const TIMEOUT_SECS: u64 = 60;
     let interval_ms: u64 = std::env::var("AVET_STABLE_INTERVAL_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -53,6 +54,9 @@ pub(super) fn wait_for_stable(path: &Path, stem: &str) -> Result<bool> {
                 return copied(path, state, stem);
             }
         } else {
+            if others_wait {
+                return Ok(false);
+            }
             unchanged = 0;
             if waiting.is_none() {
                 tracing::info!("[{stem}] file is still being written - waiting...");
@@ -418,7 +422,7 @@ mod tests {
             std::fs::remove_file(&gone).unwrap();
         });
 
-        let err = wait_for_stable(&path, "film").unwrap_err();
+        let err = wait_for_stable(&path, "film", false).unwrap_err();
         assert!(is_transient(&err), "got: {err:#}");
     }
 

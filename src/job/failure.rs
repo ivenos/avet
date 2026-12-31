@@ -1,12 +1,14 @@
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use super::JobContext;
 use super::deliver::format_duration;
+use crate::config::Config;
 use crate::resume::TempDir;
-use crate::scanner::Job;
+use crate::scanner::{Job, path_in};
+use crate::status::{Attention, Trouble};
 
 /// Clears on its own or on the user's next edit: retried, never marked `.failed`.
 #[derive(Debug)]
@@ -19,6 +21,18 @@ impl std::fmt::Display for Transient {
 }
 
 impl std::error::Error for Transient {}
+
+/// An encode.toml avet or the encoder does not take, which stops every video of the profile.
+#[derive(Debug)]
+pub struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "refused profile")
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// A tool ended by a signal from outside, which is also how the out-of-memory killer ends one.
 #[derive(Debug)]
@@ -74,11 +88,15 @@ pub struct Retries(Mutex<std::collections::BTreeMap<PathBuf, Retry>>);
 pub static RETRIES: Retries = Retries(Mutex::new(std::collections::BTreeMap::new()));
 
 const MAX_RETRY_POLLS: u32 = 60;
+/// The log target of what is no warning of the running job.
+pub const BESIDE_JOB: &str = "avet::beside_job";
+const GIVEN_UP: u32 = 3;
 
 struct Retry {
     failures: u32,
     due: Instant,
     profile: Option<String>,
+    reason: String,
 }
 
 impl Retries {
@@ -86,38 +104,114 @@ impl Retries {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn due(&self, job: &Job) -> bool {
+    pub(super) fn due(&self, job: &Job) -> bool {
         self.due_at(job, Instant::now())
     }
 
+    /// The jobs to try now, those that failed less often first.
+    pub fn in_turn(&self, mut jobs: Vec<Job>) -> Vec<Job> {
+        jobs.retain(|job| self.due(job));
+        jobs.sort_by_key(|job| self.failures(job));
+        jobs
+    }
+
     pub(super) fn due_at(&self, job: &Job, now: Instant) -> bool {
-        self.state().get(&job.source_file).is_none_or(|r| {
-            now >= r.due || r.profile != crate::resume::profile_id(&job.encode_toml)
+        let state = self.state();
+        let profile = (!job.delivered).then_some(&job.encode_toml);
+        std::iter::once(&job.source_file).chain(profile).all(|key| {
+            state.get(key).is_none_or(|r| {
+                now >= r.due || r.profile != crate::resume::profile_id(&job.encode_toml)
+            })
         })
+    }
+
+    pub fn given_up(&self, job: &Job) -> bool {
+        self.refused(job) || self.failures_of(&job.source_file, job) >= GIVEN_UP
+    }
+
+    /// Archiving a finished video needs nothing from its profile.
+    pub fn refused(&self, job: &Job) -> bool {
+        !job.delivered && self.failures_of(&job.encode_toml, job) > 0
+    }
+
+    fn failures(&self, job: &Job) -> u32 {
+        self.failures_of(&job.encode_toml, job)
+            .max(self.failures_of(&job.source_file, job))
+    }
+
+    fn failures_of(&self, key: &Path, job: &Job) -> u32 {
+        self.state()
+            .get(key)
+            .filter(|r| r.profile == crate::resume::profile_id(&job.encode_toml))
+            .map_or(0, |r| r.failures)
     }
 
     pub(super) fn failed(
         &self,
-        job: &Job,
+        key: &Path,
         profile: Option<&str>,
+        reason: &str,
         poll: std::time::Duration,
         now: Instant,
-    ) -> std::time::Duration {
+    ) -> (std::time::Duration, u32) {
         let mut state = self.state();
         let before = state
-            .get(&job.source_file)
+            .get(key)
             .filter(|r| r.profile.as_deref() == profile)
             .map_or(0, |r| r.failures);
         let wait = poll * (1u32 << before.min(6)).min(MAX_RETRY_POLLS);
         state.insert(
-            job.source_file.clone(),
+            key.to_owned(),
             Retry {
                 failures: before + 1,
                 due: now + wait,
                 profile: profile.map(str::to_owned),
+                reason: crate::ext::short_reason(reason),
             },
         );
-        wait
+        (wait, before + 1)
+    }
+
+    /// The profiles that are refused and the videos that failed for now, with their reasons.
+    pub fn troubles(&self, jobs: &[Job], input_dir: &Path) -> Vec<(PathBuf, Attention)> {
+        let mut found: Vec<(PathBuf, Attention)> = Vec::new();
+        for job in jobs {
+            let (key, trouble) = if self.refused(job) {
+                (&job.encode_toml, Trouble::Refused)
+            } else if self.failures_of(&job.source_file, job) > 0 {
+                (&job.source_file, Trouble::Retrying)
+            } else {
+                continue;
+            };
+            if found.iter().any(|(path, _)| path == key) {
+                continue;
+            }
+            let reason = self.state().get(key).map(|r| r.reason.clone());
+            let mut reason = reason.unwrap_or_default();
+            if trouble == Trouble::Refused {
+                let file = key.display();
+                for known in [
+                    format!("parse encode.toml: {file}: "),
+                    format!("check encode.toml: {file}: "),
+                    "TOML parse error at ".into(),
+                    format!(" ({file})"),
+                ] {
+                    reason = reason.replacen(&known, "", 1);
+                }
+            }
+            let entry = Attention {
+                name: path_in(input_dir, key),
+                trouble,
+                reason,
+            };
+            found.push((key.clone(), entry));
+        }
+        found.sort_by_key(|(_, entry)| entry.trouble != Trouble::Refused);
+        found
+    }
+
+    pub(super) fn accepted(&self, encode_toml: &Path) {
+        self.state().remove(encode_toml);
     }
 
     pub fn clear(&self, job: &Job) {
@@ -224,6 +318,12 @@ pub fn handle_failure(
     shutting_down: bool,
     profile: Option<&str>,
 ) {
+    if err.downcast_ref::<Refused>().is_some() {
+        crate::status::failed();
+        refuse_profile(job, ctx, err, profile);
+        return;
+    }
+    let notify = Config::notify(&job.encode_toml);
     let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), stem);
     // A source replaced or gone mid-job is no verdict on the file now in its place.
     let source_moved = !job.source_file.exists()
@@ -233,7 +333,7 @@ pub fn handle_failure(
         || source_moved
         || is_transient(err)
         || !mark_failed(job, &temp, stem, err, profile);
-    crate::status::failed(&reason(err), retried);
+    crate::status::failed();
     if !source_moved {
         temp.remove_unfinished_chunks();
     }
@@ -248,23 +348,57 @@ pub fn handle_failure(
         ] {
             let _ = std::fs::remove_file(path);
         }
-        let wait = if shutting_down {
-            ctx.poll
+        let (wait, failures) = if shutting_down {
+            (ctx.poll, 0)
         } else {
-            RETRIES.failed(job, profile, ctx.poll, Instant::now())
+            RETRIES.failed(
+                &job.source_file,
+                profile,
+                &reason(err),
+                ctx.poll,
+                Instant::now(),
+            )
         };
         tracing::error!(
             "[{stem}] job failed - retrying {}\n{}",
             retry_when(wait, ctx.poll),
             reason(err)
         );
+        if (1..=GIVEN_UP).contains(&failures) {
+            crate::notify::waits(&notify, &job.name(), &reason(err));
+        }
     } else {
         RETRIES.clear(job);
         tracing::error!(
             "[{stem}] job failed - the source stays, {} keeps the reason\n{err:#}",
             temp.failed_path.display()
         );
-        crate::notify::failed(&job.name(), &reason(err));
+        crate::done_command::run(stem, &job.encode_toml, &job.source_file, Err(&reason(err)));
+        crate::notify::failed(&notify, &job.name(), &reason(err));
+    }
+}
+
+pub(super) fn refuse_profile(
+    job: &Job,
+    ctx: &JobContext,
+    err: &anyhow::Error,
+    profile: Option<&str>,
+) {
+    if crate::resume::profile_id(&job.encode_toml).as_deref() != profile {
+        return;
+    }
+    let reason = reason(err);
+    let (wait, refusals) =
+        RETRIES.failed(&job.encode_toml, profile, &reason, ctx.poll, Instant::now());
+    tracing::error!(
+        target: BESIDE_JOB,
+        "the profile {} has an error - retrying {}, its videos wait until then\n{reason}",
+        job.profile_name(),
+        retry_when(wait, ctx.poll)
+    );
+    if refusals == 1 {
+        let notify = Config::notify(&job.encode_toml);
+        crate::notify::refused(&notify, &job.profile_name(), &reason);
     }
 }
 
@@ -297,11 +431,11 @@ fn mark_failed(
     marked.is_ok()
 }
 
-pub(super) fn reason(err: &anyhow::Error) -> String {
-    let marker = Transient.to_string();
+pub fn reason(err: &anyhow::Error) -> String {
+    let markers = [Transient.to_string(), Refused.to_string()];
     err.chain()
         .map(ToString::to_string)
-        .filter(|link| *link != marker)
+        .filter(|link| !markers.contains(link))
         .collect::<Vec<_>>()
         .join(": ")
 }
@@ -522,7 +656,8 @@ mod tests {
         let waits: Vec<u64> = (0..9)
             .map(|_| {
                 retries
-                    .failed(&job, profile.as_deref(), poll, start)
+                    .failed(&job.source_file, profile.as_deref(), "", poll, start)
+                    .0
                     .as_secs()
                     / 60
             })
@@ -530,14 +665,122 @@ mod tests {
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert!(!retries.due_at(&job, start + Duration::from_secs(59 * 60)));
         assert!(retries.due_at(&job, start + Duration::from_secs(60 * 60)));
+        assert!(retries.given_up(&job));
 
         std::fs::write(&toml, "encoder = \"svt-av1-hdr\"\n").unwrap();
         assert!(retries.due_at(&job, start));
+        assert!(!retries.given_up(&job));
         let fixed = crate::resume::profile_id(&toml);
-        assert_eq!(retries.failed(&job, fixed.as_deref(), poll, start), poll);
+        assert_eq!(
+            retries.failed(&job.source_file, fixed.as_deref(), "", poll, start),
+            (poll, 1)
+        );
+        assert!(!retries.given_up(&job));
 
         retries.clear(&job);
         assert!(retries.due_at(&job, start));
+
+        retries.failed(&toml, fixed.as_deref(), "", poll, start);
+        let sibling = Job {
+            encode_toml: toml.clone(),
+            source_file: dir.path().join("another.mkv"),
+            rel_dir: PathBuf::new(),
+            delivered: false,
+        };
+        assert!(!retries.due_at(&sibling, start) && retries.given_up(&sibling));
+        assert!(retries.due_at(&sibling, start + poll));
+        let archived = Job {
+            encode_toml: toml.clone(),
+            source_file: dir.path().join("archived.mkv"),
+            rel_dir: PathBuf::new(),
+            delivered: true,
+        };
+        assert!(retries.due_at(&archived, start) && !retries.given_up(&archived));
+        std::fs::write(&toml, "encoder = \"svt-av1\"\n").unwrap();
+        assert!(retries.due_at(&sibling, start));
+        assert!(!retries.given_up(&sibling));
+    }
+
+    #[test]
+    fn a_refused_profile_is_one_trouble_for_all_its_videos_until_it_is_edited() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("p/encode.toml");
+        std::fs::create_dir(dir.path().join("p")).unwrap();
+        std::fs::write(&toml, "encoder = \"svt-av1\"\n").unwrap();
+        let jobs = ["a.mkv", "b.mkv", "c.mkv"].map(|name| Job {
+            encode_toml: toml.clone(),
+            source_file: dir.path().join("p").join(name),
+            rel_dir: PathBuf::new(),
+            delivered: false,
+        });
+        let retries = Retries(Mutex::new(std::collections::BTreeMap::new()));
+        let profile = crate::resume::profile_id(&toml);
+        let fail = |key: &Path, reason: &str| {
+            retries.failed(key, profile.as_deref(), reason, POLL, Instant::now());
+        };
+        let troubles = || -> Vec<(String, Trouble, String)> {
+            let found = retries.troubles(&jobs, dir.path());
+            let entries = found
+                .into_iter()
+                .map(|(_, e)| (e.name, e.trouble, e.reason));
+            entries.collect()
+        };
+        let entry = |name: &str, trouble, reason: &str| (name.into(), trouble, reason.into());
+        assert_eq!(troubles(), []);
+
+        fail(&jobs[1].source_file, "mux failed:\nno space left");
+        let retrying = entry("p/b.mkv", Trouble::Retrying, "mux failed: no space left");
+        assert_eq!(troubles(), std::slice::from_ref(&retrying));
+        let file = toml.display();
+        fail(
+            &toml,
+            &format!(
+                "parse encode.toml: {file}: TOML parse error at line 2, column 1\n  |\n2 | vido = 1\n  | ^^^^\nunknown field `vido`"
+            ),
+        );
+        let refused = entry(
+            "p/encode.toml",
+            Trouble::Refused,
+            "line 2, column 1: unknown field `vido`",
+        );
+        assert_eq!(troubles(), [refused]);
+        retries.accepted(&toml);
+        assert_eq!(troubles(), [retrying]);
+        std::fs::write(&toml, "encoder = \"svt-av1-hdr\"\n").unwrap();
+        assert_eq!(troubles(), []);
+    }
+
+    #[test]
+    fn a_job_that_failed_waits_behind_those_that_failed_less_often() {
+        let job = |name: &str| Job {
+            encode_toml: PathBuf::from("/nowhere/encode.toml"),
+            source_file: PathBuf::from(name),
+            rel_dir: PathBuf::new(),
+            delivered: false,
+        };
+        let retries = Retries(Mutex::new(std::collections::BTreeMap::new()));
+        let fail = |name| {
+            retries.failed(
+                Path::new(name),
+                None,
+                "",
+                std::time::Duration::ZERO,
+                Instant::now(),
+            )
+        };
+        fail("a.mkv");
+        fail("a.mkv");
+        fail("b.mkv");
+        let jobs = ["a.mkv", "b.mkv", "c.mkv", "d.mkv"].map(job).into();
+        let order: Vec<_> = retries
+            .in_turn(jobs)
+            .into_iter()
+            .map(|j| j.source_file)
+            .collect();
+        assert_eq!(
+            order,
+            ["c.mkv", "d.mkv", "b.mkv", "a.mkv"].map(PathBuf::from)
+        );
     }
 
     #[test]

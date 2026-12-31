@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, PoisonError};
 
 use crate::config::{Config, Encoder};
 use crate::ext::external_bin;
@@ -817,11 +819,125 @@ pub fn merged_encoder_args(config: &Config, opts: &EncodeOptions) -> Vec<String>
             .flatten(),
     );
 
-    let cpus = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| allowed_cpus(&s));
-    args.extend(single_cpu_args(config, cpus).into_iter().flatten());
+    args.extend(single_cpu_args(config, own_cpus()).into_iter().flatten());
     args
+}
+
+fn own_cpus() -> Option<usize> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| allowed_cpus(&s))
+}
+
+/// The check's clip can be larger than the videos.
+const UNCHECKED: [&str; 3] = [
+    "--forced-max-frame-width",
+    "--forced-max-frame-height",
+    "--roi-map-file",
+];
+const HANGS: &str = "the encoder hangs with these settings";
+
+pub fn refused_settings(config: &Config) -> Result<Option<String>> {
+    static TAKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let Some(encoder) = config.encoder else {
+        return Ok(None);
+    };
+    let name = encoder_binary(encoder);
+    let mut args: Vec<String> = config
+        .encoder_args()
+        .chunks(2)
+        .filter(|pair| !UNCHECKED.contains(&pair[0].as_str()))
+        .flatten()
+        .cloned()
+        .collect();
+    args.extend(single_cpu_args(config, own_cpus()).into_iter().flatten());
+    // Without avet.bit_depth the depth comes from each source.
+    let depths = match config.target_bit_depth() {
+        Some(depth) => vec![depth],
+        None => vec![10, 8],
+    };
+    let key = format!("{name} {depths:?} {args:?}");
+    let taken = || TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if taken().contains(&key) {
+        return Ok(None);
+    }
+    let mut first = None;
+    for depth in depths {
+        let Some(said) = refusal(name, &args, depth)? else {
+            taken().insert(key);
+            return Ok(None);
+        };
+        let hangs = said == HANGS;
+        first.get_or_insert(said);
+        if hangs {
+            break;
+        }
+    }
+    Ok(first.map(|said| format!("{name} refuses [encoder_params]: {said}")))
+}
+
+fn refusal(name: &str, args: &[String], depth: u8) -> Result<Option<String>> {
+    const WIDTH: usize = 1280;
+    const HEIGHT: usize = 720;
+    const FRAMES: usize = 2;
+
+    let mut cmd = std::process::Command::new(external_bin(name));
+    cmd.args(["-b", "/dev/null"])
+        .args(args)
+        .args(["--input", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = crate::ext::spawn(&mut cmd, &format!("encoder '{name}'"))?;
+    let stderr = crate::ext::drain_text(child.stderr.take());
+    let mut stdin = child.stdin.take().expect("encoder stdin unavailable");
+    let (format, gray) = match depth {
+        8 => ("420jpeg", vec![128]),
+        _ => ("420p10 XYSCSS=420P10", vec![0, 2]),
+    };
+    let mut clip = format!("YUV4MPEG2 W{WIDTH} H{HEIGHT} F24:1 Ip A1:1 C{format}\n").into_bytes();
+    for _ in 0..FRAMES {
+        clip.extend_from_slice(b"FRAME\n");
+        clip.extend(gray.repeat(WIDTH * HEIGHT * 3 / 2));
+    }
+    // An encoder that refuses its settings closes the pipe early.
+    let feed = std::thread::spawn(move || {
+        let _ = stdin.write_all(&clip);
+    });
+    let Some(status) = crate::ext::exit_within(&mut child, std::time::Duration::from_secs(60))
+    else {
+        let hangs = !feed.is_finished();
+        crate::ext::reap(&mut child);
+        if hangs {
+            return Ok(Some(HANGS.into()));
+        }
+        tracing::warn!(
+            target: crate::job::BESIDE_JOB,
+            "{name} took too long over the settings check - going on without it"
+        );
+        return Ok(None);
+    };
+    let _ = feed.join();
+    let said = stderr.join().unwrap_or_default();
+    // A crash or a kill says nothing about the settings.
+    Ok(status
+        .code()
+        .filter(|code| *code != 0)
+        .map(|_| encoder_complaint(&said)))
+}
+
+fn encoder_complaint(stderr: &str) -> String {
+    let (warnings, errors): (Vec<&str>, Vec<&str>) = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("Svt[info]") && !crate::ext::aftermath(l))
+        .map(|l| l.strip_prefix("Svt[error]: ").unwrap_or(l))
+        .partition(|l| l.starts_with("Svt[warn]"));
+    match (errors.is_empty(), warnings.is_empty()) {
+        (false, _) => errors.join("; "),
+        (true, false) => warnings.join("; "),
+        (true, true) => "the encoder refuses them without a reason".into(),
+    }
 }
 
 /// SvtAv1EncApp 4.2 segfaults on a single CPU unless it is given a level of parallelism.
@@ -991,6 +1107,31 @@ fn video_codecs(path: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_encoders_complaint_loses_its_banner_and_the_pointer_to_the_help() {
+        let banner = "Svt[info]: -------\nSvt[info]: SVT [build]  :\tGCC 13.3.0\n";
+        assert_eq!(
+            encoder_complaint(&format!(
+                "{banner}Unprocessed tokens: --prest \n\nUnprocessed arguments: 6 \n\nError in configuration, could not begin encoding! ... \nRun /usr/bin/SvtAv1EncApp --help for a list of options\n"
+            )),
+            "Unprocessed tokens: --prest; Unprocessed arguments: 6"
+        );
+        assert_eq!(
+            encoder_complaint(&format!(
+                "{banner}Svt[warn]: Preset M12 is mapped to M11.\nSvt[error]: CRF must be [0 - 70]\n"
+            )),
+            "CRF must be [0 - 70]"
+        );
+        assert_eq!(
+            encoder_complaint("Svt[warn]: Preset M12 is mapped to M11.\n"),
+            "Svt[warn]: Preset M12 is mapped to M11."
+        );
+        assert_eq!(
+            encoder_complaint(banner),
+            "the encoder refuses them without a reason"
+        );
+    }
     use std::collections::HashMap;
     use std::path::PathBuf;
 

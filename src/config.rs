@@ -59,6 +59,8 @@ pub struct AvetConfig {
     pub keep_temp: bool,
     pub provenance: bool,
     pub strip: Vec<Strip>,
+    pub copy_codecs: Vec<VideoCodec>,
+    pub notify: Vec<Notify>,
 }
 
 impl Default for AvetConfig {
@@ -74,8 +76,48 @@ impl Default for AvetConfig {
             keep_temp: false,
             provenance: false,
             strip: Vec::new(),
+            copy_codecs: Vec::new(),
+            notify: vec![Notify::Done, Notify::Failed],
         }
     }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    Av1,
+    Hevc,
+    H264,
+    Vp9,
+    Vp8,
+    Vc1,
+    Mpeg2video,
+    Mpeg4,
+}
+
+impl VideoCodec {
+    pub fn name(self) -> &'static str {
+        match self {
+            VideoCodec::Av1 => "av1",
+            VideoCodec::Hevc => "hevc",
+            VideoCodec::H264 => "h264",
+            VideoCodec::Vp9 => "vp9",
+            VideoCodec::Vp8 => "vp8",
+            VideoCodec::Vc1 => "vc1",
+            VideoCodec::Mpeg2video => "mpeg2video",
+            VideoCodec::Mpeg4 => "mpeg4",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum Notify {
+    Done,
+    Failed,
+    Queue,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
@@ -96,8 +138,64 @@ pub struct SubtitleConfig {
     #[serde(default)]
     #[cfg_attr(test, schemars(inner(regex(pattern = LANGUAGE_CODE))))]
     pub language_whitelist: Vec<String>,
+    #[serde(default)]
+    pub leave_out: Vec<SubtitleKind>,
     #[cfg_attr(test, schemars(regex(pattern = SUBTITLE_TITLE)))]
     pub title: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum SubtitleKind {
+    Commentary,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioKind {
+    Commentary,
+    AudioDescription,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Serialize, schemars::JsonSchema))]
+pub enum MaxChannels {
+    #[cfg_attr(test, serde(rename = "mono"))]
+    Mono,
+    #[cfg_attr(test, serde(rename = "stereo"))]
+    Stereo,
+    #[cfg_attr(test, serde(rename = "5.1"))]
+    Surround51,
+    #[cfg_attr(test, serde(rename = "7.1"))]
+    Surround71,
+}
+
+impl<'de> Deserialize<'de> for MaxChannels {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        match value.as_str() {
+            Some("mono") => Ok(MaxChannels::Mono),
+            Some("stereo") => Ok(MaxChannels::Stereo),
+            Some("5.1") => Ok(MaxChannels::Surround51),
+            Some("7.1") => Ok(MaxChannels::Surround71),
+            _ => Err(serde::de::Error::custom(format!(
+                "max_channels takes \"mono\", \"stereo\", \"5.1\" or \"7.1\" in quotes (got {value})"
+            ))),
+        }
+    }
+}
+
+impl MaxChannels {
+    pub fn channels(self) -> u32 {
+        match self {
+            MaxChannels::Mono => 1,
+            MaxChannels::Stereo => 2,
+            MaxChannels::Surround51 => 6,
+            MaxChannels::Surround71 => 8,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default, PartialEq, Clone, Copy)]
@@ -117,12 +215,15 @@ pub struct AudioConfig {
     pub mode: AudioMode,
     pub codec: Option<String>,
     pub bitrate: Option<Bitrate>,
+    pub max_channels: Option<MaxChannels>,
     #[serde(default)]
     #[cfg_attr(test, schemars(with = "HashMap::<String, serde_json::Value>"))]
     pub options: HashMap<String, toml::Value>,
     #[serde(default)]
     #[cfg_attr(test, schemars(inner(regex(pattern = LANGUAGE_CODE))))]
     pub language_whitelist: Vec<String>,
+    #[serde(default)]
+    pub leave_out: Vec<AudioKind>,
     pub lossless: Option<AudioProfile>,
     #[serde(default)]
     pub codec_rules: HashMap<String, AudioProfile>,
@@ -138,6 +239,7 @@ pub struct AudioProfile {
     pub mode: Option<AudioMode>,
     pub codec: Option<String>,
     pub bitrate: Option<Bitrate>,
+    pub max_channels: Option<MaxChannels>,
     #[serde(default)]
     #[cfg_attr(test, schemars(with = "HashMap::<String, serde_json::Value>"))]
     pub options: HashMap<String, toml::Value>,
@@ -254,6 +356,7 @@ pub struct ResolvedAudio<'a> {
     pub mode: AudioMode,
     pub codec: Option<&'a str>,
     pub bitrate: Option<&'a Bitrate>,
+    pub max_channels: Option<MaxChannels>,
     pub options: &'a HashMap<String, toml::Value>,
 }
 
@@ -393,6 +496,7 @@ impl AudioConfig {
             mode: self.mode,
             codec: self.codec.as_deref(),
             bitrate: self.bitrate.as_ref(),
+            max_channels: self.max_channels,
             options: &self.options,
         }
     }
@@ -402,6 +506,7 @@ impl AudioConfig {
             mode: ov.mode.unwrap_or(self.mode),
             codec: ov.codec.as_deref().or(self.codec.as_deref()),
             bitrate: ov.bitrate.as_ref().or(self.bitrate.as_ref()),
+            max_channels: ov.max_channels.or(self.max_channels),
             options: if ov.options.is_empty() {
                 &self.options
             } else {
@@ -613,6 +718,15 @@ impl Config {
         Ok(cfg)
     }
 
+    /// `avet.notify`, also of an encode.toml with an error elsewhere.
+    pub fn notify(path: &Path) -> Vec<Notify> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| raw.parse::<toml::Table>().ok())
+            .and_then(|table| table.get("avet")?.get("notify")?.clone().try_into().ok())
+            .unwrap_or_else(|| AvetConfig::default().notify)
+    }
+
     /// SVT-AV1 up to preset 5 takes larger superblocks above CRF 57, but a Matroska track has only one sequence header.
     fn keep_superblock_size(&mut self) {
         let param = |key: &str, default: i64| {
@@ -668,6 +782,17 @@ impl Config {
             if !value.is_some_and(f64::is_finite) {
                 bail!("encoder_params.crf must be a number (got {crf})");
             }
+        }
+        if self.avet.video == VideoMode::Encode
+            && let Some(key) = ["skip", "frames", "pass"].into_iter().find(|key| {
+                self.encoder_params
+                    .get(*key)
+                    .is_some_and(|v| toml_value_to_arg(v) != "0")
+            })
+        {
+            bail!(
+                "encoder_params.{key} does not work: avet encodes a video in chunks, each in one pass"
+            );
         }
         for key in COLOR_KEYS {
             if let Some(v) = self.encoder_params.get(key)
@@ -1511,6 +1636,60 @@ mod tests {
         assert!(language_selected(&wl, Some("eng")));
         assert!(!language_selected(&wl, Some("ger")));
         assert!(language_selected(&[], Some("ger")));
+    }
+
+    #[test]
+    fn the_lists_and_limits_take_only_their_own_words() {
+        let parse =
+            |text: &str| Config::from_str_for_test(&format!("encoder = \"svt-av1\"\n{text}"));
+        let config = parse(
+            "[avet]\ncopy_codecs = [\"av1\", \"mpeg2video\"]\nnotify = [\"queue\"]\n\
+             [audio]\nmax_channels = \"5.1\"\nleave_out = [\"commentary\", \"audio-description\"]\n\
+             [audio.lossless]\nmax_channels = \"7.1\"\n\
+             [audio.codec_rules]\ndts = { codec = \"aac\" }\n\
+             [subtitles]\nleave_out = [\"commentary\"]\n",
+        )
+        .unwrap();
+        let names: Vec<_> = config.avet.copy_codecs.iter().map(|c| c.name()).collect();
+        assert_eq!(names, ["av1", "mpeg2video"]);
+        assert_eq!(config.avet.notify, [Notify::Queue]);
+        assert_eq!(config.audio.leave_out.len(), 2);
+        let max = |codec, lossless| config.audio.resolve(codec, "", lossless).max_channels;
+        assert_eq!(max("ac3", false), Some(MaxChannels::Surround51));
+        assert_eq!(max("flac", true), Some(MaxChannels::Surround71));
+        assert_eq!(max("dts", false), Some(MaxChannels::Surround51));
+
+        let default = parse("").unwrap();
+        assert!(default.avet.copy_codecs.is_empty());
+        assert_eq!(default.avet.notify, [Notify::Done, Notify::Failed]);
+
+        for wrong in [
+            "[avet]\ncopy_codecs = [\"h265\"]\n",
+            "[avet]\nnotify = [\"all\"]\n",
+            "[audio]\nmax_channels = \"2.0\"\n",
+            "[encoder_params]\nskip = 10\n",
+            "[audio]\nleave_out = [\"dub\"]\n",
+            "[subtitles]\nleave_out = [\"audio-description\"]\n",
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+        let error = format!("{:#}", parse("[audio]\nmax_channels = 5.1\n").unwrap_err());
+        assert!(error.contains("in quotes (got 5.1)"), "{error}");
+    }
+
+    #[test]
+    fn notify_is_read_from_a_profile_with_an_error_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("encode.toml");
+        let notify = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            Config::notify(&path)
+        };
+        assert_eq!(notify("[avet]\nnotify = []\nscale = 5\ncorp = 1\n"), []);
+        assert_eq!(notify("[avet]\nnotify = [\"queue\"]\n"), [Notify::Queue]);
+        for other in ["[avet]\n", "[avet\n", "[avet]\nnotify = 1\n"] {
+            assert_eq!(notify(other), AvetConfig::default().notify, "{other}");
+        }
     }
 
     #[test]

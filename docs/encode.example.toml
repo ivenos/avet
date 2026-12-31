@@ -56,6 +56,13 @@ crf = 28
 # Leave out parts of the source: "title", "tags" or "attachments".
 # strip = []
 
+# Copy videos in these codecs instead of encoding them, such as ["av1"].
+# Takes "av1", "hevc", "h264", "vp9", "vp8", "vc1", "mpeg2video" and "mpeg4".
+# copy_codecs = []
+
+# Messages to NOTIFY_URL: "done" and "failed" send one per video, "queue" sends one for all videos at the end.
+# notify = ["done", "failed"]
+
 # Write into the tags of each track how it was encoded.
 # provenance = false
 
@@ -76,11 +83,18 @@ crf = 28
 # Layouts: mono, stereo, "3.0", quad, "5.0", "5.1", "6.1", "7.1", and default for all others.
 # bitrate = { stereo = "192k", "5.1" = "320k", "7.1" = "512k", default = "192k" }
 
+# Mix tracks with more channels down to "mono", "stereo", "5.1" or "7.1". Copied tracks stay as they are.
+# No default: the channels stay.
+# max_channels = "5.1"
+
 # More options for the ffmpeg encoder.
 # options = {}
 
 # Keep only these languages, as three-letter codes such as ["eng", "jpn"]. Empty keeps all.
 # language_whitelist = []
+
+# Leave out "commentary" or "audio-description" tracks.
+# leave_out = []
 
 # Title of every audio track.
 # Placeholders: {format}, {channels}, {codec}, {codec_channels}, {flags}, {title}.
@@ -88,7 +102,7 @@ crf = 28
 # title = "{format} {channels} ({codec})"
 
 # Other settings for tracks with lossless audio, such as TrueHD or FLAC.
-# Takes mode, codec, bitrate and options. What is missing comes from [audio].
+# Takes mode, codec, bitrate, max_channels and options. What is missing comes from [audio].
 # [audio.lossless]
 # mode = "encode"
 # codec = "flac"
@@ -109,6 +123,9 @@ crf = 28
 
 # Keep only these languages, as in [audio]. Empty keeps all.
 # language_whitelist = []
+
+# Leave out "commentary" tracks.
+# leave_out = []
 
 # Title of every subtitle track.
 # Placeholders: {format}, {flags}, {title}.

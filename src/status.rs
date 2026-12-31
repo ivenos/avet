@@ -1,17 +1,19 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::av1::IvfFrames;
-use crate::scanner::Job;
+use crate::job::JobContext;
+use crate::scanner::{Job, Scan};
 
 const PROGRESS_EVERY: Duration = Duration::from_secs(300);
 const QUEUE_SHOWN: usize = 20;
+const ATTENTION_SHOWN: usize = 20;
 const DONE_KEPT: usize = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +24,8 @@ pub struct Snapshot {
     pub job: Option<JobView>,
     pub queued: usize,
     pub queue: Vec<Queued>,
+    pub attention_total: usize,
+    pub attention: Vec<Attention>,
     pub done: Vec<Finished>,
 }
 
@@ -71,8 +75,23 @@ pub struct Finished {
     pub source_bytes: u64,
     pub output_bytes: u64,
     pub secs: u64,
-    pub failed: Option<String>,
-    pub retrying: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Trouble {
+    Refused,
+    Retrying,
+    Failed,
+    #[default]
+    Skipped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Attention {
+    pub name: String,
+    pub trouble: Trouble,
+    pub reason: String,
 }
 
 pub struct Resumed {
@@ -107,6 +126,7 @@ struct State {
     input: String,
     queue: Vec<(PathBuf, Queued)>,
     scanned: Option<Instant>,
+    attention: Vec<(PathBuf, Attention)>,
     done: Vec<(PathBuf, Finished)>,
     job: Option<Running>,
 }
@@ -141,6 +161,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     input: String::new(),
     queue: Vec::new(),
     scanned: None,
+    attention: Vec::new(),
     done: Vec::new(),
     job: None,
 });
@@ -168,10 +189,11 @@ fn file_size(path: &Path) -> u64 {
 
 fn queue_entries<'a>(jobs: impl IntoIterator<Item = &'a Job>) -> Vec<(PathBuf, Queued)> {
     jobs.into_iter()
+        .filter(|job| !crate::job::RETRIES.refused(job))
         .map(|job| {
             let queued = Queued {
                 name: file_name(&job.source_file),
-                profile: job.encode_toml.parent().map(file_name).unwrap_or_default(),
+                profile: job.profile_name(),
                 bytes: file_size(&job.source_file),
             };
             (job.source_file.clone(), queued)
@@ -282,14 +304,21 @@ impl State {
     }
 
     fn requeue(&mut self, scanned: Vec<(PathBuf, Queued)>, now: Instant) {
-        let waiting: HashSet<PathBuf> = self.queue.drain(..).map(|(path, _)| path).collect();
         let running = self.job.as_ref().map(|job| &job.source);
-        let (kept, new): (Vec<_>, Vec<_>) = scanned
+        self.queue = scanned
             .into_iter()
             .filter(|(path, _)| Some(path) != running)
-            .partition(|(path, _)| waiting.contains(path));
-        self.queue = kept;
-        self.queue.extend(new);
+            .collect();
+        self.scanned = Some(now);
+    }
+
+    fn unreadable(&mut self, input_dir: &Path, error: &anyhow::Error, now: Instant) {
+        let entry = Attention {
+            name: input_dir.display().to_string(),
+            trouble: Trouble::Retrying,
+            reason: format!("{error:#}"),
+        };
+        self.attention = vec![(input_dir.to_owned(), entry)];
         self.scanned = Some(now);
     }
 
@@ -324,6 +353,11 @@ impl State {
     }
 
     fn snapshot(&self, now: Instant) -> Snapshot {
+        let running = self.job.as_ref().map(|job| &job.source);
+        let attention = || {
+            let others = self.attention.iter();
+            others.filter(|(path, _)| Some(path) != running)
+        };
         Snapshot {
             version: self.version.clone(),
             input: self.input.clone(),
@@ -334,6 +368,11 @@ impl State {
                 .iter()
                 .take(QUEUE_SHOWN)
                 .map(|(_, queued)| queued.clone())
+                .collect(),
+            attention_total: attention().count(),
+            attention: attention()
+                .take(ATTENTION_SHOWN)
+                .map(|(_, entry)| entry.clone())
                 .collect(),
             done: self.done.iter().map(|(_, done)| done.clone()).collect(),
         }
@@ -389,8 +428,23 @@ pub fn queued(jobs: &[Job]) {
     state.scanned = Some(Instant::now());
 }
 
-pub fn dequeue(job: &Job) {
-    state().queue.retain(|(path, _)| *path != job.source_file);
+fn troubles(scan: &Scan, input_dir: &Path) -> Vec<(PathBuf, Attention)> {
+    let mut found = crate::job::RETRIES.troubles(&scan.jobs, input_dir);
+    let mut skipped = scan.skipped.clone();
+    skipped.sort_by_key(|(_, entry)| entry.trouble != Trouble::Failed);
+    found.extend(skipped);
+    found
+}
+
+pub fn attention(scan: &Scan, input_dir: &Path) {
+    let found = troubles(scan, input_dir);
+    let mut state = state();
+    state.attention = found;
+    state.scanned = Some(Instant::now());
+}
+
+pub fn unreadable(input_dir: &Path, error: &anyhow::Error) {
+    state().unreadable(input_dir, error, Instant::now());
 }
 
 pub fn begin(job: &Job) {
@@ -490,24 +544,23 @@ pub fn finished(source_bytes: u64, output_bytes: u64, secs: u64) {
         source_bytes,
         output_bytes,
         secs,
-        ..Finished::default()
     });
 }
 
-pub fn failed(reason: &str, retrying: bool) {
-    let reason = crate::ext::short_reason(reason);
-    state().finish(|name| Finished {
-        name,
-        failed: Some(reason),
-        retrying,
-        ..Finished::default()
-    });
+pub fn failed() {
+    if let Some(job) = &mut state().job {
+        job.encode = None;
+        job.view.chunks = 0;
+    }
 }
 
 pub struct Warnings;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == crate::job::BESIDE_JOB {
+            return;
+        }
         struct Message(String);
         impl tracing::field::Visit for Message {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
@@ -644,8 +697,12 @@ pub fn start(input_dir: &Path, output_dir: &Path, poll: Duration, view: bool) ->
         crate::terminal::open();
     }
     std::thread::spawn(publish);
-    let (input_dir, output_dir) = (input_dir.to_owned(), output_dir.to_owned());
-    std::thread::spawn(move || read_files(&input_dir, &output_dir, poll));
+    let ctx = JobContext {
+        input_dir: input_dir.to_owned(),
+        output_dir: output_dir.to_owned(),
+        poll,
+    };
+    std::thread::spawn(move || read_files(&ctx));
     Stop
 }
 
@@ -683,7 +740,7 @@ fn publish() {
 }
 
 /// A read from a share that stopped answering blocks, so `publish` runs apart from these.
-fn read_files(input_dir: &Path, output_dir: &Path, poll: Duration) {
+fn read_files(ctx: &JobContext) {
     let mut counters: HashMap<usize, (u64, IvfFrames, u64)> = HashMap::new();
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -697,16 +754,29 @@ fn read_files(input_dir: &Path, output_dir: &Path, poll: Duration) {
             let bytes = file_size(&path);
             state().encoder_wrote(id, file, counter.2, bytes);
         }
-        let due = {
+        let (due, before) = {
             let state = state();
-            state.job.is_some() && state.scanned.is_none_or(|at| at.elapsed() >= poll)
+            let due =
+                state.job.is_some() && state.scanned.is_none_or(|at| at.elapsed() >= ctx.poll);
+            (due, state.scanned)
         };
         if due {
-            let entries = crate::scanner::scan_quietly(input_dir, output_dir)
-                .map(|jobs| queue_entries(jobs.iter().filter(|job| crate::job::RETRIES.due(job))));
-            match entries {
-                Ok(entries) => state().requeue(entries, Instant::now()),
-                Err(_) => state().scanned = Some(Instant::now()),
+            let found = crate::scanner::scan_quietly(&ctx.input_dir, &ctx.output_dir).map(|scan| {
+                crate::job::check_profiles(&scan.jobs, ctx);
+                let attention = troubles(&scan, &ctx.input_dir);
+                let queue = queue_entries(&crate::job::RETRIES.in_turn(scan.jobs));
+                (attention, queue)
+            });
+            let mut state = state();
+            if state.scanned != before {
+                continue;
+            }
+            match found {
+                Ok((attention, queue)) => {
+                    state.attention = attention;
+                    state.requeue(queue, Instant::now());
+                }
+                Err(e) => state.unreadable(&ctx.input_dir, &e, Instant::now()),
             }
         }
     }
@@ -760,6 +830,7 @@ mod tests {
             input: "/input".into(),
             queue: Vec::new(),
             scanned: None,
+            attention: Vec::new(),
             done: Vec::new(),
             job: None,
         }
@@ -772,6 +843,15 @@ mod tests {
             bytes: 1000,
         };
         (path.into(), queued)
+    }
+
+    fn trouble(path: &str, trouble: Trouble) -> (PathBuf, Attention) {
+        let entry = Attention {
+            name: file_name(Path::new(path)),
+            trouble,
+            reason: "no GPU".into(),
+        };
+        (path.into(), entry)
     }
 
     fn names(state: &State) -> Vec<String> {
@@ -812,17 +892,17 @@ mod tests {
         worker_starts(&mut state, 0, true, 50);
         state.finish(|name| Finished {
             name,
-            failed: Some("no GPU".into()),
-            retrying: true,
+            secs: 7,
             ..Finished::default()
         });
+        state.attention = vec![trouble("/input/movies/no-gpu.mkv", Trouble::Retrying)];
         let snapshot = state.snapshot(start + Duration::from_secs(10));
         let job = snapshot.job.as_ref().unwrap();
         assert_eq!(job.name, "film.mkv");
         assert_eq!(job.warning, "chunk 00002 floor unreachable, using crf 20");
         assert_eq!((job.steps.len(), job.step), (5, 1));
-        assert_eq!(snapshot.done[0].failed.as_deref(), Some("no GPU"));
-        assert!(snapshot.done[0].retrying);
+        assert_eq!(snapshot.done[0].secs, 7);
+        assert_eq!(snapshot.attention[0].trouble, Trouble::Retrying);
 
         let dir = tempfile::TempDir::new().unwrap();
         let file = dir.path().join("status.json");
@@ -1019,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn a_started_job_leaves_the_queue_and_a_rescan_adds_new_files_behind_it() {
+    fn a_started_job_leaves_the_queue_and_a_rescan_puts_new_files_where_they_run() {
         let now = Instant::now();
         let mut state = state();
         state.queue = vec![
@@ -1032,7 +1112,7 @@ mod tests {
 
         let scanned = ["/in/p/a.mkv", "/in/p/aa.mkv", "/in/p/c.mkv", "/in/q/b.mkv"];
         state.requeue(scanned.map(entry).to_vec(), now);
-        assert_eq!(names(&state), ["c.mkv", "b.mkv", "aa.mkv"]);
+        assert_eq!(names(&state), ["aa.mkv", "c.mkv", "b.mkv"]);
         assert_eq!(state.scanned, Some(now));
 
         state.requeue(vec![entry("/in/p/aa.mkv")], now);
@@ -1051,38 +1131,46 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_fails_again_keeps_one_line_and_old_results_make_room() {
+    fn a_file_encoded_again_keeps_one_line_and_old_results_make_room() {
         let mut state = state();
-        let fail = |state: &mut State, reason: &str| {
+        let done = |state: &mut State, secs: u64| {
             state.finish(|name| Finished {
                 name,
-                failed: Some(reason.into()),
+                secs,
                 ..Finished::default()
             })
         };
-        fail(&mut state, "no job is running");
-        assert!(state.done.is_empty());
+        done(&mut state, 1);
+        assert!(state.done.is_empty(), "no job is running");
 
-        state.begin(Path::new("/in/p/a.mkv"), "a", 1);
-        fail(&mut state, "first");
-        state.begin(Path::new("/in/p/b.mkv"), "b", 1);
-        fail(&mut state, "other");
-        state.begin(Path::new("/in/p/a.mkv"), "a", 1);
-        fail(&mut state, "second");
-        let done = state.snapshot(Instant::now()).done;
-        assert_eq!(done.len(), 2);
-        assert_eq!(
-            (done[1].name.as_str(), done[1].failed.as_deref()),
-            ("a.mkv", Some("second"))
-        );
+        for (name, secs) in [("a", 1), ("b", 2), ("a", 3)] {
+            state.begin(Path::new(&format!("/in/p/{name}.mkv")), name, 1);
+            done(&mut state, secs);
+        }
+        let shown = state.snapshot(Instant::now()).done;
+        assert_eq!(shown.len(), 2);
+        assert_eq!((shown[1].name.as_str(), shown[1].secs), ("a.mkv", 3));
 
         for n in 0..DONE_KEPT + 5 {
             state.begin(Path::new(&format!("/in/p/{n}.mkv")), "n", 1);
-            fail(&mut state, "again");
+            done(&mut state, 1);
         }
-        let done = state.snapshot(Instant::now()).done;
-        assert_eq!(done.len(), DONE_KEPT);
-        assert_eq!(done[DONE_KEPT - 1].name, format!("{}.mkv", DONE_KEPT + 4));
+        let shown = state.snapshot(Instant::now()).done;
+        assert_eq!(shown.len(), DONE_KEPT);
+        assert_eq!(shown[DONE_KEPT - 1].name, format!("{}.mkv", DONE_KEPT + 4));
+    }
+
+    #[test]
+    fn what_needs_attention_is_counted_in_full_and_leaves_out_the_running_video() {
+        let mut state = state();
+        state.attention = (0..ATTENTION_SHOWN + 5)
+            .map(|n| trouble(&format!("/input/p/{n}.mkv"), Trouble::Retrying))
+            .collect();
+        state.begin(Path::new("/input/p/0.mkv"), "0", 1);
+        let snapshot = state.snapshot(Instant::now());
+        assert_eq!(snapshot.attention_total, ATTENTION_SHOWN + 4);
+        assert_eq!(snapshot.attention.len(), ATTENTION_SHOWN);
+        assert_eq!(snapshot.attention[0].name, "1.mkv");
     }
 
     #[test]

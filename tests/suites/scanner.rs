@@ -116,7 +116,7 @@ fn huge_poll_interval(t: T) {
     copy(&t.fixture("sdr_simple.mkv"), &i.join("p/test.mkv"));
     write(&i.join("p/encode.toml"), "not = [valid\n");
     let avet = t.avet(&i, &o).start("18446744073709551615");
-    if !avet.wait_for_log("job failed - retrying", 60) {
+    if !avet.wait_for_log("the profile p has an error - retrying", 60) {
         t.fail("huge POLL_INTERVAL: the refused encode.toml was not reported");
     }
     sleep(2.0);

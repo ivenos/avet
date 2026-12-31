@@ -1,6 +1,6 @@
 # Troubleshooting
 
-The log names the reason when avet skips a video or can't encode it.
+The status view lists every video avet skips or can't encode under "needs attention", with the reason. The log names it too.
 
 ## avet doesn't start on a video
 
@@ -27,6 +27,8 @@ avet also refuses a TS or M2TS of several clips joined with a tool such as `cat`
 ```bash
 ffmpeg -i in.m2ts -map 0:V -map "0:a?" -map "0:s?" -c copy out.mkv
 ```
+
+avet checks the `encode.toml` of every folder with videos when it starts and after each change. If avet or the encoder refuses a setting, no video of that folder starts until you fix it. The status view and the log name the setting. Wrong `options` in `[audio]` and settings that only some videos can't take show when a video starts, which then fails.
 
 ## Encode a video from scratch
 

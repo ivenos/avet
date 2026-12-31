@@ -41,6 +41,21 @@ fn container(t: T, #[case] fixture: &str) {
     t.assert_stream_value(&out, "a:0", "stream_disposition=default", "1");
 }
 
+// copy_codecs keeps an AV1 video as it is, without the GPU target quality needs, and still encodes any other
+#[rstest]
+fn copy_codecs(t: T) {
+    let profile = "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n[avet]\ncopy_codecs = [\"av1\"]\n";
+    let quality = format!("{profile}[target_quality]\njod = 9.5\n");
+    let out = run(&t, "av1_grain.mkv", &quality);
+    t.assert_log_contains("the video is av1, which copy_codecs keeps: copying it");
+    t.assert_packets_identical(&out, "v:0", &t.fixture("av1_grain.mkv"), "v:0");
+
+    std::fs::remove_file(&out).expect("remove the output");
+    let out = run(&t, "sdr_simple.mkv", profile);
+    t.assert_video_codec(&out, "av1");
+    t.assert_log_not_contains("copying it");
+}
+
 // mkvmerge stops at a read error in a TS as at the end of the file: the copy is made again, unless it ends early at the same place twice
 #[rstest]
 #[case::once("[ ! -e /output/cut ]", false)]

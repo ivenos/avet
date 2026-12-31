@@ -309,7 +309,7 @@ fn audio_overrides_are_described_as_inheriting_from_audio() {
         let keys = keys["properties"].as_object().unwrap();
         assert_eq!(
             keys.keys().collect::<Vec<_>>(),
-            ["bitrate", "codec", "mode", "options"]
+            ["bitrate", "codec", "max_channels", "mode", "options"]
         );
         for (key, prop) in keys {
             let text = prop["description"]

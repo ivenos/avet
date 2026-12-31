@@ -109,6 +109,23 @@ fn strip(t: T) {
     t.assert_subtitle_track_count(&job.result(), 0);
 }
 
+// leave_out drops the track flagged as commentary
+#[rstest]
+fn leave_out(t: T) {
+    let job = t.job();
+    t.mkvmerge()
+        .args("-q -o")
+        .arg(job.source("test.mkv"))
+        .args("--commentary-flag 3:yes")
+        .arg(t.fixture("sdr_subtitles.mkv"))
+        .output();
+    job.write_profile("[avet]\nvideo = \"copy\"\n[subtitles]\nleave_out = [\"commentary\"]\n");
+    t.avet(&job.input, &job.output).must_run(&job.result(), 120);
+    t.assert_log_contains("[test] subtitle track 1 (ger) left out as commentary");
+    t.assert_subtitle_track_count(&job.result(), 1);
+    t.assert_subtitle_language(&job.result(), 0, "eng");
+}
+
 // language_whitelist: only matching track kept
 #[rstest]
 fn whitelist(t: T) {

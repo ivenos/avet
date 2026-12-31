@@ -426,15 +426,30 @@ fn failed_archiving(t: T) {
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\ncrf = 50\n",
     );
     write(&input.join("processed"), "");
-    t.avet(&input, &output)
-        .must_run(&output.join("test.mkv"), 120);
+    let script = t.dir.join("done.sh");
+    write(
+        &script,
+        "#!/bin/sh\necho \"$AVET_STATUS|$AVET_SOURCE|$AVET_OUTPUT\" >>/output/said\n",
+    );
+    chmod(&script, 0o755);
+    let avet = || {
+        t.avet(&input, &output)
+            .docker_arg("-v")
+            .docker_arg(format!("{}:/done.sh:ro,z", script.display()))
+            .docker_args("-e DONE_COMMAND=/done.sh")
+    };
+    avet().must_run(&output.join("test.mkv"), 120);
     t.assert_log_contains("archiving the source failed");
+    t.assert_file_not_exists(&output.join("said"));
     t.assert_file_exists(&input.join("p/test.mkv"));
     t.assert_file_exists(&output.join(".avet_test/delivered"));
     t.assert_file_not_exists(&output.join(".avet_test/done.json"));
     let _ = std::fs::remove_file(input.join("processed"));
-    t.avet(&input, &output).run_timed(30, "already encoded");
+    avet().run_timed(30, "DONE_COMMAND finished");
     t.assert_log_contains("already encoded - archiving the source");
+    if read(&output.join("said")) != "done|/input/processed/test.mkv|/output/test.mkv\n" {
+        t.fail("the command did not run once for the archived source");
+    }
     t.assert_file_exists(&input.join("processed/test.mkv"));
     t.assert_file_not_exists(&input.join("p/test.mkv"));
     t.assert_dir_not_exists(&output.join(".avet_test"));
@@ -609,7 +624,7 @@ fn short_join(t: T) {
     t.assert_file_exists(&input.join("p/test.mkv"));
 }
 
-// an option the encoder refuses fails the job behind the scale filter as well
+// an option the encoder refuses stops the profile with a scaled video as well
 #[rstest]
 fn refused_option(t: T) {
     let input = t.dir.join("in");
@@ -621,8 +636,9 @@ fn refused_option(t: T) {
         &input.join("p/encode.toml"),
         "encoder = \"svt-av1\"\n[encoder_params]\npreset = 12\nfilm-grain = 99\n[avet]\nscale = 90\n",
     );
-    t.avet(&input, &output).run_timed(60, "job failed");
-    t.assert_file_exists(&output.join(".avet_test/.failed"));
+    t.avet(&input, &output).run_timed(60, "has an error");
+    t.assert_log_contains("refuses [encoder_params]");
+    t.assert_dir_not_exists(&output.join(".avet_test"));
     t.assert_file_not_exists(&output.join("test.mkv"));
 }
 

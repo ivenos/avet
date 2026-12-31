@@ -1,4 +1,4 @@
-use crate::status::{Finished, JobView, Queued, Snapshot, WorkerView};
+use crate::status::{Attention, Finished, JobView, Queued, Snapshot, Trouble, WorkerView};
 use unicode_width::UnicodeWidthChar;
 
 type Rgb = (u8, u8, u8);
@@ -259,7 +259,8 @@ fn stepper(job: &JobView) -> Line {
 }
 
 fn stats(job: &JobView) -> Line {
-    if job.chunks == 0 {
+    let encoded = job.frames_done >= job.frames && !job.activity.is_empty();
+    if job.chunks == 0 || encoded {
         return Line::of([gray(clean(&job.activity))]);
     }
     let mut parts = vec![vec![
@@ -426,6 +427,11 @@ fn job_box(s: &Snapshot, width: usize, height: usize, color: bool) -> Vec<Line> 
     if s.queued > 0 {
         watching.push_str(&format!(" · {} queued", s.queued));
     }
+    match s.attention_total {
+        0 => {}
+        1 => watching.push_str(" · 1 needs attention"),
+        n => watching.push_str(&format!(" · {n} need attention")),
+    }
     let body = match &s.job {
         Some(job) => job_lines(job, width.saturating_sub(4), rows, color),
         None => {
@@ -470,41 +476,62 @@ fn queue_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
     boxed(Line::of([gray("next")]), Line::default(), body, width)
 }
 
-fn done_lines(file: &Finished, inner: usize) -> Vec<Line> {
-    let name = plain(clean(&file.name));
-    match &file.failed {
-        Some(reason) => {
-            let (mark, color, word) = if file.retrying {
-                ("▲ ", YELLOW, "retrying")
-            } else {
-                ("✗ ", RED, "failed")
-            };
-            vec![
-                spread(
-                    Line::of([fg(color, mark), name]),
-                    Line::of([fg(color, word)]),
-                    inner,
-                ),
-                Line::of([plain("  "), gray(clean(reason))]),
-            ]
-        }
-        None => {
-            let percent = file.output_bytes as f64 * 100.0 / file.source_bytes.max(1) as f64;
-            vec![spread(
-                Line::of([fg(GREEN, "✓ "), name]),
-                Line::of([
-                    gray(format!(
-                        "{} → {}  ",
-                        size(file.source_bytes),
-                        size(file.output_bytes)
-                    )),
-                    bold(format!("{percent:.0} %")),
-                    gray(format!("  {}", duration(file.secs))),
-                ]),
-                inner,
-            )]
-        }
+fn attention_lines(entry: &Attention, inner: usize) -> Vec<Line> {
+    let (mark, color, word) = match entry.trouble {
+        Trouble::Refused => ("✗ ", RED, "error"),
+        Trouble::Failed => ("✗ ", RED, "failed"),
+        Trouble::Retrying => ("▲ ", YELLOW, "retrying"),
+        Trouble::Skipped => ("▲ ", YELLOW, "skipped"),
+    };
+    vec![
+        spread(
+            Line::of([fg(color, mark), plain(clean(&entry.name))]),
+            Line::of([fg(color, word)]),
+            inner,
+        ),
+        Line::of([plain("  "), gray(clean(&entry.reason))]),
+    ]
+}
+
+fn attention_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
+    if limit == 0 || s.attention.is_empty() {
+        return Vec::new();
     }
+    let inner = width.saturating_sub(4);
+    let shown = &s.attention[..s.attention.len().min(limit)];
+    let mut body: Vec<Line> = shown
+        .iter()
+        .flat_map(|entry| attention_lines(entry, inner))
+        .collect();
+    let more = s.attention_total.saturating_sub(shown.len());
+    if more > 0 {
+        body.push(Line::of([gray(format!("… {more} more"))]));
+    }
+    if shown.iter().any(|entry| entry.trouble == Trouble::Failed) {
+        body.push(Line::default());
+        body.push(Line::of([gray(
+            "failed: change the encode.toml or delete .avet_<name>/.failed to retry",
+        )]));
+    }
+    let title = Line::of([fg(YELLOW, "needs attention")]);
+    boxed(title, Line::default(), body, width)
+}
+
+fn done_line(file: &Finished, inner: usize) -> Line {
+    let percent = file.output_bytes as f64 * 100.0 / file.source_bytes.max(1) as f64;
+    spread(
+        Line::of([fg(GREEN, "✓ "), plain(clean(&file.name))]),
+        Line::of([
+            gray(format!(
+                "{} → {}  ",
+                size(file.source_bytes),
+                size(file.output_bytes)
+            )),
+            bold(format!("{percent:.0} %")),
+            gray(format!("  {}", duration(file.secs))),
+        ]),
+        inner,
+    )
 }
 
 fn done_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
@@ -514,16 +541,17 @@ fn done_box(s: &Snapshot, width: usize, limit: usize) -> Vec<Line> {
     let inner = width.saturating_sub(4);
     let body = s.done[s.done.len().saturating_sub(limit)..]
         .iter()
-        .flat_map(|file| done_lines(file, inner))
+        .map(|file| done_line(file, inner))
         .collect();
     boxed(Line::of([gray("done")]), Line::default(), body, width)
 }
 
 pub fn render(s: &Snapshot, width: usize, height: usize, color: bool) -> Vec<String> {
     let box_width = width.min(MAX_WIDTH).saturating_sub(2);
-    let (mut queued, mut done) = (LISTED, LISTED);
+    let (mut attention, mut queued, mut done) = (LISTED, LISTED, LISTED);
     let lines = loop {
         let mut lines = job_box(s, box_width, usize::MAX, color);
+        lines.extend(attention_box(s, box_width, attention));
         lines.extend(queue_box(s, box_width, queued));
         lines.extend(done_box(s, box_width, done));
         if lines.len() <= height {
@@ -533,6 +561,8 @@ pub fn render(s: &Snapshot, width: usize, height: usize, color: bool) -> Vec<Str
             done -= 1;
         } else if queued > 0 {
             queued -= 1;
+        } else if attention > 0 {
+            attention -= 1;
         } else {
             break job_box(s, box_width, height, color);
         }
@@ -558,6 +588,14 @@ mod tests {
             frames: 1440,
             phase: phase.into(),
             detail: detail.into(),
+        }
+    }
+
+    fn trouble(name: &str, trouble: Trouble, reason: &str) -> Attention {
+        Attention {
+            name: name.into(),
+            trouble,
+            reason: reason.into(),
         }
     }
 
@@ -608,20 +646,36 @@ mod tests {
                     bytes: 65_498_000_000,
                 },
             ],
+            attention_total: 4,
+            attention: vec![
+                trouble(
+                    "series/encode.toml",
+                    Trouble::Refused,
+                    "SvtAv1EncApp refuses [encoder_params]: Unprocessed tokens: --prest",
+                ),
+                trouble(
+                    "movies/Broken.mkv",
+                    Trouble::Failed,
+                    "encoder (chunk 00003) exited with 1: Error: unknown option",
+                ),
+                trouble(
+                    "movies/Old.wmv",
+                    Trouble::Skipped,
+                    "avet doesn't read .wmv files, remux it into MKV first",
+                ),
+            ],
             done: vec![
                 Finished {
                     name: "The Batman (2022).mkv".into(),
                     source_bytes: 51_754_000_000,
                     output_bytes: 3_865_000_000,
                     secs: 10_920,
-                    ..Finished::default()
                 },
                 Finished {
-                    name: "Broken.mkv".into(),
-                    failed: Some(
-                        "encoder (chunk 00003) exited with 1: Error: unknown option".into(),
-                    ),
-                    ..Finished::default()
+                    name: "Ran (1985).mkv".into(),
+                    source_bytes: 40_000_000_000,
+                    output_bytes: 4_000_000_000,
+                    secs: 9_000,
                 },
             ],
         }
@@ -632,6 +686,8 @@ mod tests {
             job: None,
             queued: 0,
             queue: Vec::new(),
+            attention_total: 0,
+            attention: Vec::new(),
             ..encoding()
         }
     }
@@ -657,7 +713,9 @@ mod tests {
 
     fn retrying() -> Snapshot {
         let mut snapshot = encoding();
-        snapshot.done[1].retrying = true;
+        snapshot.attention_total = 1;
+        snapshot.attention.truncate(1);
+        snapshot.attention[0].trouble = Trouble::Retrying;
         snapshot
     }
 
@@ -690,7 +748,7 @@ mod tests {
     #[test]
     fn an_encoding_job_is_drawn_like_the_approved_draft() {
         let expected = "
- ╭─ ▶▶ avet  1.2.0 ────────────────────────────────────────────── watching /input · 7 queued ─╮
+ ╭─ ▶▶ avet  1.2.0 ─────────────────────────── watching /input · 7 queued · 4 need attention ─╮
  │                                                                                            │
  │ Dune Part Two (2024).mkv                                                                   │
  │ 2160p HEVC HDR10 · 62.6 GB  →  AV1 3840×1600 · JOD ≥ 9.7 · CAMBI ≤ 4                       │
@@ -708,6 +766,17 @@ mod tests {
  │ ▲ chunk 00042 crf 41 capped by max_encoded_percent, not every limit held                   │
  │                                                                                            │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭─ needs attention ──────────────────────────────────────────────────────────────────────────╮
+ │ ✗ series/encode.toml                                                                 error │
+ │   SvtAv1EncApp refuses [encoder_params]: Unprocessed tokens: --prest                       │
+ │ ✗ movies/Broken.mkv                                                                 failed │
+ │   encoder (chunk 00003) exited with 1: Error: unknown option                               │
+ │ ▲ movies/Old.wmv                                                                   skipped │
+ │   avet doesn't read .wmv files, remux it into MKV first                                    │
+ │ … 1 more                                                                                   │
+ │                                                                                            │
+ │ failed: change the encode.toml or delete .avet_<name>/.failed to retry                     │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ next ─────────────────────────────────────────────────────────────────────────────────────╮
  │ Heat (1995).mkv                                                           movies · 23.0 GB │
  │ Alien (1979).mkv                                                       movies-4k · 65.5 GB │
@@ -715,8 +784,7 @@ mod tests {
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ done ─────────────────────────────────────────────────────────────────────────────────────╮
  │ ✓ The Batman (2022).mkv                                      51.8 GB → 3.9 GB  7 %  3h 02m │
- │ ✗ Broken.mkv                                                                        failed │
- │   encoder (chunk 00003) exited with 1: Error: unknown option                               │
+ │ ✓ Ran (1985).mkv                                            40.0 GB → 4.0 GB  10 %  2h 30m │
  ╰────────────────────────────────────────────────────────────────────────────────────────────╯";
         assert_eq!(plain_frame(&encoding(), 96), expected[1..]);
     }
@@ -781,7 +849,10 @@ mod tests {
         let snapshot = encoding();
         let all = render(&snapshot, 100, usize::MAX, false).len();
         let job_and_queue = render(&snapshot, 100, all - 1, false).join("\n");
-        assert!(job_and_queue.contains("Broken.mkv") && !job_and_queue.contains("The Batman"));
+        assert!(job_and_queue.contains("Ran (1985)") && !job_and_queue.contains("The Batman"));
+        let attention = render(&snapshot, 100, 30, false).join("\n");
+        assert!(attention.contains("─ needs attention ") && !attention.contains("─ next "));
+        assert!(attention.contains("series/encode.toml") && attention.contains("… 1 more"));
         let job_only = render(&snapshot, 100, 20, false).join("\n");
         assert!(job_only.contains("▲ chunk 00042") && !job_only.contains("─ next "));
         assert_eq!(render(&snapshot, 100, 18, false).len(), 18);
@@ -797,7 +868,7 @@ mod tests {
     fn every_frame_fits_the_height_and_closes_every_box_it_opens() {
         for snapshot in states().into_iter().chain([one_worker()]) {
             for columns in [60, 100] {
-                for height in 0..=40 {
+                for height in 0..=50 {
                     let lines = render(&snapshot, columns, height, false);
                     assert!(lines.len() <= height, "{} lines at {height}", lines.len());
                     assert_eq!(lines.is_empty(), height < 3, "at {height}");
@@ -893,6 +964,7 @@ mod tests {
     #[test]
     fn a_job_shows_only_what_is_known_so_far() {
         let mut snapshot = encoding();
+        snapshot.attention.clear();
         let job = snapshot.job.as_mut().unwrap();
         *job = JobView {
             name: job.name.clone(),
@@ -951,15 +1023,23 @@ mod tests {
         let frame = plain_frame(&retrying(), 96);
         let line = frame
             .lines()
-            .find(|line| line.contains("Broken.mkv"))
+            .find(|line| line.contains("series/encode.toml"))
             .unwrap();
-        assert!(line.starts_with(" │ ▲ Broken.mkv "), "{line}");
+        assert!(line.starts_with(" │ ▲ series/encode.toml "), "{line}");
         assert!(line.ends_with(" retrying │"), "{line}");
-        assert!(frame.contains(" │   encoder (chunk 00003) exited with 1: Error: unknown option "));
+        assert!(frame.contains(" · 1 needs attention ─╮"));
         assert!(!frame.contains('✗') && !frame.contains("failed"));
         let colored = render(&retrying(), 96, usize::MAX, true).join("\n");
         assert!(colored.contains("\x1b[38;2;245;194;17m▲ \x1b[0m"));
         assert!(colored.contains("\x1b[38;2;245;194;17mretrying\x1b[0m"));
+    }
+
+    #[test]
+    fn nothing_mentions_attention_when_nothing_needs_it() {
+        let mut snapshot = encoding();
+        snapshot.attention_total = 0;
+        snapshot.attention.clear();
+        assert!(!plain_frame(&snapshot, 96).contains("attention"));
     }
 
     #[test]

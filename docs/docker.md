@@ -32,11 +32,14 @@ services:
 docker compose up -d                                                                                # starts avet
 docker compose logs -f avet                                                                         # follows the log
 docker compose exec avet status                                                                     # shows the status view
+docker compose run --rm avet --once                                                                 # encodes all videos, then ends
 docker compose run --rm avet retitle --profile /input/movies "/output/The Movie (2021).mkv"          # lists the new titles
 docker compose run --rm avet retitle --profile /input/movies --apply "/output/The Movie (2021).mkv"  # writes them
 ```
 
 - `status` works with `docker compose exec`, not with `docker compose run`.
+- `--once` ends with exit code 1 if `input` still holds videos.
+- `--once` waits while another avet uses the same folders. `docker compose stop` ends that one.
 
 ## Licenses
 

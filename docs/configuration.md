@@ -21,6 +21,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - avet runs one chunk per `lp` CPU cores at once, `6` when unset, as far as free RAM allows, and always at least one. A container's CPU and memory limits count.
 - With `svt-av1-essential`, `luminance-qp-bias` defaults to `0` for PQ, HLG and sources with mastering display data.
 - With `svt-av1` and `svt-av1-essential`, `chroma-u-ac-qindex-offset` and `chroma-u-dc-qindex-offset` must equal their `chroma-v` counterparts, and `luma-y-dc-qindex-offset` must be `0`.
+- `skip`, `frames` and `pass` are refused, because avet encodes a video in chunks, each in one pass.
 - `[target_quality]` does not work with `tbr`, `cqp`, an `rc` other than `0`, SVT-AV1-Essential's `quality` and `zones`, `film-grain-denoise = 1`, or the color keys except `chroma-sample-position`.
 
 ## `[avet]`
@@ -37,6 +38,8 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `keep_temp` | `false` | `true`, `false` | Keep `.avet_<name>/` after a finished encode |
 | `provenance` | `false` | `true`, `false` | Write how avet made each track it encodes into the track's tags |
 | `strip` | `[]` | `"title"`, `"tags"`, `"attachments"` | Leave out the source's title, global tags or attachments |
+| `copy_codecs` | `[]` | `"av1"`, `"hevc"`, `"h264"`, `"vp9"`, `"vp8"`, `"vc1"`, `"mpeg2video"`, `"mpeg4"` | Copy videos in these codecs instead of encoding them |
+| `notify` | `["done", "failed"]` | `"done"`, `"failed"`, `"queue"` | Messages to `NOTIFY_URL`: one per finished video, one per failed video, one for all videos when the queue is empty |
 
 - Only the first video track is encoded.
 - Interlaced video is deinterlaced at its frame rate. HEVC that has each field as a picture of its own is refused: join the fields with ffmpeg's `weave` filter first.
@@ -54,6 +57,11 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - Dolby Vision in a separate video stream, as on a UHD Blu-ray, is not carried: only the base layer is encoded, and the log warns unless `dv = false`.
 - `svt-av1-essential` always gets 10-bit input and does not work with `bit_depth = 8`.
 - With `video = "copy"`, a file fails if [mkvmerge](https://mkvtoolnix.download) cannot carry its video over, such as MJPEG in MP4 or FFV1 in MOV.
+- A video that `copy_codecs` keeps gets no `crop` or `scale` and needs no GPU. Its audio and subtitles are processed as usual.
+- The `"queue"` message lists the videos with their total size before and after. avet sends it when no video of any profile is left to encode, or when it stops.
+- avet checks the `encode.toml`, the names of the audio encoders and `[encoder_params]` before the first video. If it finds an error, the videos of this profile wait until it's fixed, and one message goes out for all of them.
+- A video that keeps failing for a passing reason, such as a full disk, is only in the `"queue"` message.
+- `[]` turns the messages for this profile off.
 - `provenance` writes the Matroska tags `ENCODER`, `ENCODER_SETTINGS` and `SOURCE`, and `QUALITY` with `[target_quality]`. Copied tracks get none.
 - `ENCODER` names avet's version and the encoder with its version, such as `SVT-AV1 v4.3.1` or `libopus 1.4`. `SOURCE` holds the source's format and file name.
 - `strip` only leaves out what comes from the source. Track names from `title` templates and the tags of `provenance` stay.
@@ -67,14 +75,19 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 | `mode` | `"copy"` | `"copy"`, `"encode"` | Copy or re-encode each track |
 | `codec` | - | [ffmpeg](https://ffmpeg.org) encoder, e.g. `"libopus"` | Required for `"encode"` |
 | `bitrate` | - | `"192k"`, or a table per layout | Required for lossy codecs |
+| `max_channels` | - | `"mono"`, `"stereo"`, `"5.1"`, `"7.1"` | Mix encoded tracks with more channels down to this layout |
 | `options` | `{}` | table, e.g. `{ compression_level = 12 }` | Extra per-track encoder options |
 | `language_whitelist` | `[]` | ISO 639-2 codes, e.g. `["eng"]` | Keep only these languages. Empty keeps all |
+| `leave_out` | `[]` | `"commentary"`, `"audio-description"` | Leave out these tracks |
 | `title` | - | text with placeholders, e.g. `"{format} {channels} ({codec})"` | Title of every audio track. Unset keeps the source title |
 
 - A `bitrate` table takes `mono`, `stereo`, `3.0`, `quad`, `5.0`, `5.1`, `6.1`, `7.1` and `default`. A layout missing without `default` gets the encoder's own bitrate.
 - A `bitrate` table goes by the layout written.
 - The whitelist matches both spellings (`deu` and `ger`). Tracks without a language or tagged `und` are always kept. The log names each track it leaves out.
 - A whitelist that matches no audio track keeps all of them, with a warning.
+- `leave_out` finds the tracks like `{flags}`. It applies before the whitelist, and the log names each track it leaves out. If it matches every audio track, all of them are kept, with a warning.
+- If the default audio track is left out, the first one kept becomes the default.
+- `max_channels` doesn't change copied tracks or tracks with fewer channels.
 - Language tags keep their region and script, such as `pt-BR` or `zh-Hant`.
 - Without `title`, re-encoded tracks get the codec added to their title, e.g. `English 5.1 (Opus)`.
 - `title` takes `{format}`, `{channels}`, `{codec}`, `{codec_channels}`, `{flags}` and `{title}`.
@@ -82,7 +95,7 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 - `{channels}` is the source layout, such as `2.0`, `5.1` or `7.1.4`.
 - `{codec}` is the codec avet encodes to, such as `Opus`. It is empty for a copied track.
 - `{codec_channels}` is the layout written, such as `5.1` for a 7.1 track encoded to E-AC-3. It is empty for a copied track and for an unchanged layout.
-- `{flags}` lists `Commentary` and `Audio Description`. They come from the track's flags or from the words commentary, description and descriptive in its title.
+- `{flags}` lists `Commentary` and `Audio Description`. They come from the track's flags or from words such as commentary and description in its title, also in German, French, Spanish and Italian. A title such as "No commentary" doesn't count.
 - `{title}` is the source title without the codec an earlier encode added.
 - A group in parentheses that comes out empty is left out with the space before it. `{format} {channels} ({codec})` gives `Dolby Digital Plus 5.1` for a copied track and `Dolby Digital Plus 5.1 (Opus)` for an encoded one.
 - Empty items of a comma list in parentheses are left out.
@@ -101,12 +114,13 @@ Every key goes to the encoder as `--key value`, booleans as `1` or `0`.
 
 | Key | Default | Values | Description |
 |---|---|---|---|
-| `mode`, `codec`, `bitrate`, `options` | from `[audio]` | as in `[audio]` | Override `[audio]` for these tracks |
+| `mode`, `codec`, `bitrate`, `max_channels`, `options` | from `[audio]` | as in `[audio]` | Override `[audio]` for these tracks |
 
 - `[audio.lossless]` applies to tracks with a lossless source, `dts` only as DTS-HD MA.
 - `[audio.codec_rules]` applies by source codec as [ffprobe](https://ffmpeg.org/ffprobe.html) names it, and wins over `[audio.lossless]`.
 - A key in `[audio.codec_rules]` can also be a source format in the spelling of `{format}`, such as `"Dolby TrueHD Atmos"` or `"DTS:X"`. A format key wins over a codec key.
 - A non-empty `options` replaces the one from `[audio]`.
+- `max_channels = "7.1"` lifts a limit set in `[audio]`.
 - FLAC stores floating-point PCM as 24-bit integers.
 
 ```toml
@@ -122,6 +136,7 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 |---|---|---|---|
 | `mode` | `"copy"` | `"copy"`, `"strip"` | Keep or drop subtitle tracks |
 | `language_whitelist` | `[]` | as in `[audio]` | Keep only these languages. Empty keeps all |
+| `leave_out` | `[]` | `"commentary"` | Leave out these tracks |
 | `title` | - | text with placeholders, e.g. `"{format} ({flags})"` | Title of every subtitle track. Unset keeps the source title |
 
 - A whitelist that matches no subtitle track leaves all of them out, with a warning.
@@ -131,7 +146,8 @@ eac3 = { mode = "encode", codec = "libopus", bitrate = "192k" }
 - ffmpeg's caption decoder shows roll-up and paint-on captions one line early, the first one from the start of the video. It takes the first caption channel and mixes the second into it. The third and fourth are lost.
 - `title` takes `{format}`, `{flags}` and `{title}`, with the rules of `[audio]`.
 - `{format}` is the format written, such as `SRT`, `ASS`, `PGS` or `VobSub`.
-- `{flags}` lists `Forced`, `SDH` and `Commentary`. They come from the track's flags or from the words forced, SDH, CC and commentary in its title.
+- `{flags}` lists `Forced`, `SDH` and `Commentary`. They come from the track's flags or from the words forced, SDH, CC and commentary in its title, commentary also in German, French, Spanish and Italian.
+- `leave_out` finds the tracks like `{flags}`.
 
 ## `[scene_detection]`
 

@@ -7,7 +7,8 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use crate::config::{
-    AudioConfig, AudioMode, Strip, layout_name, output_is_lossless, toml_value_to_arg,
+    AudioConfig, AudioKind, AudioMode, MaxChannels, Strip, layout_name, output_is_lossless,
+    toml_value_to_arg,
 };
 use crate::ext::external_bin;
 
@@ -130,6 +131,22 @@ struct AudioTrack {
     title: Option<String>,
     bit_rate: Option<u64>,
     disposition: crate::title::Disposition,
+    default: bool,
+}
+
+impl AudioTrack {
+    fn is(&self, kind: AudioKind) -> bool {
+        let flag = match kind {
+            AudioKind::Commentary => crate::title::COMMENTARY,
+            AudioKind::AudioDescription => crate::title::AUDIO_DESCRIPTION,
+        };
+        crate::title::flag_list(
+            crate::title::Kind::Audio,
+            self.disposition,
+            self.title.as_deref(),
+        )
+        .contains(&flag)
+    }
 }
 
 struct AudioCodecs {
@@ -194,6 +211,31 @@ fn audio_encoders() -> Result<&'static HashSet<String>> {
     }
     let set = probe_audio_encoders()?;
     Ok(AUDIO_ENCODERS.get_or_init(|| set))
+}
+
+pub fn missing_encoder(config: &AudioConfig) -> Result<Option<String>> {
+    let profiles = config.lossless.iter().chain(config.codec_rules.values());
+    let mut codecs: Vec<&String> = std::iter::once((config.mode, &config.codec))
+        .chain(profiles.map(|p| {
+            let codec = if p.codec.is_some() {
+                &p.codec
+            } else {
+                &config.codec
+            };
+            (p.mode.unwrap_or(config.mode), codec)
+        }))
+        .filter(|(mode, _)| *mode == AudioMode::Encode)
+        .filter_map(|(_, codec)| codec.as_ref())
+        .collect();
+    if codecs.is_empty() {
+        return Ok(None);
+    }
+    codecs.sort();
+    let encoders = audio_encoders().context("list the audio encoders of ffmpeg")?;
+    Ok(codecs
+        .into_iter()
+        .find(|codec| !encoders.contains(*codec))
+        .map(|codec| format!("[audio]: ffmpeg has no encoder '{codec}'")))
 }
 
 fn probe_audio_encoders() -> Result<HashSet<String>> {
@@ -361,7 +403,7 @@ fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioT
     let parsed: FfprobeOutput = crate::ext::ffprobe_json_with_timeout(
         &[options, STREAMS_ONLY, &["-v", "error",
           "-show_entries",
-          "stream=codec_type,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,name,BPS,BPS-eng:stream_disposition=forced,hearing_impaired,visual_impaired,comment",
+          "stream=codec_type,codec_name,profile,channels,channel_layout,sample_rate,bits_per_raw_sample,sample_fmt,initial_padding,bit_rate:stream_tags=language,title,name,BPS,BPS-eng:stream_disposition=default,forced,hearing_impaired,visual_impaired,comment",
           "-of", "json"]].concat(),
         source_file,
         probe_secs(options, 120),
@@ -380,7 +422,11 @@ fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioT
             channels: s.channels,
             channel_layout: s.channel_layout,
             sample_rate: number(s.sample_rate),
-            bits_per_raw_sample: number(s.bits_per_raw_sample),
+            // ffprobe names no depth for PCM.
+            bits_per_raw_sample: match (number(s.bits_per_raw_sample), s.sample_fmt.as_deref()) {
+                (0, Some("u8" | "u8p" | "s16" | "s16p")) => 16,
+                (bits, _) => bits,
+            },
             sample_fmt: s.sample_fmt.unwrap_or_default(),
             initial_padding: s.initial_padding.unwrap_or(0),
             language: s.tags.language,
@@ -390,6 +436,7 @@ fn probe_audio_tracks(source_file: &Path, options: &[&str]) -> Result<Vec<AudioT
                 .flatten()
                 .find_map(|b| b.parse().ok()),
             disposition: s.disposition.flags(),
+            default: s.disposition.default != 0,
         })
         .collect())
 }
@@ -774,6 +821,25 @@ fn opus_layout(layout: Option<&str>, channels: Option<u32>) -> (&'static str, St
     (name, format!("{fold}aformat=channel_layouts={name}"))
 }
 
+fn opus_target(
+    layout: Option<&str>,
+    channels: Option<u32>,
+    max: Option<MaxChannels>,
+) -> (&'static str, String) {
+    let (name, filter) = opus_layout(layout, channels);
+    let count = OPUS_LAYOUTS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(1, |(_, c)| c.len() as u32);
+    match max.filter(|max| count > max.channels()) {
+        Some(max) => {
+            let name = layout_name(max.channels());
+            (name, fold_and_mix(layout, name))
+        }
+        None => (name, filter),
+    }
+}
+
 fn opus_bitrate(bitrate: String, layout: &str, audio_index: usize, stem: &str) -> String {
     let channels = OPUS_LAYOUTS
         .iter()
@@ -798,6 +864,16 @@ const LIMITER: &str = "alimiter=limit=0.89:attack=1:level=false:latency=true";
 /// ffmpeg lowers a whole downmix by up to 8 dB for some sample formats and lets the others clip.
 fn downmix(layout: &str) -> String {
     format!("aresample=ochl={layout}:osf=fltp:rematrix_maxval=1000,{LIMITER}")
+}
+
+fn fold_and_mix(source: Option<&str>, target: &str) -> String {
+    let fold = source
+        .and_then(channel_names)
+        .and_then(|names| fold_unplaced(&names));
+    match fold {
+        Some(fold) => format!("{fold},{}", downmix(target)),
+        None => downmix(target),
+    }
 }
 
 /// In float, so the sums cannot clip before the limiter.
@@ -945,6 +1021,18 @@ fn encoder_args(cmd: &mut Command, out_idx: usize, e: &Encoder) {
     if e.codec == "flac" && e.bits > 24 {
         cmd.args([format!("-strict:a:{out_idx}"), "experimental".into()]);
     }
+    // A mix is in float, which the encoder stores with 24 bits.
+    let short = match e.codec {
+        "flac" => Some("s16"),
+        "alac" => Some("s16p"),
+        _ => None,
+    };
+    if let Some(short) = short
+        && e.filter.is_some()
+        && (1..=16).contains(&e.bits)
+    {
+        cmd.args([format!("-sample_fmt:a:{out_idx}"), short.into()]);
+    }
     if let Some(b) = e.bitrate {
         cmd.args([format!("-b:a:{out_idx}"), b.to_owned()]);
     }
@@ -1034,11 +1122,14 @@ struct PlannedTrack {
     title: Option<String>,
     named: Option<String>,
     lossless: bool,
+    default: bool,
     action: Action,
 }
 
 pub struct AudioPlan {
     tracks: Vec<PlannedTrack>,
+    /// The source's default track is left out, so the first kept one takes its place.
+    default_moves: bool,
     probe: &'static [&'static str],
     stem: String,
 }
@@ -1099,6 +1190,27 @@ fn starts_late(track: &AudioTrack, decodable: &HashSet<String>) -> bool {
     !described(track) || (!examined(track) && decodable.contains(&track.codec_name))
 }
 
+fn without_kinds(tracks: Vec<AudioTrack>, kinds: &[AudioKind], stem: &str) -> Vec<AudioTrack> {
+    let kind_of = |t: &AudioTrack| kinds.iter().copied().find(|k| t.is(*k));
+    if !tracks.is_empty() && tracks.iter().all(|t| kind_of(t).is_some()) {
+        tracing::warn!("[{stem}] audio.leave_out matches every audio track - all of them are kept");
+        return tracks;
+    }
+    let (left_out, kept): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|t| kind_of(t).is_some());
+    for t in &left_out {
+        tracing::info!(
+            "[{stem}] audio track {} ({}) left out as {}",
+            t.audio_index,
+            t.language.as_deref().unwrap_or("und"),
+            match kind_of(t) {
+                Some(AudioKind::AudioDescription) => "audio description",
+                _ => "commentary",
+            }
+        );
+    }
+    kept
+}
+
 pub fn plan(
     source_file: &Path,
     config: &AudioConfig,
@@ -1107,6 +1219,7 @@ pub fn plan(
 ) -> Result<AudioPlan> {
     let none = || AudioPlan {
         tracks: vec![],
+        default_moves: false,
         probe: &[],
         stem: stem.to_owned(),
     };
@@ -1142,6 +1255,9 @@ pub fn plan(
             t.codec_name
         );
     }
+
+    let has_default = tracks.iter().any(|t| t.default);
+    let tracks = without_kinds(tracks, &config.leave_out, stem);
 
     let languages: Vec<&str> = tracks
         .iter()
@@ -1271,9 +1387,24 @@ pub fn plan(
                     track.codec_name
                 );
             }
-            let widen = switched.map(|(layout, _)| format!("aformat=channel_layouts={layout}"));
+            // Without a layout, as for PCM in Matroska, ffmpeg takes three channels as 2.1 and four as 4.0.
+            let unnamed = match (&track.channel_layout, track.channels) {
+                (None, Some(3)) => Some("channelmap=map=0|1|2:channel_layout=3.0"),
+                (None, Some(4)) => Some("channelmap=map=0|1|2|3:channel_layout=quad"),
+                _ => None,
+            };
+            let widen = switched
+                .map(|(layout, _)| format!("aformat=channel_layouts={layout}"))
+                .or(unnamed.map(str::to_owned));
+            let limit = r
+                .max_channels
+                .filter(|max| track.channels.is_some_and(|c| c > max.channels()));
             let layout = if codec.contains("opus") {
-                let (name, filter) = opus_layout(track.channel_layout.as_deref(), track.channels);
+                let (name, filter) = opus_target(
+                    track.channel_layout.as_deref(),
+                    track.channels,
+                    r.max_channels,
+                );
                 Some((
                     name,
                     widen.map_or_else(|| filter.clone(), |w| format!("{w},{filter}")),
@@ -1296,11 +1427,20 @@ pub fn plan(
                         .map(|(_, c)| c.len() as u32),
                 },
                 _ => {
+                    let limited = limit.map(|max| {
+                        let mix = downmix(layout_name(max.channels()));
+                        match &layout {
+                            Some((_, widen)) => format!("{widen},{mix}"),
+                            None => mix,
+                        }
+                    });
                     let encoder = Encoder {
                         codec,
                         bitrate: None,
                         options: &options,
-                        filter: layout.as_ref().map(|(_, f)| f.as_str()),
+                        filter: limited
+                            .as_deref()
+                            .or(layout.as_ref().map(|(_, f)| f.as_str())),
                         bits: track.bits_per_raw_sample,
                     };
                     match encoded_layout(source_file, track.audio_index, &encoder, probe, scratch) {
@@ -1312,7 +1452,13 @@ pub fn plan(
                         }
                     }
                     .map(|w| w.or_source(&track))
-                    .unwrap_or_else(|| Written::source(&track))
+                    .unwrap_or_else(|| match limit {
+                        Some(max) => Written {
+                            layout: Some(layout_name(max.channels()).to_owned()),
+                            channels: Some(max.channels()),
+                        },
+                        None => Written::source(&track),
+                    })
                 }
             };
             let mixed_to = written
@@ -1321,7 +1467,10 @@ pub fn plan(
             let layout = match mixed_to {
                 Some(channels) => {
                     let name = layout_name(channels);
-                    let mix = downmix(written.layout.as_deref().unwrap_or(name));
+                    let mix = fold_and_mix(
+                        track.channel_layout.as_deref(),
+                        written.layout.as_deref().unwrap_or(name),
+                    );
                     Some((
                         name,
                         layout.map_or_else(|| mix.clone(), |(_, widen)| format!("{widen},{mix}")),
@@ -1381,11 +1530,13 @@ pub fn plan(
             title: track.title,
             named,
             lossless,
+            default: track.default,
             action,
         });
     }
 
     Ok(AudioPlan {
+        default_moves: has_default && !planned.iter().any(|t| t.default),
         tracks: planned,
         probe,
         stem: stem.to_owned(),
@@ -1876,6 +2027,7 @@ fn codec_channels(channels: &str, action: &Action) -> String {
 fn source_channels(layout: Option<&str>, channels: Option<u32>, action: &Action) -> String {
     let layout = layout.or(match action {
         Action::Encode { written, .. } if written.channels == channels => written.layout.as_deref(),
+        Action::Encode { .. } => channels.map(layout_name),
         _ => None,
     });
     crate::title::channels(layout, channels)
@@ -2472,6 +2624,9 @@ impl Sources {
             .filter_map(|(tid, t)| t.named.as_deref().map(|name| track_name(tid, name)))
             .flatten()
             .collect();
+        if plan.default_moves && !extracted.is_empty() {
+            tracks_options.extend(["--default-track-flag".into(), "0:yes".into()]);
+        }
         for (tid, t) in extracted.iter().enumerate() {
             if let Action::Copy {
                 edit_ms: ms @ 1.., ..
@@ -3272,6 +3427,7 @@ mod tests {
             title: None,
             bit_rate: None,
             disposition: crate::title::Disposition::default(),
+            default: false,
         };
         assert_eq!(pcm_codec(&track("s16", 16)), "pcm_s16le");
         assert_eq!(pcm_codec(&track("s16", 0)), "pcm_s16le");
@@ -3296,6 +3452,7 @@ mod tests {
             title: None,
             named: None,
             lossless: true,
+            default: false,
             action,
         };
         let encode = |codec: &str, bitrate: Option<&str>, name| Action::Encode {
@@ -3306,6 +3463,7 @@ mod tests {
             written: written(name),
         };
         let plan = AudioPlan {
+            default_moves: false,
             tracks: vec![
                 track(3, Some("2.1"), 3, encode("libopus", Some("320k"), "5.1")),
                 track(
@@ -3472,7 +3630,70 @@ mod tests {
             title: title.map(str::to_owned),
             bit_rate: Some(448_000),
             disposition: crate::title::Disposition::default(),
+            default: false,
         }
+    }
+
+    #[test]
+    fn opus_mixes_only_a_layout_wider_than_the_limit_and_folds_what_the_mix_would_drop() {
+        let target = |layout, channels, max| opus_target(Some(layout), Some(channels), max);
+        let (stereo, surround) = (Some(MaxChannels::Stereo), Some(MaxChannels::Surround51));
+        assert_eq!(target("7.1", 8, stereo), ("stereo", downmix("stereo")));
+        assert_eq!(target("7.1", 8, surround), ("5.1", downmix("5.1")));
+        // Opus takes 6.0 as 6.1, one channel over the limit.
+        assert_eq!(target("6.0", 6, surround), ("5.1", downmix("5.1")));
+        for (layout, channels) in [("5.1(side)", 6), ("stereo", 2)] {
+            assert_eq!(
+                target(layout, channels, surround),
+                opus_layout(Some(layout), Some(channels))
+            );
+        }
+        assert_eq!(target("7.1", 8, None), opus_layout(Some("7.1"), Some(8)));
+        assert_eq!(
+            target("7.1", 8, Some(MaxChannels::Surround71)),
+            opus_layout(Some("7.1"), Some(8))
+        );
+        let (name, filter) = target("FL+FR+FC+LFE+BL+BR+SDL+SDR", 8, stereo);
+        assert_eq!(name, "stereo");
+        assert!(
+            filter.contains("0.7071*SDL") && filter.ends_with(&downmix("stereo")),
+            "{filter}"
+        );
+    }
+
+    #[test]
+    fn left_out_kinds_go_by_flag_and_title_but_never_take_the_last_track() {
+        let kept = |tracks: Vec<AudioTrack>, kinds: &[AudioKind]| -> Vec<usize> {
+            without_kinds(tracks, kinds, "film")
+                .iter()
+                .map(|t| t.audio_index)
+                .collect()
+        };
+        let track = |audio_index, title: &str| AudioTrack {
+            audio_index,
+            ..source_track("ac3", "stereo", Some(title))
+        };
+        let flagged = |audio_index| AudioTrack {
+            disposition: crate::title::Disposition {
+                comment: true,
+                ..Default::default()
+            },
+            ..track(audio_index, "Track")
+        };
+        let all = || {
+            vec![
+                track(0, "English 5.1"),
+                track(1, "Commentary with the director"),
+                track(2, "Audio Description"),
+                flagged(3),
+            ]
+        };
+        let (commentary, described) = (AudioKind::Commentary, AudioKind::AudioDescription);
+        assert_eq!(kept(all(), &[]), [0, 1, 2, 3]);
+        assert_eq!(kept(all(), &[commentary]), [0, 2]);
+        assert_eq!(kept(all(), &[described]), [0, 1, 3]);
+        assert_eq!(kept(all(), &[commentary, described]), [0]);
+        assert_eq!(kept(vec![flagged(0), flagged(1)], &[commentary]), [0, 1]);
     }
 
     #[test]
@@ -3603,9 +3824,11 @@ mod tests {
             title: None,
             named: None,
             lossless: false,
+            default: false,
             action,
         };
         let plan = AudioPlan {
+            default_moves: false,
             tracks: vec![
                 planned(
                     0,
@@ -3641,6 +3864,7 @@ mod tests {
     #[test]
     fn the_settings_tag_names_the_layout_written_and_the_source_tag_the_source_one() {
         let plan = AudioPlan {
+            default_moves: false,
             tracks: vec![PlannedTrack {
                 audio_index: 0,
                 codec_name: "truehd".into(),
@@ -3654,6 +3878,7 @@ mod tests {
                 title: None,
                 named: None,
                 lossless: true,
+                default: false,
                 action: eac3_to("5.1(side)", 6),
             }],
             probe: &[],
@@ -3679,9 +3904,11 @@ mod tests {
             title: None,
             named: Some(named.into()),
             lossless: false,
+            default: false,
             action,
         };
         let plan = AudioPlan {
+            default_moves: false,
             tracks: vec![
                 planned(0, opus_to("5.1"), "Dolby Digital Plus 5.1 (Opus)"),
                 planned(

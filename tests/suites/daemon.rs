@@ -139,16 +139,8 @@ fn failing(t: T) {
     t.assert_file_exists(&job.input.join("p/alpha.mkv"));
 }
 
-// NOTIFY_URL gets a message for a file that gets .failed and one for a file that is done
-#[rstest]
-fn notify(t: T) {
-    let job = setup(&t, "notify", PROFILE);
-    let dir = t.dir.join("notify");
-    copy(
-        &t.fixture("audio_only.mkv"),
-        &job.input.join("p/extra/alpha.mkv"),
-    );
-    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/beta.mkv"));
+/// Writes each request to `received` in DIR. The address is the one for NOTIFY_URL.
+fn receiver(t: &T, dir: &Path) -> (Container, String) {
     write(
         &dir.join("receiver.pl"),
         r#"use IO::Socket::INET;
@@ -177,17 +169,28 @@ while (my $client = $server->accept) {
             .args("/n/receiver.pl /n/received")
     });
     if !receiver.running() {
-        t.fail("notify: could not start the receiver");
+        t.fail("could not start the receiver of the messages");
     }
     let ip = docker()
         .args("inspect -f")
         .arg("{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
         .arg(receiver.name())
         .stdout();
-    let avet = avet_for(&t, &job)
-        .docker_arg("-e")
-        .docker_arg(format!("NOTIFY_URL=http://{ip}:8000/notify/avet"))
-        .start(2);
+    (receiver, format!("NOTIFY_URL=http://{ip}:8000/notify/avet"))
+}
+
+// NOTIFY_URL gets a message for a file that gets .failed and one for a file that is done
+#[rstest]
+fn notify(t: T) {
+    let job = setup(&t, "notify", PROFILE);
+    let dir = t.dir.join("notify");
+    copy(
+        &t.fixture("audio_only.mkv"),
+        &job.input.join("p/extra/alpha.mkv"),
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/beta.mkv"));
+    let (receiver, url) = receiver(&t, &dir);
+    let avet = avet_for(&t, &job).docker_arg("-e").docker_arg(url).start(2);
     if !avet.wait_for_log("[beta] done", 240) {
         t.fail("notify: beta never finished");
     }
@@ -230,6 +233,281 @@ while (my $client = $server->accept) {
     if !success.is_match(&json) {
         t.fail(format!("notify: no success message for beta: {received}"));
     }
+}
+
+// notify = ["queue"] sends one message for all videos, once none is left, and one for the rest at the end
+#[rstest]
+fn notify_queue(t: T) {
+    let job = setup(
+        &t,
+        "queue",
+        &format!("{PROFILE}[avet]\nnotify = [\"queue\"]\n"),
+    );
+    let dir = t.dir.join("messages");
+    copy(&t.fixture("audio_only.mkv"), &job.input.join("p/a.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/b.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/c.mkv"));
+    write(
+        &job.input.join("q/encode.toml"),
+        "encoder = \"svt-av1\"\n[avet]\nnotify = [\"queue\"]\n[target_quality]\njod = 9.5\n",
+    );
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("q/d.mkv"));
+    let received = dir.join("received");
+    let (receiver, url) = receiver(&t, &dir);
+    let avet = avet_for(&t, &job).docker_arg("-e").docker_arg(url).start(2);
+    if !avet.wait_for_file(&received, 240) {
+        t.fail("queue message: avet never got through the queue");
+    }
+    sleep(1.0);
+    copy_in(&t.fixture("sdr_long.mkv"), &job.input.join("p/e.mkv"));
+    if !avet.wait_for_log("[e] starting", 60) {
+        t.fail("queue message: the video that came later never started");
+    }
+    avet.stop(120);
+    receiver.remove();
+    let received = read(&received);
+    if received.matches("POST ").count() != 2
+        || !received.contains("avet: 2 videos done, 2 failed")
+        || !received.contains("Failed:\\na.mkv: ")
+        || !received.contains("Failed for now:\\nd.mkv: ")
+        || !received.contains("Done:\\nb.mkv\\nc.mkv")
+        || !received.contains("avet: 1 video done")
+    {
+        t.fail(format!(
+            "queue message: not one for the first four and one for the last: {received}"
+        ));
+    }
+}
+
+// a setting the encoder refuses stops the profile before any work, with one message and no .failed, and its fix starts all videos
+#[rstest]
+fn refused_setting(t: T) {
+    let job = setup(&t, "refused", &PROFILE.replace("preset", "prest"));
+    let dir = t.dir.join("messages");
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/a.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/b.mkv"));
+    write(&job.input.join("q/encode.toml"), PROFILE);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("q/c.mkv"));
+    let (receiver, url) = receiver(&t, &dir);
+    let avet = avet_for(&t, &job).docker_arg("-e").docker_arg(url).start(1);
+    if !avet.wait_for_log("retrying in 4s", 60) {
+        t.fail("refused setting: the profile was not tried again");
+    }
+    if !avet.wait_for_file(&job.output.join("c.mkv"), 120) {
+        t.fail("refused setting: the other profile did not go on");
+    }
+    t.assert_log_contains("SvtAv1EncApp refuses [encoder_params]: Unprocessed tokens: --prest");
+    t.assert_log_not_contains("[a] starting");
+    t.assert_log_not_contains("[b]");
+    t.assert_dir_not_exists(&job.output.join(".avet_a"));
+    write(&job.input.join("p/encode.toml"), PROFILE);
+    for name in ["a.mkv", "b.mkv"] {
+        if !avet.wait_for_file(&job.output.join(name), 120) {
+            t.fail(format!(
+                "refused setting: {name} was not encoded after the fix"
+            ));
+        }
+    }
+    avet.kill();
+    receiver.remove();
+    let received = read(&dir.join("received"));
+    if received.matches("the profile p has an error").count() != 1 {
+        t.fail(format!("refused setting: not one message: {received}"));
+    }
+}
+
+// a wrong setting shows before the videos of other profiles are done, and one saved during an encode while it runs
+#[rstest]
+fn refused_before_its_turn(t: T) {
+    let slow = "encoder = \"svt-av1\"\n[encoder_params]\npreset = 2\ncrf = 40\n";
+    let job = setup(&t, "early", slow);
+    let wrong = PROFILE.replace("preset", "prest");
+    copy(&t.fixture("pattern.mkv"), &job.input.join("p/a.mkv"));
+    write(&job.input.join("q/encode.toml"), &wrong);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("q/b.mkv"));
+    let avet = avet_for(&t, &job)
+        .cpus("0.5")
+        .docker_args("-e NOTIFY_URL=http://127.0.0.1:9/")
+        .start(2);
+    if !avet.wait_for_log("[a] encoding:", 120) {
+        t.fail("early: the first video never got to its encode");
+    }
+    copy_in(&t.fixture("sdr_simple.mkv"), &job.input.join("p/a.mp4"));
+    write(&job.input.join("r/encode.toml"), &wrong);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("r/c.mkv"));
+    if !avet.wait_for_log("the profile r has an error - retrying", 60) {
+        t.fail("early: the new profile was not checked");
+    }
+    sleep(2.0);
+    let frame = avet.exec().arg("status").both();
+    for part in [
+        "● encode",
+        "worker 1 ",
+        "✗ q/encode.toml ",
+        "✗ r/encode.toml ",
+        "▲ p/a.mp4 ",
+    ] {
+        if !frame.contains(part) {
+            t.fail(format!("early: the frame does not show {part}: {frame}"));
+        }
+    }
+    for part in ["▲ could not", "▲ the profile", "│ b.mkv ", "│ c.mkv "] {
+        if frame.contains(part) {
+            t.fail(format!("early: the frame shows {part}: {frame}"));
+        }
+    }
+    if !avet.wait_for_log("[a] done", 240) {
+        t.fail("early: the first video did not finish");
+    }
+    avet.kill();
+    let logs = t.logs();
+    let at = |text: &str| logs.find(text).unwrap_or(usize::MAX);
+    if at("the profile q has an error") > at("[a] starting")
+        || at("the profile r has an error") > at("[a] done")
+    {
+        t.fail("early: an error waited for the first video");
+    }
+}
+
+// a video that arrives during an encode runs next if its folder sorts first
+#[rstest]
+fn next_in_order(t: T) {
+    let job = setup(&t, "order", PROFILE);
+    copy(&t.fixture("sdr_long.mkv"), &job.input.join("p/a.mkv"));
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/b.mkv"));
+    let avet = avet_for(&t, &job).start(600);
+    if !avet.wait_for_log("[a] starting", 60) {
+        t.fail("order: the first video never started");
+    }
+    copy_in(
+        &t.fixture("sdr_simple.mkv"),
+        &job.input.join("0-next/c.mkv"),
+    );
+    write(&job.input.join("0-next/encode.toml"), PROFILE);
+    if !avet.wait_for_log("[b] done", 240) {
+        t.fail("order: the last video never finished");
+    }
+    avet.kill();
+    let logs = t.logs();
+    let at = |text: &str| logs.find(text).unwrap_or(usize::MAX);
+    if !(at("[a] done") < at("[c] starting") && at("[c] done") < at("[b] starting")) {
+        t.fail("order: the new video did not run between the two others");
+    }
+}
+
+// a video still being copied is left for the ones that are ready
+#[rstest]
+fn growing_beside_others(t: T) {
+    let job = setup(&t, "beside", PROFILE);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/b.mkv"));
+    let growing = job.input.join("p/a.mkv");
+    let done = t.dir.join("beside.done");
+    append(&growing, &random(30000));
+    let avet = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while !done.is_file() && n < 1200 {
+                append(&growing, &random(3000));
+                n += 1;
+                sleep(0.05);
+            }
+        });
+        let avet = avet_for(&t, &job).start(2);
+        if !avet.wait_for_log("[b] done", 60) {
+            t.fail("growing beside: the finished file waited for the growing one");
+        }
+        write(&done, "");
+        avet
+    });
+    avet.kill();
+    t.assert_log_contains("[a] still being written");
+}
+
+// a video deleted before its turn is no failure
+#[rstest]
+fn gone_before_start(t: T) {
+    let job = setup(&t, "gone", PROFILE);
+    let video = job.input.join("p/a.mkv");
+    copy(&t.fixture("sdr_simple.mkv"), &video);
+    let avet = avet_for(&t, &job).stable_interval_ms("3000").start(1);
+    if !avet.wait_for_log("1 job(s) queued", 60) {
+        t.fail("gone: the video was not queued");
+    }
+    sleep(1.0);
+    let _ = std::fs::remove_file(&video);
+    if !avet.wait_for_log("[a] not starting, the file is gone", 30) {
+        t.fail("gone: avet did not leave the video out");
+    }
+    sleep(3.0);
+    avet.kill();
+    t.assert_log_not_contains("job failed");
+}
+
+// --once ends when nothing is left to encode, with 1 if a video failed, waits for a GPU or its profile is refused
+#[rstest]
+#[case::all_done(PROFILE, "sdr_simple.mkv", 0)]
+#[case::one_failed(PROFILE, "audio_only.mkv", 1)]
+#[case::refused("encoder = \"nope\"\n", "sdr_simple.mkv", 1)]
+#[case::no_gpu(
+    "encoder = \"svt-av1\"\n[target_quality]\njod = 9.5\n",
+    "sdr_simple.mkv",
+    1
+)]
+fn once(t: T, #[case] profile: &str, #[case] second: &str, #[case] expected: i32) {
+    let job = setup(&t, "once", PROFILE);
+    copy(&t.fixture("sdr_simple.mkv"), &job.input.join("p/a.mkv"));
+    write(&job.input.join("q/encode.toml"), profile);
+    copy(&t.fixture(second), &job.input.join("q/b.mkv"));
+    for run in ["first", "second"] {
+        let rc = avet_for(&t, &job).arg("--once").start(1).ended(180);
+        if rc != expected {
+            t.fail(format!(
+                "once: the {run} avet exited with {rc}, expected {expected}"
+            ));
+        }
+    }
+    t.assert_file_exists(&job.output.join("a.mkv"));
+    t.assert_file_exists(&job.input.join("processed/a.mkv"));
+}
+
+// DONE_COMMAND runs once per video with its result and paths, and a failure of its own changes nothing
+#[rstest]
+fn done_command(t: T) {
+    let job = setup(&t, "command", PROFILE);
+    copy(&t.fixture("audio_only.mkv"), &job.input.join("p/a.mkv"));
+    copy(
+        &t.fixture("sdr_simple.mkv"),
+        &job.input.join("p/S 1/b b.mkv"),
+    );
+    let script = t.dir.join("done.sh");
+    write(
+        &script,
+        r#"#!/bin/sh
+[ "$AVET_STATUS" = failed ] || [ -s "$AVET_OUTPUT" ] || exit 7
+[ -s "$AVET_SOURCE" ] || exit 8
+echo "$AVET_STATUS|$AVET_SOURCE|$AVET_OUTPUT|$AVET_PROFILE|${AVET_REASON:+reason}" >>/output/said
+echo "hello from the script"
+sleep 300 &
+exit 3
+"#,
+    );
+    chmod(&script, 0o755);
+    let rc = avet_for(&t, &job)
+        .docker_arg("-v")
+        .docker_arg(format!("{}:/done.sh:ro,z", script.display()))
+        .docker_args("-e DONE_COMMAND=/done.sh")
+        .arg("--once")
+        .start(2)
+        .ended(120);
+    if rc != 1 {
+        t.fail(format!("done command: avet exited with {rc}, expected 1"));
+    }
+    let said = read(&job.output.join("said"));
+    let expected = "failed|/input/p/a.mkv||p|reason\ndone|/input/processed/S 1/b b.mkv|/output/S 1/b b.mkv|p|\n";
+    if said.trim_end() != expected.trim_end() {
+        t.fail(format!("done command: it got {said}"));
+    }
+    t.assert_log_contains("[b b] DONE_COMMAND failed (exit status: 3):\nhello from the script");
 }
 
 // a copy still running is waited out, and the whole file is encoded
@@ -990,7 +1268,7 @@ fn refused(t: T) {
     if rc != 0 {
         t.fail(format!("--help: exited with {rc}"));
     }
-    t.assert_log_contains("usage: avet [--input FOLDER] [--output FOLDER]");
+    t.assert_log_contains("usage: avet [--once] [--input FOLDER] [--output FOLDER]");
     let job = setup(&t, "readonly", PROFILE);
     chmod(&job.input, 0o555);
     let rc = start_once(avet_for(&t, &job));

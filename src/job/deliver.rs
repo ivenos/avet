@@ -180,7 +180,12 @@ pub(super) fn finalize(
             temp.path.display()
         );
     }
-    if let Err(e) = archive_source(job, ctx).and_then(|()| temp.finish_delivery()) {
+    let archived = archive_source(job, ctx);
+    if let Err(e) = archived
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
+        .and_then(|_| temp.finish_delivery())
+    {
         tracing::error!(
             "[{stem}] output is in place, but archiving the source failed - trying again on the next scan: {e:#}"
         );
@@ -193,15 +198,16 @@ pub(super) fn finalize(
             format_size(source_bytes)
         );
     }
-    crate::status::finished(source_bytes, output_bytes, started.elapsed().as_secs());
-    let summary = done_summary(
-        source_bytes,
-        output_bytes,
-        started.elapsed().as_secs(),
-        details,
-    );
+    let secs = started.elapsed().as_secs();
+    crate::status::finished(source_bytes, output_bytes, secs);
+    let summary = done_summary(source_bytes, output_bytes, secs, details);
     tracing::info!("[{stem}] done: {summary}");
-    crate::notify::finished(&job.name(), &summary);
+    // Otherwise finish_delivery runs it once the source is archived.
+    if let Ok(source) = archived {
+        crate::done_command::run(stem, &job.encode_toml, &source, Ok(&final_output));
+    }
+    let sizes = (source_bytes, output_bytes);
+    crate::notify::finished(&config.avet.notify, &job.name(), &summary, sizes, secs);
     Ok(())
 }
 
@@ -243,7 +249,7 @@ fn rename_unless_finished(from: &Path, to: &Path) -> Result<()> {
         .with_context(|| format!("move {} to {}", from.display(), to.display()))
 }
 
-fn done_summary(source_bytes: u64, output_bytes: u64, secs: u64, details: &[String]) -> String {
+pub fn done_summary(source_bytes: u64, output_bytes: u64, secs: u64, details: &[String]) -> String {
     let mut summary = format!(
         "{} to {}",
         format_size(source_bytes),
@@ -283,15 +289,20 @@ pub fn format_duration(secs: u64) -> String {
 pub fn finish_delivery(job: &Job, ctx: &JobContext) -> Result<()> {
     let stem = job.stem();
     tracing::info!("[{stem}] already encoded - archiving the source");
-    let archived = archive_source(job, ctx).and_then(|()| {
-        TempDir::for_video(&job.output_dir(&ctx.output_dir), stem).finish_delivery()
+    let output_dir = job.output_dir(&ctx.output_dir);
+    let archived = archive_source(job, ctx).and_then(|source| {
+        let cleared = TempDir::for_video(&output_dir, stem).finish_delivery();
+        let output = output_dir.join(format!("{stem}.mkv"));
+        crate::done_command::run(stem, &job.encode_toml, &source, Ok(&output));
+        cleared
     });
     match &archived {
         Ok(()) => RETRIES.clear(job),
-        Err(_) => {
+        Err(e) => {
             RETRIES.failed(
-                job,
+                &job.source_file,
                 crate::resume::profile_id(&job.encode_toml).as_deref(),
+                &format!("the video is done, but archiving its source failed: {e:#}"),
                 ctx.poll,
                 Instant::now(),
             );
@@ -301,7 +312,7 @@ pub fn finish_delivery(job: &Job, ctx: &JobContext) -> Result<()> {
 }
 
 /// Never over an existing file: two seasons can each have an `Episode 01.mkv`.
-fn archive_source(job: &Job, ctx: &JobContext) -> Result<()> {
+fn archive_source(job: &Job, ctx: &JobContext) -> Result<PathBuf> {
     let processed_dir = crate::scanner::ensure_processed_dir(&ctx.input_dir, &job.rel_dir)?;
     let name = job
         .source_file
@@ -324,7 +335,7 @@ fn archive_source(job: &Job, ctx: &JobContext) -> Result<()> {
         );
     }
     remove_emptied_dirs(job);
-    Ok(())
+    Ok(dest)
 }
 
 /// A profile or `processed/` can be a mount of its own, and rename(2) stops at one.

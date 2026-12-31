@@ -3,6 +3,7 @@ mod av1;
 mod config;
 mod container;
 mod crop;
+mod done_command;
 mod encode;
 mod ext;
 mod ffms2;
@@ -51,11 +52,11 @@ const VERSION: &str = match option_env!("AVET_VERSION") {
 
 const ORPHAN_SWEEP: Duration = Duration::from_secs(3600);
 
-const USAGE: &str = "usage: avet [--input FOLDER] [--output FOLDER]
+const USAGE: &str = "usage: avet [--once] [--input FOLDER] [--output FOLDER]
        avet status [--output FOLDER]
        avet retitle [--profile PROFILE] [--apply] PATH...
        avet --version | --help
-avet watches the input folder and writes to the output folder. Without the options these are INPUT_DIR and OUTPUT_DIR, or ./input and ./output.
+avet watches the input folder and writes to the output folder. Without the options these are INPUT_DIR and OUTPUT_DIR, or ./input and ./output. With --once it ends when there is nothing left to encode, with exit code 1 if the input folder still holds videos.
 avet status shows what the avet running on the output folder is doing, until q or Ctrl+C.
 avet retitle names the audio and subtitle tracks of the .mkv files in PATH by the title templates of PROFILE, a profile folder or its encode.toml, or by the default ones. It prints each new title and writes it with --apply.";
 
@@ -67,6 +68,7 @@ struct Folders {
 
 enum Invocation {
     Watch(Folders),
+    Once(Folders),
     Status(Folders),
     Reply(String),
     Retitle(retitle::Options),
@@ -75,8 +77,9 @@ enum Invocation {
 fn main() -> Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
-    let folders = match invocation(&with_program_name(&program, args.collect()))? {
-        Invocation::Watch(folders) => folders,
+    let (folders, once) = match invocation(&with_program_name(&program, args.collect()))? {
+        Invocation::Watch(folders) => (folders, false),
+        Invocation::Once(folders) => (folders, true),
         Invocation::Status(folders) => return status::show(&folders.output()),
         Invocation::Reply(reply) => {
             println!("{reply}");
@@ -91,11 +94,25 @@ fn main() -> Result<()> {
     };
     init_logging();
     ffms2::silence_ffmpeg();
+    work(&folders, once)?;
+    ext::end_tools();
+    if once {
+        if INTERRUPTED.load(Ordering::Relaxed) {
+            ext::exit_interrupted();
+        }
+        if scanner::video_left(&folders.input()) {
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
 
+fn work(folders: &Folders, once: bool) -> Result<()> {
     let input_dir = folders.input();
     let output_dir = folders.output();
     let poll_interval = env_u64("POLL_INTERVAL", 60).clamp(1, u32::MAX.into());
     notify::init(std::env::var("NOTIFY_URL").ok().as_deref());
+    done_command::init(std::env::var_os("DONE_COMMAND"));
 
     tracing::info!(
         version = %VERSION,
@@ -105,6 +122,9 @@ fn main() -> Result<()> {
         "avet started"
     );
 
+    if once && !input_dir.is_dir() {
+        anyhow::bail!("there is no input folder {}", input_dir.display());
+    }
     ensure_dirs(&input_dir, &output_dir)?;
 
     let ctx = job::JobContext {
@@ -113,7 +133,7 @@ fn main() -> Result<()> {
         poll: Duration::from_secs(poll_interval),
     };
 
-    let shutdown = shutdown_signal();
+    let shutdown = shutdown_signal(once);
     let Some(_output_lock) = lock_folder(&output_dir, &shutdown).with_context(|| {
         format!(
             "the output folder {} has to be writable",
@@ -134,76 +154,126 @@ fn main() -> Result<()> {
     };
     let _status = status::start(&input_dir, &output_dir, ctx.poll, shows_view());
 
+    watch(&ctx, &shutdown, once);
+    let left = scanner::scan_quietly(&input_dir, &output_dir).unwrap_or_default();
+    notify::queue_ended(&left.jobs);
+    Ok(())
+}
+
+/// Scans anew after every video. Ends on a signal, and with `once` when nothing is left to encode.
+fn watch(ctx: &job::JobContext, shutdown: &AtomicBool, once: bool) {
+    const SCAN_ERRORS: u32 = 3;
+
     let mut swept: Option<std::time::Instant> = None;
+    let mut being_copied = std::collections::HashSet::new();
+    let mut scan_errors = 0;
     loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
         if swept.is_none_or(|at| at.elapsed() >= ORPHAN_SWEEP) {
-            resume::remove_orphans(&input_dir, &output_dir);
+            resume::remove_orphans(&ctx.input_dir, &ctx.output_dir);
             swept = Some(std::time::Instant::now());
         }
-        let scanned = scanner::scan(&input_dir, &output_dir).map(|jobs| {
-            jobs.into_iter()
-                .filter(|j| job::RETRIES.due(j))
-                .collect::<Vec<_>>()
-        });
-        match scanned {
-            Err(e) => tracing::error!("scanner error: {e:#}"),
-            Ok(jobs) if jobs.is_empty() => {
-                status::queued(&jobs);
-                tracing::debug!("no jobs - sleeping {poll_interval}s");
+        match scanner::scan(&ctx.input_dir, &ctx.output_dir) {
+            Err(e) => {
+                tracing::error!("scanner error: {e:#}");
+                status::unreadable(&ctx.input_dir, &e);
+                scan_errors += 1;
+                if once && scan_errors >= SCAN_ERRORS {
+                    return;
+                }
             }
-            Ok(jobs) => {
-                tracing::debug!("{} job(s) queued", jobs.len());
-                status::queued(&jobs);
-                for j in &jobs {
-                    if shutdown.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-                    let stem = j.stem();
-                    if j.delivered {
-                        status::dequeue(j);
-                        if let Err(e) = job::finish_delivery(j, &ctx) {
-                            scanner::report(format!(
-                                "[{stem}] output is in place, but archiving the source failed: {e:#}"
-                            ));
+            Ok(scan) => {
+                scan_errors = 0;
+                job::check_profiles(&scan.jobs, ctx);
+                status::attention(&scan, &ctx.input_dir);
+                let jobs = scan.jobs;
+                if jobs.iter().all(|j| job::RETRIES.given_up(j)) {
+                    if once {
+                        if !jobs.is_empty() {
+                            tracing::warn!(
+                                "ending with {} video(s) left that failed for now",
+                                jobs.len()
+                            );
                         }
-                        continue;
+                        return;
                     }
-                    let profile = resume::profile_id(&j.encode_toml);
-
-                    status::begin(j);
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        job::run(j, &ctx)
-                    }))
-                    .unwrap_or_else(|panic| {
-                        Err(anyhow::anyhow!("avet panicked: {}", panic_message(&*panic)))
-                    });
-                    match result {
-                        Ok(()) => job::RETRIES.clear(j),
-                        Err(e) => job::handle_failure(
-                            j,
-                            &ctx,
-                            stem,
-                            &e,
-                            shutdown.load(Ordering::Relaxed),
-                            profile.as_deref(),
-                        ),
+                    notify::queue_ended(&jobs);
+                }
+                let mut due = job::RETRIES.in_turn(jobs);
+                due.retain(|j| !(once && job::RETRIES.given_up(j)));
+                status::queued(&due);
+                let mut open = due
+                    .iter()
+                    .filter(|j| !being_copied.contains(&j.source_file));
+                if let Some(next) = open.next() {
+                    tracing::debug!("{} job(s) queued", due.len());
+                    if work_on(next, ctx, open.next().is_some(), shutdown) {
+                        being_copied.clear();
+                    } else {
+                        being_copied.insert(next.source_file.clone());
                     }
-                    status::end();
-                    if shutdown.load(Ordering::Relaxed) {
-                        tracing::info!("stopping after {stem}");
-                        return Ok(());
-                    }
+                    continue;
+                }
+                if due.is_empty() {
+                    tracing::debug!("no jobs - sleeping {}s", ctx.poll.as_secs());
                 }
             }
         }
 
-        for _ in 0..poll_interval {
+        being_copied.clear();
+        for _ in 0..ctx.poll.as_secs() {
             std::thread::sleep(Duration::from_secs(1));
             if shutdown.load(Ordering::Relaxed) {
-                return Ok(());
+                return;
             }
         }
     }
+}
+
+/// False for a video that is still being copied.
+fn work_on(
+    j: &scanner::Job,
+    ctx: &job::JobContext,
+    others_wait: bool,
+    shutdown: &AtomicBool,
+) -> bool {
+    let stem = j.stem();
+    if j.delivered {
+        status::begin(j);
+        if let Err(e) = job::finish_delivery(j, ctx) {
+            scanner::report(format!(
+                "[{stem}] output is in place, but archiving the source failed: {e:#}"
+            ));
+        }
+        status::end();
+        return true;
+    }
+    let profile = resume::profile_id(&j.encode_toml);
+
+    status::begin(j);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        job::run(j, ctx, others_wait)
+    }))
+    .unwrap_or_else(|panic| Err(anyhow::anyhow!("avet panicked: {}", panic_message(&*panic))));
+    let worked = !matches!(result, Ok(job::Outcome::NotStarted));
+    match result {
+        Ok(_) => job::RETRIES.clear(j),
+        Err(e) => job::handle_failure(
+            j,
+            ctx,
+            stem,
+            &e,
+            shutdown.load(Ordering::Relaxed),
+            profile.as_deref(),
+        ),
+    }
+    status::end();
+    if shutdown.load(Ordering::Relaxed) {
+        tracing::info!("stopping after {stem}");
+    }
+    worked
 }
 
 /// The image links `status` to avet, for `docker compose exec avet status`.
@@ -280,15 +350,25 @@ fn invocation(args: &[std::ffi::OsString]) -> Result<Invocation> {
         [a, rest @ ..] if a == "retitle" => retitle::Options::parse(rest)
             .map(Invocation::Retitle)
             .map_err(usage),
-        _ => Folders::parse(args, &["--input", "--output"])
-            .map(Invocation::Watch)
-            .map_err(usage),
+        _ => {
+            let once = args.iter().any(|a| a == "--once");
+            let folders: Vec<_> = args.iter().filter(|a| *a != "--once").cloned().collect();
+            Folders::parse(&folders, &["--input", "--output"])
+                .map(if once {
+                    Invocation::Once
+                } else {
+                    Invocation::Watch
+                })
+                .map_err(usage)
+        }
     }
 }
 
 /// Ends the scan loop between jobs. Killed instead, the orphaned encoders keep writing
 /// chunk files the restarted instance starts writing too.
-fn shutdown_signal() -> Arc<AtomicBool> {
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+fn shutdown_signal(once: bool) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
 
     let watched: &[i32] = if hangup_ignored() {
@@ -309,11 +389,14 @@ fn shutdown_signal() -> Arc<AtomicBool> {
     std::thread::spawn(move || {
         // Kept iterating for the process lifetime: dropping `Signals` leaves its own
         // no-op handler installed, and every later signal short of SIGKILL is swallowed.
-        for _ in signals.forever() {
+        for signal in signals.forever() {
+            if signal == SIGINT {
+                INTERRUPTED.store(true, Ordering::Relaxed);
+            }
             if set.swap(true, Ordering::Relaxed) {
                 tracing::warn!("second signal - stopping now, the current file stays unfinished");
                 status::stop();
-                ext::exit_with_tools(130);
+                ext::exit_with_tools(once && signal == SIGINT);
             }
             job::ATTEMPTS.stop_requested();
             tracing::info!("signal received - finishing the current job, then stopping");
@@ -759,6 +842,7 @@ mod tests {
             Invocation::Reply(reply) => Some(reply),
             Invocation::Watch(folders) if folders == Folders::default() => None,
             Invocation::Watch(folders) => Some(format!("watch {folders:?}")),
+            Invocation::Once(folders) => Some(format!("once {folders:?}")),
             Invocation::Status(folders) if folders == Folders::default() => Some("status".into()),
             Invocation::Status(folders) => Some(format!("status {folders:?}")),
             Invocation::Retitle(options) => Some(format!("retitle {options:?}")),
@@ -814,6 +898,28 @@ mod tests {
         assert!(run("status", &["--version"]).is_err());
         assert!(run("avet", &["status", "now"]).is_err());
         assert!(USAGE.contains("avet status"));
+    }
+
+    #[test]
+    fn once_goes_with_the_folders_in_any_order() {
+        let run = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(std::ffi::OsString::from).collect();
+            reply(&args)
+        };
+        let none = Folders::default();
+        assert_eq!(run(&["--once"]).unwrap(), Some(format!("once {none:?}")));
+        let folder = Folders {
+            input: Some("films".into()),
+            output: None,
+        };
+        for args in [
+            ["--once", "--input", "films"],
+            ["--input", "films", "--once"],
+        ] {
+            assert_eq!(run(&args).unwrap(), Some(format!("once {folder:?}")));
+        }
+        assert!(run(&["--input", "--once"]).is_err());
+        assert!(run(&["status", "--once"]).is_err());
     }
 
     #[test]

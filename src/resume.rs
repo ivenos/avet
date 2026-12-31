@@ -944,13 +944,13 @@ mod tests {
             source_id(&source).unwrap(),
             format!("{}\n5", source.display())
         );
-        assert_eq!(crate::scanner::scan(&input, &output).unwrap().len(), 0);
+        assert_eq!(crate::scanner::scan(&input, &output).unwrap().jobs.len(), 0);
 
         std::fs::write(&source, b"other").unwrap();
         std::fs::write(&temp.source_id_path, source_id(&source).unwrap()).unwrap();
         std::fs::write(&source, b"third").unwrap();
         assert_eq!(
-            crate::scanner::scan(&input, &output).unwrap().len(),
+            crate::scanner::scan(&input, &output).unwrap().jobs.len(),
             1,
             "a marker outlived its file"
         );
@@ -1000,12 +1000,12 @@ mod tests {
         temp.claim_source(&source, "film").unwrap();
         assert_eq!(temp.record(), Some(format!("{}\n5", source.display())));
         std::fs::write(&temp.failed_path, b"Permission denied").unwrap();
-        assert_eq!(crate::scanner::scan(&input, &output).unwrap().len(), 0);
+        assert_eq!(crate::scanner::scan(&input, &output).unwrap().jobs.len(), 0);
 
         std::fs::remove_file(&source).unwrap();
         std::fs::write(&source, b"another video").unwrap();
         assert_eq!(
-            crate::scanner::scan(&input, &output).unwrap().len(),
+            crate::scanner::scan(&input, &output).unwrap().jobs.len(),
             1,
             "the new file stayed locked out"
         );

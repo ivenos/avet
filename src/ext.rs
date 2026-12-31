@@ -43,7 +43,7 @@ pub fn external_bin(name: &str) -> OsString {
 }
 
 /// A neighbor that exists but is not executable must not shadow a working copy on PATH.
-fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -209,11 +209,13 @@ pub fn short_reason(reason: &str) -> String {
     }
 }
 
-/// ffmpeg repeats a muxer's or encoder's error from its output threads after the line that names it.
-fn aftermath(line: &str) -> bool {
+/// ffmpeg repeats a muxer's or encoder's error from its output threads after the line that names it, and SvtAv1EncApp points to its help.
+pub fn aftermath(line: &str) -> bool {
     let wrapper = ["[out#", "[vost#", "[aost#", "[sost#", "[dost#"];
     line.starts_with("Last message repeated")
         || line == "Conversion failed!"
+        || line.starts_with("Error in configuration, could not begin encoding")
+        || line.ends_with(" --help for a list of options")
         || (line.starts_with('[') && line.ends_with(" earlier lines]"))
         || wrapper.iter().any(|w| line.starts_with(w))
 }
@@ -345,9 +347,25 @@ pub fn reap(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+pub fn kill_group(child: &mut std::process::Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    reap(child);
+}
+
 /// A tool between fork and the switch to its own group would escape the kill.
-pub fn exit_with_tools(code: i32) -> ! {
-    let _no_new_tools = SPAWNING.write().unwrap_or_else(PoisonError::into_inner);
+pub fn exit_with_tools(interrupted: bool) -> ! {
+    end_tools();
+    if interrupted {
+        exit_interrupted();
+    }
+    std::process::exit(130)
+}
+
+/// For the end of avet: no tool starts after it.
+pub fn end_tools() {
+    std::mem::forget(SPAWNING.write().unwrap_or_else(PoisonError::into_inner));
     unsafe extern "C" {
         fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
     }
@@ -356,7 +374,16 @@ pub fn exit_with_tools(code: i32) -> ! {
             unsafe { kill(-group, signal_hook::consts::SIGKILL) };
         }
     }
-    std::process::exit(code)
+}
+
+/// A shell goes on with the rest of `avet; other` after an exit code, but not after a SIGINT.
+pub fn exit_interrupted() -> ! {
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::raise(libc::SIGINT);
+    }
+    // The first process of a container ignores it.
+    std::process::exit(130)
 }
 
 /// Only children not reaped yet: the id of a reaped one may belong to another process by now.
@@ -853,6 +880,10 @@ mod tests {
             (
                 "mkvmerge failed (exit status: 2):\nmkvmerge v104.0\nThe file could not be opened.\n",
                 "mkvmerge failed (exit status: 2): The file could not be opened.",
+            ),
+            (
+                "encoder (chunk 00001) failed (exit status: 1):\nError: Invalid parameter 'preset' with value 'six'\nError in configuration, could not begin encoding! ...\nRun /usr/bin/SvtAv1EncApp --help for a list of options\n",
+                "encoder (chunk 00001) failed (exit status: 1): Error: Invalid parameter 'preset' with value 'six'",
             ),
             (
                 "chunk 00003 exited with 1\nSvt[error]: bad option",

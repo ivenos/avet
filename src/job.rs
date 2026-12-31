@@ -9,7 +9,7 @@ mod remux;
 mod timing;
 
 use anyhow::{Context, Result, bail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
@@ -39,8 +39,10 @@ use timing::{
     vfr_timestamps, write_timestamps,
 };
 
-pub use deliver::{finish_delivery, format_duration, format_size};
-pub use failure::{ATTEMPTS, Killed, RETRIES, Transient, handle_failure, is_transient};
+pub use deliver::{done_summary, finish_delivery, format_duration, format_size};
+pub use failure::{
+    ATTEMPTS, BESIDE_JOB, Killed, RETRIES, Refused, Transient, handle_failure, is_transient, reason,
+};
 
 pub struct JobContext {
     pub input_dir: PathBuf,
@@ -48,21 +50,97 @@ pub struct JobContext {
     pub poll: std::time::Duration,
 }
 
-pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
-    let started = Instant::now();
-    let config = Config::from_file(&job.encode_toml).context(Transient)?;
-    // Before indexing and scene detection, which a setup without a GPU would pay every scan.
-    let gpu = match &config.target_quality {
-        Some(_) => {
-            let _doing = crate::status::doing("checking the GPU");
-            Some(target_quality::ensure_available().context(Transient)?)
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Done,
+    /// The file is still being copied or gone, or avet is stopping.
+    NotStarted,
+}
+
+fn accepted_config(encode_toml: &Path) -> Result<Config> {
+    let config = Config::from_file(encode_toml).map_err(|e| {
+        let gone = e.chain().any(|c| {
+            c.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+        });
+        if gone || is_transient(&e) {
+            e.context(Transient)
+        } else {
+            e.context(Refused).context(Transient)
         }
-        None => None,
+    })?;
+    let refused = match audio::missing_encoder(&config.audio)? {
+        None if config.avet.video == VideoMode::Encode => encode::refused_settings(&config)?,
+        missing => missing,
     };
+    if let Some(said) = refused {
+        return Err(anyhow::anyhow!("{said} ({})", encode_toml.display())
+            .context(Refused)
+            .context(Transient));
+    }
+    RETRIES.accepted(encode_toml);
+    crate::notify::accepted(&crate::scanner::profile_name(encode_toml));
+    Ok(config)
+}
 
+fn kept_codec(job: &Job, config: &Config) -> Result<Option<String>> {
+    if config.avet.video == VideoMode::Copy || config.avet.copy_codecs.is_empty() {
+        return Ok(None);
+    }
+    match probe_source_video(&job.source_file) {
+        Ok(video) => Ok(Some(video.codec)
+            .filter(|codec| config.avet.copy_codecs.iter().any(|c| c.name() == codec))),
+        Err(e) if is_transient(&e) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Tries every profile that is new or edited, so an error in one does not wait for the videos before it.
+pub fn check_profiles(jobs: &[Job], ctx: &JobContext) {
+    static CHECKING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = CHECKING.lock();
+    let mut checked = std::collections::BTreeSet::new();
+    for job in jobs.iter().filter(|job| !job.delivered) {
+        if ATTEMPTS.stopping() {
+            return;
+        }
+        if RETRIES.refused(job) || !checked.insert(&job.encode_toml) {
+            continue;
+        }
+        let profile = crate::resume::profile_id(&job.encode_toml);
+        if let Err(e) = accepted_config(&job.encode_toml)
+            && e.downcast_ref::<Refused>().is_some()
+        {
+            failure::refuse_profile(job, ctx, &e, profile.as_deref());
+        }
+    }
+}
+
+pub fn run(job: &Job, ctx: &JobContext, others_wait: bool) -> Result<Outcome> {
+    let started = Instant::now();
+    let config = {
+        let _doing = crate::status::doing("checking the encoder settings");
+        accepted_config(&job.encode_toml)?
+    };
     let stem = job.stem();
+    let check_gpu = |copies: bool| match &config.target_quality {
+        Some(_) if !copies => {
+            let _doing = crate::status::doing("checking the GPU");
+            target_quality::ensure_available()
+                .context(Transient)
+                .map(Some)
+        }
+        _ => Ok(None),
+    };
+    // Before the wait, which a setup without a GPU would pay for every video on every scan.
+    let may_copy = config.avet.video == VideoMode::Copy || !config.avet.copy_codecs.is_empty();
+    let mut gpu = check_gpu(may_copy)?;
 
-    let stable = match wait_for_stable(&job.source_file, stem) {
+    let stable = match wait_for_stable(&job.source_file, stem, others_wait) {
+        Err(_) if job.source_file.try_exists().is_ok_and(|exists| !exists) => {
+            tracing::info!("[{stem}] not starting, the file is gone");
+            return Ok(Outcome::NotStarted);
+        }
         Err(e) if !is_transient(&e) => {
             let temp = TempDir::for_video(&job.output_dir(&ctx.output_dir), stem);
             let _ = temp.claim_source(&job.source_file, stem);
@@ -72,11 +150,16 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
     };
     if ATTEMPTS.stopping() {
         tracing::info!("[{stem}] not starting, avet is stopping");
-        return Ok(());
+        return Ok(Outcome::NotStarted);
     }
     if !stable {
-        tracing::info!("[{stem}] still being written - looking again on the next scan");
-        return Ok(());
+        tracing::info!("[{stem}] still being written - looking again later");
+        return Ok(Outcome::NotStarted);
+    }
+    let kept = kept_codec(job, &config)?;
+    let copies = config.avet.video == VideoMode::Copy || kept.is_some();
+    if gpu.is_none() {
+        gpu = check_gpu(copies)?;
     }
     tracing::info!("[{stem}] starting {}", job.source_file.display());
     crate::status::source_size(&job.source_file);
@@ -87,7 +170,10 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
     let _ = std::fs::remove_file(&temp.delivered_path);
     let mut attempt = ATTEMPTS.start(&temp)?;
 
-    let result = if config.avet.video == VideoMode::Copy {
+    if let Some(codec) = kept {
+        tracing::info!("[{stem}] the video is {codec}, which copy_codecs keeps: copying it");
+    }
+    let result = if copies {
         run_copy(job, ctx, &config, stem, &temp, started)
     } else {
         run_encode(job, ctx, &config, gpu, stem, &temp, started)
@@ -99,7 +185,7 @@ pub fn run(job: &Job, ctx: &JobContext) -> Result<()> {
     {
         attempt.counts = true;
     }
-    result
+    result.map(|()| Outcome::Done)
 }
 
 fn run_encode(
@@ -1016,7 +1102,7 @@ fn run_copy(
 ) -> Result<()> {
     crate::status::copying();
     let ignored = ignored_video_opts(&config.avet);
-    if !ignored.is_empty() {
+    if config.avet.video == VideoMode::Copy && !ignored.is_empty() {
         tracing::warn!("[{stem}] video = copy: ignoring {}", ignored.join(", "));
     }
 
@@ -1106,6 +1192,24 @@ fn ignored_video_opts(a: &crate::config::AvetConfig) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_profile_that_cannot_be_read_is_refused_and_a_missing_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("encode.toml");
+        let refused = || {
+            let e = accepted_config(&toml).unwrap_err();
+            assert!(is_transient(&e));
+            e.downcast_ref::<Refused>().is_some()
+        };
+        assert!(!refused());
+        std::fs::write(&toml, b"[avet]\nvideo = \"copy\" # f\xfcr\n").unwrap();
+        assert!(refused());
+        std::fs::write(&toml, "[avet]\nvideo = 1\n").unwrap();
+        assert!(refused());
+        std::fs::write(&toml, "[avet]\nvideo = \"copy\"\n").unwrap();
+        accepted_config(&toml).unwrap();
+    }
+
     fn scene(index: usize, start: u64, end: u64) -> SceneEntry {
         SceneEntry {
             index,
@@ -1131,7 +1235,7 @@ mod tests {
             rel_dir: PathBuf::new(),
             delivered: false,
         };
-        let err = run(&job, &ctx).unwrap_err();
+        let err = run(&job, &ctx, false).unwrap_err();
         assert!(format!("{err:#}").contains("avet.scale"), "got: {err:#}");
         assert!(is_transient(&err), "got: {err:#}");
     }

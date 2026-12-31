@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::audio::Languages;
-use crate::config::{SubtitleConfig, SubtitleMode};
+use crate::config::{SubtitleConfig, SubtitleKind, SubtitleMode};
 
 const MATROSKA_SUBTITLES: &[&str] = &[
     "subrip",
@@ -132,6 +132,23 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
         Vec::new()
     };
     for (index, stream) in probe.streams.into_iter().enumerate() {
+        let title = stream.tags.title.as_deref().or(stream.tags.name.as_deref());
+        let disposition = crate::title::Disposition {
+            forced: stream.disposition.forced != 0,
+            hearing_impaired: stream.disposition.hearing_impaired != 0,
+            comment: stream.disposition.comment != 0,
+            visual_impaired: false,
+        };
+        let flags = crate::title::flag_list(crate::title::Kind::Subtitles, disposition, title);
+        if config.leave_out.contains(&SubtitleKind::Commentary)
+            && flags.contains(&crate::title::COMMENTARY)
+        {
+            tracing::info!(
+                "[{stem}] subtitle track {index} ({}) left out as commentary",
+                stream.tags.language.as_deref().unwrap_or("und")
+            );
+            continue;
+        }
         languages.push(stream.tags.language.clone().unwrap_or_else(|| "und".into()));
         let codec = stream.codec_name.unwrap_or_else(|| "unknown".into());
         let format = match codec.as_str() {
@@ -140,24 +157,16 @@ pub fn plan(source: &Path, config: &SubtitleConfig, stem: &str) -> Result<Subtit
                 .map_or("unknown", |t| t.codec.as_str()),
             named => named,
         };
-        let title = stream.tags.title.as_deref().or(stream.tags.name.as_deref());
         if let Some(template) = &config.title {
             let written = match &route(&codec) {
                 Route::ExtractWithFfmpeg(Some(convert)) => convert,
                 _ => format,
             };
-            let disposition = crate::title::Disposition {
-                forced: stream.disposition.forced != 0,
-                hearing_impaired: stream.disposition.hearing_impaired != 0,
-                comment: stream.disposition.comment != 0,
-                visual_impaired: false,
-            };
-            let flags = crate::title::flags(crate::title::Kind::Subtitles, disposition, title);
             let name = crate::title::expand(
                 template,
                 &[
                     ("format", &crate::title::subtitle_format(written)),
-                    ("flags", &flags),
+                    ("flags", &flags.join(", ")),
                     ("title", title.map(str::trim).unwrap_or_default()),
                 ],
             );

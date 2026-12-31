@@ -598,7 +598,7 @@ fn resume_solved(t: T) {
     t.assert_log_contains("chunk 00001 using cached target crf");
 }
 
-// an option the encoder refuses fails the job when the probes encode from the scaled reference
+// an option the encoder refuses stops the profile before the first probe
 #[rstest]
 fn refused(t: T) {
     let job = t.job();
@@ -609,8 +609,9 @@ fn refused(t: T) {
     );
     t.avet(&job.input, &job.output)
         .software_gpu()
-        .run_timed(120, "job failed");
-    t.assert_file_exists(&job.state(".failed"));
+        .run_timed(120, "has an error");
+    t.assert_log_contains("refuses [encoder_params]");
+    t.assert_log_not_contains("[test] starting");
     t.assert_file_not_exists(&job.result());
 }
 
