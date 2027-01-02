@@ -18,7 +18,7 @@ on:
 env:
   SVT_AV1_VERSION: v4.3.1
   # Rolling-release repo.
-  SVT_AV1_HDR_REF: d0b7bb6092628e8c3f2f13cf2abe485ec77c6cb4
+  SVT_AV1_HDR_REF: 7c021b0756df95d1c3d411d20a850e08b46b5d65
   SVT_AV1_ESSENTIAL_VERSION: v4.3.1-fgs_hotfix-Essential
   FFMS2_VERSION: "5.0"
   FFMPEG_VERSION: n9.1
