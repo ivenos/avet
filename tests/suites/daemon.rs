@@ -147,6 +147,8 @@ fn receiver(t: &T, dir: &Path) -> (Container, String) {
 my $server = IO::Socket::INET->new(LocalPort => 8000, Listen => 5, ReuseAddr => 1) or die "listen: $!";
 open(my $out, '>>', $ARGV[0]) or die "open: $!";
 $out->autoflush(1);
+STDOUT->autoflush(1);
+print "ready\n";
 while (my $client = $server->accept) {
     my ($head, $line, $length) = (scalar <$client>, '', 0);
     while (defined($line = <$client>) && $line ne "\r\n") {
@@ -168,7 +170,14 @@ while (my $client = $server->accept) {
             .arg(image())
             .args("/n/receiver.pl /n/received")
     });
-    if !receiver.running() {
+    let ready = || receiver.log().contains("ready");
+    for _ in 0..1200 {
+        if ready() || !receiver.running() {
+            break;
+        }
+        sleep(0.05);
+    }
+    if !ready() {
         t.fail("could not start the receiver of the messages");
     }
     let ip = docker()
